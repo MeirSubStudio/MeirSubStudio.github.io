@@ -4,16 +4,67 @@
 import { fixHebrewTypography } from "./subtitle-engine.js";
 
 const SETTINGS_KEY = "meir_substudio_settings_v1";
+const PROVIDERS = new Set(["gemini", "openrouter", "groq", "free"]);
+const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+const normalizeKey = (value) => String(value ?? "").trim().replace(/^(?:Bearer\s+|["'])|["']$/gi, "").trim();
+
+class AiRequestError extends Error {
+  constructor(message, { status = 0, retryable = false } = {}) {
+    super(message);
+    this.name = "AiRequestError";
+    this.status = status;
+    this.retryable = retryable;
+  }
+}
+
+function providerError(provider, status) {
+  const causes = {
+    400: "הספק דחה את הבקשה. בדוק את המפתח ואת המודל שנבחר.",
+    401: "המפתח אינו תקין או שפג תוקפו.",
+    402: "אין לספק יתרת שימוש מספקת.",
+    403: "אין למפתח הרשאה. בדוק את הגבלות המפתח, החשבון והאזור.",
+    404: "המודל לא זמין לחשבון או הוסר. בחר מודל אחר.",
+    405: "השרת לא מקבל את שיטת הבקשה. אם הדף ישן, רענן אחרי הפריסה.",
+    429: "הגעת למכסת השימוש או לקצב הבקשות המותר. נסה שוב מאוחר יותר."
+  };
+  return new AiRequestError(`${provider}: HTTP ${status}. ${causes[status] || "הספק לא השלים את הבקשה."}`, {
+    status, retryable: status >= 500
+  });
+}
+
+async function requestJson(url, init, provider) {
+  const controller = new AbortController();
+  const relay = () => controller.abort(init.signal.reason);
+  if (init.signal?.aborted) relay();
+  else init.signal?.addEventListener("abort", relay, { once: true });
+  const timer = setTimeout(() => controller.abort(), 60000);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal, redirect: "error", referrerPolicy: "strict-origin-when-cross-origin" });
+    if (!res.ok) throw providerError(provider, res.status);
+    try { return await res.json(); }
+    catch { throw new AiRequestError(`${provider}: התגובה מהשרת אינה JSON תקין.`); }
+  } catch (err) {
+    if (init.signal?.aborted) throw init.signal.reason;
+    if (err instanceof AiRequestError) throw err;
+    if (controller.signal.aborted) throw new AiRequestError(`${provider}: חלף זמן ההמתנה.`, { retryable: true });
+    throw new AiRequestError(`${provider}: לא נוצר חיבור. בדוק רשת, הרחבות חוסמות וגישת דפדפן לספק.`, { retryable: true });
+  } finally {
+    clearTimeout(timer);
+    init.signal?.removeEventListener("abort", relay);
+  }
+}
 
 export function loadAiSettings() {
   try {
     const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
     return {
-      provider: raw.provider || "gemini",
-      geminiKey: String(raw.geminiKey || "").trim(),
-      geminiModel: raw.geminiModel || "gemini-2.5-flash",
-      openRouterKey: String(raw.openRouterKey || "").trim(),
-      groqKey: String(raw.groqKey || "").trim()
+      provider: PROVIDERS.has(raw.provider) ? raw.provider : "gemini",
+      geminiKey: normalizeKey(raw.geminiKey),
+      geminiModel: String(raw.geminiModel || "gemini-2.5-flash").trim(),
+      openRouterKey: normalizeKey(raw.openRouterKey),
+      groqKey: normalizeKey(raw.groqKey)
     };
   } catch {
     return { provider: "gemini", geminiKey: "", geminiModel: "gemini-2.5-flash", openRouterKey: "", groqKey: "" };
@@ -74,39 +125,28 @@ function extractJsonArray(rawText) {
 }
 
 async function callGemini(systemPrompt, userPrompt, settings, signal) {
-  if (!settings.geminiKey) throw new Error("לא הוגדר מפתח Google Gemini (לחץ '🔑 הגדר מפתח API')");
-  const models = [settings.geminiModel || "gemini-2.5-flash", "gemini-2.5-flash-lite"];
-  let lastErr = "Gemini error";
-
-  for (const model of models) {
-    const res = await fetch(
-      `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(settings.geminiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal,
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-          generationConfig: { temperature: 0.3, responseMimeType: "application/json" }
-        })
-      }
-    );
-    const json = await res.json().catch(() => ({}));
-    if (res.ok) {
-      const text = json?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("").trim();
-      if (text) return text;
-    }
-    lastErr = json?.error?.message || `HTTP ${res.status}`;
-    if (res.status === 400 || res.status === 401 || res.status === 403) break;
-  }
-  throw new Error(lastErr);
+  if (!settings.geminiKey) throw new AiRequestError("לא הוגדר מפתח Google Gemini.");
+  const model = settings.geminiModel || "gemini-2.5-flash";
+  const json = await requestJson(`${GEMINI_BASE}/${encodeURIComponent(model)}:generateContent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": settings.geminiKey },
+    signal,
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+      generationConfig: { temperature: 0.3, responseMimeType: "application/json" }
+    })
+  }, "Gemini");
+  const text = json?.candidates?.[0]?.content?.parts?.filter((p) => !p.thought).map((p) => p.text || "").join("").trim();
+  if (!text) throw new AiRequestError("Gemini: התקבלה תגובה ללא טקסט. ייתכן שהתוכן נחסם או שהמודל לא השלים את התגובה.");
+  return text;
 }
 
-async function callOpenAiCompat(url, apiKey, model, systemPrompt, userPrompt, extraHeaders, signal) {
-  const res = await fetch(url, {
+async function callOpenAiCompat(url, apiKey, model, systemPrompt, userPrompt, signal, provider) {
+  if (!apiKey) throw new AiRequestError(`לא הוגדר מפתח ${provider}.`);
+  const json = await requestJson(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}`, ...extraHeaders },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
     signal,
     body: JSON.stringify({
       model,
@@ -116,20 +156,19 @@ async function callOpenAiCompat(url, apiKey, model, systemPrompt, userPrompt, ex
         { role: "user", content: userPrompt }
       ]
     })
-  });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(json?.error?.message || `HTTP ${res.status}`);
-  const text = json?.choices?.[0]?.message?.content?.trim();
-  if (!text) throw new Error("תגובה ריקה משרת ה-AI");
-  return text;
+  }, provider);
+  const text = json?.choices?.[0]?.message?.content;
+  if (typeof text !== "string" || !text.trim()) throw new AiRequestError(`${provider}: תגובת המודל ריקה.`);
+  return text.trim();
 }
 
 async function callFreeSingle(text, signal) {
+  if (!String(text || "").trim()) return "";
   const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=iw&dt=t&q=${encodeURIComponent(text)}`;
-  const res = await fetch(url, { signal });
-  if (!res.ok) throw new Error(`Free translate HTTP ${res.status}`);
-  const data = await res.json();
-  return Array.isArray(data?.[0]) ? data[0].map((seg) => seg?.[0] || "").join("").trim() : text;
+  const data = await requestJson(url, { signal }, "תרגום חינמי");
+  const translated = Array.isArray(data?.[0]) ? data[0].map((seg) => seg?.[0] || "").join("").trim() : "";
+  if (!translated) throw new AiRequestError("תרגום חינמי: התקבלה תגובה ללא תרגום.");
+  return translated;
 }
 
 async function callFreeBatchFallback(items, signal) {
@@ -145,13 +184,15 @@ async function callFreeBatchFallback(items, signal) {
       try {
         const translatedBlock = await callFreeSingle(joined, signal);
         const parts = translatedBlock.split(/\s*###\s*SUBSEP\s*###\s*/i);
-        if (parts.length === chunk.length) {
+        if (parts.length === chunk.length && parts.every((p) => p.trim())) {
           chunk.forEach((it, idx) => {
             out.push({ i: it.i, he: parts[idx].replace(/\s*⏎\s*/g, "\n").trim() });
           });
           continue;
         }
-      } catch {}
+      } catch (err) {
+        if (signal?.aborted || err.status === 429) throw err;
+      }
     }
 
     for (const item of chunk) {
@@ -183,36 +224,27 @@ export async function translateCueBatch({ items, prevContext = [], nextContext =
   if (provider === "gemini") {
     raw = await callGemini(sysPrompt, userPrompt, settings, signal);
   } else if (provider === "openrouter") {
-    if (!settings.openRouterKey) throw new Error("לא הוגדר מפתח OpenRouter");
-    raw = await callOpenAiCompat(
-      "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)",
-      settings.openRouterKey,
-      "google/gemini-2.5-flash",
-      sysPrompt,
-      userPrompt,
-      { "HTTP-Referer": location.origin, "X-Title": "Meir SubStudio" },
-      signal
-    );
+    raw = await callOpenAiCompat(OPENROUTER_URL, settings.openRouterKey, "google/gemini-3.8-flash", sysPrompt, userPrompt, signal, "OpenRouter");
   } else if (provider === "groq") {
-    if (!settings.groqKey) throw new Error("לא הוגדר מפתח Groq");
-    raw = await callOpenAiCompat(
-      "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
-      settings.groqKey,
-      "llama-3.3-70b-versatile",
-      sysPrompt,
-      userPrompt,
-      {},
-      signal
-    );
+    raw = await callOpenAiCompat(GROQ_URL, settings.groqKey, "openai/gpt-oss-120b", sysPrompt, userPrompt, signal, "Groq");
   } else {
     throw new Error("ספק AI לא מוכר");
   }
 
-  const parsed = extractJsonArray(raw);
-  return parsed.map((row) => ({
-    i: Number(row.i),
-    he: opts.autoRtl !== false ? fixHebrewTypography(row.he || "") : String(row.he || "").trim()
-  }));
+  let parsed;
+  try { parsed = extractJsonArray(raw); }
+  catch { throw new AiRequestError("המודל לא החזיר JSON תקין. האצווה לא נשמרה.", { retryable: true }); }
+  const expected = new Set(items.map((item) => Number(item.i)));
+  const seen = new Set();
+  const output = parsed.map((row) => {
+    const i = (typeof row?.i === "number" || /^\d+$/.test(String(row?.i))) ? Number(row.i) : NaN;
+    const he = typeof row?.he === "string" ? row.he.trim() : "";
+    if (!expected.has(i) || seen.has(i) || !he) throw new AiRequestError("המודל החזיר שורה חסרה או אינדקס שגוי. האצווה לא נשמרה.", { retryable: true });
+    seen.add(i);
+    return { i, he: opts.autoRtl !== false ? fixHebrewTypography(he) : he };
+  });
+  if (seen.size !== expected.size) throw new AiRequestError("המודל לא החזיר תרגום לכל השורות. האצווה לא נשמרה.", { retryable: true });
+  return output;
 }
 
 export async function testAiConnection(provider) {
@@ -220,5 +252,7 @@ export async function testAiConnection(provider) {
     items: [{ i: 0, en: "Piece of cake, let's roll!", dur: 2.1 }],
     opts: { provider, genre: "natural", criticPass: true }
   });
-  return res?.[0]?.he || "תקין";
+  const sample = res?.[0]?.he;
+  if (!sample || !/[\u05D0-\u05EA]/.test(sample)) throw new AiRequestError("הספק ענה, אבל לא החזיר דוגמת תרגום תקינה לעברית.");
+  return sample;
 }

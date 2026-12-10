@@ -59,9 +59,9 @@ export function hexToAssColor(hex = "#ffffff", alphaHex = "00") {
 }
 
 export function assColorToHex(assColor = "") {
-  const m = String(assColor || "").match(/&H([0-9A-Fa-f]{6,8})&?/);
+  const m = String(assColor || "").match(/&H([0-9A-Fa-f]{1,8})&?/i);
   if (!m) return "";
-  const hex = m[1].slice(-6);
+  const hex = m[1].padStart(6, "0").slice(-6);
   const b = hex.slice(0, 2);
   const g = hex.slice(2, 4);
   const r = hex.slice(4, 6);
@@ -189,73 +189,173 @@ function parseSbv(text) {
   return cues.sort((a, b) => a.start - b.start);
 }
 
-function parseAss(text) {
-  const cues = [];
-  const lines = text.split("\n");
-  let inEvents = false;
-  let formatCols = ["Layer", "Start", "End", "Style", "Name", "MarginL", "MarginR", "MarginV", "Effect", "Text"];
+function splitAssFields(body, size) {
+  const fields = [];
+  let start = 0;
+  for (let i = 1; i < size; i++) {
+    const comma = body.indexOf(",", start);
+    if (comma < 0) return null;
+    fields.push(body.slice(start, comma).trim());
+    start = comma + 1;
+  }
+  fields.push(body.slice(start));
+  return fields;
+}
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (/^\[Events\]/i.test(line)) { inEvents = true; continue; }
-    if (/^\[.+\]$/.test(line)) { inEvents = false; continue; }
-    if (!inEvents) continue;
+export function isAssSource(text, filename = "") {
+  return /\.(ass|ssa)$/i.test(filename) || /^\s*\[Events\]/im.test(text);
+}
 
-    if (/^Format:/i.test(line)) {
-      formatCols = line.replace(/^Format:/i, "").split(",").map((c) => c.trim());
+const ASS_EVENT_COLUMNS = ["Layer", "Start", "End", "Style", "Name", "MarginL", "MarginR", "MarginV", "Effect", "Text"];
+const ASS_STYLE_COLUMNS = ["Name", "Fontname", "Fontsize", "PrimaryColour", "SecondaryColour", "OutlineColour", "BackColour", "Bold", "Italic", "Underline", "StrikeOut", "ScaleX", "ScaleY", "Spacing", "Angle", "BorderStyle", "Outline", "Shadow", "Alignment", "MarginL", "MarginR", "MarginV", "Encoding"];
+const SSA_STYLE_COLUMNS = ["Name", "Fontname", "Fontsize", "PrimaryColour", "SecondaryColour", "TertiaryColour", "BackColour", "Bold", "Italic", "BorderStyle", "Outline", "Shadow", "Alignment", "MarginL", "MarginR", "MarginV", "AlphaLevel", "Encoding"];
+const SSA_ALIGN = { 1: 1, 2: 2, 3: 3, 5: 7, 6: 8, 7: 9, 9: 4, 10: 5, 11: 6 };
+
+export function parseAssDocument(text) {
+  const cues = [], styles = new Map(), header = [];
+  let section = "", eventCols = ASS_EVENT_COLUMNS, styleCols = ASS_STYLE_COLUMNS;
+  const cols = (line) => line.replace(/^Format:\s*/i, "").split(",").map((item) => item.trim());
+  for (const raw of String(text || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n")) {
+    const line = raw.trim();
+    if (/^\[.+\]$/.test(line)) {
+      section = line.toLowerCase();
+      if (section === "[v4 styles]") styleCols = SSA_STYLE_COLUMNS;
+      else if (section === "[v4+ styles]") styleCols = ASS_STYLE_COLUMNS;
+    }
+    if (section !== "[events]") {
+      header.push(raw);
+      if (section === "[v4+ styles]" || section === "[v4 styles]") {
+        if (/^Format:/i.test(line)) styleCols = cols(line);
+        if (/^Style:/i.test(line)) {
+          const parts = splitAssFields(line.replace(/^Style:\s*/i, ""), styleCols.length);
+          if (parts) {
+            const row = Object.fromEntries(styleCols.map((c, i) => [c.toLowerCase(), parts[i]]));
+            const align = Number(row.alignment);
+            const intColor = Number(row.primarycolour);
+            const assColor = /^-?\d+$/.test(row.primarycolour || "") && Number.isFinite(intColor)
+              ? `&H${(intColor >>> 0).toString(16).padStart(8, "0")}` : row.primarycolour;
+            styles.set(row.name?.toLowerCase(), {
+              bold: Boolean(Number(row.bold)), italic: Boolean(Number(row.italic)), underline: Boolean(Number(row.underline)),
+              color: assColorToHex(assColor), align: (section === "[v4 styles]" ? SSA_ALIGN[align] : align) || 2,
+              rotate: Number(row.angle) || 0, fontFamily: row.fontname, fontSize: Number(row.fontsize),
+              outlineColor: assColorToHex(row.outlinecolour || row.tertiarycolour), outline: Number(row.outline),
+              marginL: Number(row.marginl), marginR: Number(row.marginr), marginV: Number(row.marginv)
+            });
+          }
+        }
+      }
       continue;
     }
-    if (!/^Dialogue:/i.test(line)) continue;
-
-    const rest = line.replace(/^Dialogue:/i, "").trim();
-    const fields = [];
-    let cur = rest;
-    for (let i = 0; i < formatCols.length - 1; i++) {
-      const idx = cur.indexOf(",");
-      if (idx === -1) { fields.push(cur); cur = ""; break; }
-      fields.push(cur.slice(0, idx).trim());
-      cur = cur.slice(idx + 1);
+    if (/^Format:/i.test(line)) { eventCols = cols(line); continue; }
+    if (!/^Dialogue:/i.test(line) || eventCols.at(-1)?.toLowerCase() !== "text") continue;
+    const fields = splitAssFields(line.replace(/^Dialogue:\s*/i, ""), eventCols.length);
+    if (!fields) continue;
+    const row = Object.fromEntries(eventCols.map((c, i) => [c.toLowerCase(), fields[i]]));
+    if (!/^\d+:\d\d:\d\d[.\,]\d{1,3}$/.test(row.start || "") || !/^\d+:\d\d:\d\d[.\,]\d{1,3}$/.test(row.end || "")) continue;
+    const start = parseTimeToSec(row.start), end = parseTimeToSec(row.end);
+    if (end <= start || !row.text) continue;
+    const base = styles.get(row.style?.toLowerCase()) || styles.get("default") || {};
+    const style = { bold: false, italic: false, underline: false, color: "", rotate: 0, align: 2, ...base };
+    const rawBody = row.text;
+    const tagBlocks = [...rawBody.matchAll(/\{([^}]*)\}/g)].map((m) => m[1]).join("");
+    const align = tagBlocks.match(/\\an([1-9])(?!\d)/);
+    const ssaAlign = tagBlocks.match(/\\a(\d+)(?!\d)/);
+    const color = tagBlocks.match(/\\(?:1?c)\s*(&H[0-9a-f]{1,8}&?)/i);
+    const rotation = tagBlocks.match(/\\frz?(-?\d+(?:\.\d+)?)/i);
+    if (align) style.align = Number(align[1]);
+    else if (ssaAlign && SSA_ALIGN[Number(ssaAlign[1])]) style.align = SSA_ALIGN[Number(ssaAlign[1])];
+    if (color) style.color = assColorToHex(color[1]) || style.color;
+    if (rotation) style.rotate = Number(rotation[1]);
+    for (const [tag, key] of [["b", "bold"], ["i", "italic"], ["u", "underline"]]) {
+      const m = tagBlocks.match(new RegExp(`\\\\${tag}(-?\\d+)(?![a-z])`, "i"));
+      if (m) style[key] = Number(m[1]) !== 0;
     }
-    fields.push(cur);
-
-    const startIdx = formatCols.findIndex((c) => c.toLowerCase() === "start");
-    const endIdx = formatCols.findIndex((c) => c.toLowerCase() === "end");
-    const textIdx = formatCols.length - 1;
-
-    const start = parseTimeToSec(fields[startIdx] || "0");
-    const end = Math.max(start + 0.2, parseTimeToSec(fields[endIdx] || "0"));
-    const rawBody = fields[textIdx] || "";
-
-    const style = { bold: false, italic: false, underline: false, color: "", rotate: 0, align: 2 };
-    if (/\\i1\b/.test(rawBody)) style.italic = true;
-    if (/\\b1\b/.test(rawBody)) style.bold = true;
-    if (/\\u1\b/.test(rawBody)) style.underline = true;
-    const cM = rawBody.match(/\\(?:1?c)(&H[0-9A-Fa-f]{6,8}&?)/);
-    if (cM) style.color = assColorToHex(cM[1]);
-    const anM = rawBody.match(/\\an([1-9])/);
-    if (anM) style.align = Number(anM[1]);
-    const rM = rawBody.match(/\\frz(-?\d+(?:\.\d+)?)/);
-    if (rM) style.rotate = Math.round(Number(rM[1]));
-
-    const stripped = rawBody
-      .replace(/\{\\[^}]*\}/g, "")
-      .replace(/\\N|\\n/g, "\n")
-      .replace(/\\h/g, " ")
-      .replace(/[\u202A-\u202E\u200E\u200F]/g, "")
-      .trim();
-
-    if (!stripped) continue;
-    const isHe = isHebrewText(stripped);
+    for (const m of ["L", "R", "V"]) {
+      const x = Number(row[`margin${m.toLowerCase()}`]);
+      if (x > 0) style[`margin${m}`] = x;
+    }
+    let drawing = false;
+    const stripped = rawBody.split(/(\{[^}]*\})/).map((part) => {
+      if (part.startsWith("{") && part.endsWith("}")) {
+        const mode = [...part.matchAll(/\\p(\d+)/gi)].at(-1);
+        if (mode) drawing = Number(mode[1]) > 0;
+        return "";
+      }
+      return drawing ? "" : part;
+    }).join("").replace(/\\N|\\n/g, "\n").replace(/\\h/g, " ").trim();
     cues.push({
-      id: uid("cue"),
-      start,
-      end,
-      original: isHe ? "" : stripped,
-      text: stripped,
-      style
+      id: uid("cue"), start, end, original: isHebrewText(stripped) ? "" : stripped, text: stripped, style,
+      ass: { raw: rawBody, plain: stripped, style: { ...style }, columns: [...eventCols], fields, order: cues.length,
+        layer: Number(row.layer ?? String(row.marked || "").replace(/Marked=/i, "")) || 0 }
     });
   }
-  return cues.sort((a, b) => a.start - b.start);
+  return { header: header.join("\n").trimEnd(), eventCols,
+    playResY: Number(String(text || "").match(/^PlayResY:\s*(\d+)/im)?.[1]) || 288,
+    cues: cues.sort((a, b) => a.start - b.start || a.ass.order - b.ass.order) };
+}
+
+function parseAss(text) { return parseAssDocument(text).cues; }
+
+function assPlainText(text) {
+  return String(text ?? "").replace(/[{}]/g, (char) => char === "{" ? "｛" : "｝")
+    .replace(/\\([Nnh])/g, "＼$1").replace(/\r\n?|\n/g, "\\N");
+}
+
+export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = false } = {}) {
+  if (!doc?.header || !Array.isArray(doc.eventCols)) return exportToAss(cues, globalStyle, { fixRtlMarks });
+  const columns = doc.eventCols;
+  const generated = exportToAss([], globalStyle, { fixRtlMarks: false });
+  const generatedStyle = (generated.match(/^Style: Default,(.*)$/m)?.[1] || "").trimEnd()
+    .replace(/^[^,]+,[^,]+,/, `${String(globalStyle.fontFamily || "Liberation Sans").replace(/[,\r\n]/g, " ")},${Math.round((Number(globalStyle.fontSize) || 28) * (Number(doc.playResY) || 288) / 500)},`);
+  let header = doc.header;
+  const legacy = /^\[V4 Styles\]/im.test(header);
+  const appStyle = !legacy && /^\[V4\+ Styles\]/im.test(header) ? "SubStudio_Added_7D39" : "Default";
+  if (appStyle !== "Default" && cues.some((c) => !c.ass)) {
+    header = header.replace(/(^\[V4\+ Styles\][\s\S]*?)(?=^\[|(?![\s\S]))/im, (section) => {
+      const m = section.match(/^Format:\s*(.+)$/im);
+      if (!m || !generatedStyle) return section;
+      const values = [appStyle, ...generatedStyle.split(",")];
+      const lookup = Object.fromEntries(ASS_STYLE_COLUMNS.map((key, i) => [key.toLowerCase(), values[i]]));
+      const line = m[1].split(",").map((key) => lookup[key.trim().toLowerCase()] || "").join(",");
+      return `${section.trimEnd()}\nStyle: ${line}\n\n`;
+    });
+  }
+  const events = cues.slice().sort((a, b) => (a.ass?.order ?? 1e9) - (b.ass?.order ?? 1e9) || a.start - b.start).map((cue) => {
+    const st = cue.style || {}, base = cue.ass?.style || {};
+    const currentText = String(cue.text ?? cue.original ?? "");
+    const edited = !cue.ass || currentText !== cue.ass.plain;
+    const tags = [];
+    if (!cue.ass || st.align !== base.align) tags.push(`\\an${Math.max(1, Math.min(9, Number(st.align) || 2))}`);
+    for (const [tag, key] of [["b", "bold"], ["i", "italic"], ["u", "underline"]]) {
+      if (Boolean(st[key]) !== Boolean(base[key])) tags.push(`\\${tag}${st[key] ? 1 : 0}`);
+    }
+    const color = /^#[\da-f]{6}$/i.test(st.color || "") ? st.color : globalStyle.color;
+    if ((st.color !== base.color || !cue.ass) && /^#[\da-f]{6}$/i.test(color || "")) tags.push(`\\c${hexToAssColor(color, "")}&`);
+    if ((Number(st.rotate) || 0) !== (Number(base.rotate) || 0)) tags.push(`\\frz${Number(st.rotate) || 0}`);
+    let body = cue.ass?.raw || "";
+    if (edited) {
+      // Preserve the source's initial static formatting; word-specific karaoke tags do not map to new text.
+      const lead = body.match(/^(?:\{[^}]*\})+/)?.[0] || "";
+      const stable = lead.replace(/\\(?:kf|ko|kt|k)\s*\d+/gi, "").replace(/\\p\d+/gi, "").replace(/\{\s*\}/g, "");
+      body = stable + assPlainText(fixRtlMarks ? applyRtlBidiMarks(currentText) : currentText);
+    }
+    if (tags.length) {
+      const overrides = `{${tags.join("")}}`;
+      const initialTags = body.match(/^(?:\{[^}]*\})+/)?.[0].length || 0;
+      body = body.slice(0, initialTags) + overrides + body.slice(initialTags);
+    }
+    const original = Object.fromEntries((cue.ass?.columns || []).map((key, i) => [key.toLowerCase(), cue.ass.fields[i]]));
+    const row = { ...original, start: formatAssTime(cue.start), end: formatAssTime(cue.end), text: body };
+    if (!cue.ass) Object.assign(row, { layer: "0", marked: "Marked=0", style: appStyle, marginl: "0", marginr: "0", marginv: "0" });
+    return `Dialogue: ${columns.map((key) => row[key.toLowerCase()] ?? "").join(",")}`;
+  });
+  return `${header.trimEnd()}\n\n[Events]\nFormat: ${columns.join(", ")}\n${events.join("\n")}\n`;
+}
+
+export function isIntentionalOverlap(a, b) {
+  if (!a?.ass || !b?.ass) return false;
+  return a.ass.layer !== b.ass.layer || Number(a.style?.align || 2) !== Number(b.style?.align || 2)
+    || /\\(?:pos|move|p[1-9]|k[oft]?\d)/i.test(`${a.ass.raw} ${b.ass.raw}`);
 }
 
 // תיקון פיסוק וטיפוגרפיה עברית תקנית
@@ -402,7 +502,7 @@ export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRt
       }
       const prefix = tags.length ? `{${tags.join("")}}` : "";
       const bidiText = (!useOriginal && fixRtlMarks) ? applyRtlBidiMarks(raw || "") : String(raw || "");
-      const assText = bidiText.replace(/\r?\n/g, "\\N");
+      const assText = assPlainText(bidiText);
       return `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},Default,,0,0,0,,${prefix}${assText}`;
     });
 
@@ -435,7 +535,7 @@ export function analyzeSubtitlesQa(cues) {
     const lines = txt.split("\n");
     if (lines.length > 2) cueIssues.push(`יותר מ-2 שורות (${lines.length})`);
     if (lines.some((l) => l.length > 44)) cueIssues.push("שורה ארוכה מ-44 תווים");
-    if (i > 0 && cue.start < cues[i - 1].end - 0.01) {
+    if (i > 0 && cue.start < cues[i - 1].end - 0.01 && !isIntentionalOverlap(cues[i - 1], cue)) {
       overlaps++;
       cueIssues.push(`חפיפת זמן עם שורה #${i}`);
     }
@@ -506,12 +606,13 @@ function parseTrackEntries(u8, start, end) {
         if (cid.val === 0xD7) tr.number = readUint();
         else if (cid.val === 0x83) tr.type = readUint(); // 1=video, 2=audio, 17=subtitle
         else if (cid.val === 0x88) tr.isDefault = readUint() !== 0;
-        else if (cid.val === 0x22B59C || cid.val === 0x22B59D) tr.lang = dec.decode(u8.subarray(ep, cEnd)).replace(/\0/g, "").trim() || tr.lang;
+        else if (cid.val === 0x22B59C) tr.lang = dec.decode(u8.subarray(ep, cEnd)).replace(/\0/g, "").trim() || tr.lang;
+        else if (cid.val === 0x22B59D) tr.langIetf = dec.decode(u8.subarray(ep, cEnd)).replace(/\0/g, "").trim();
         else if (cid.val === 0x536E) tr.name = dec.decode(u8.subarray(ep, cEnd)).replace(/\0/g, "").trim();
         else if (cid.val === 0x86) tr.codec = dec.decode(u8.subarray(ep, cEnd)).replace(/\0/g, "").trim();
         ep = cEnd;
       }
-      if (tr.type === 1 || tr.type === 2 || tr.type === 17) tracks.push(tr);
+      if (tr.type === 1 || tr.type === 2 || tr.type === 17) tracks.push({ ...tr, lang: tr.langIetf || tr.lang });
     }
     p = entryEnd;
   }

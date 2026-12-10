@@ -3,7 +3,7 @@ import {
   readSubtitleFileSmart, parseSubtitleText, createEmptyCue,
   fixHebrewTypography, smartWrapHebrew,
   exportToSrt, exportToAss, exportToVtt,
-  analyzeSubtitlesQa, inspectMkvTracks
+  analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isIntentionalOverlap
 } from "./subtitle-engine.js";
 import { loadAiSettings, saveAiSettings, translateCueBatch, testAiConnection } from "./translator-engine.js";
 import {
@@ -16,6 +16,9 @@ import {
   saveProjectArchive, listProjectArchives, deleteProjectArchive
 } from "./storage-db.js";
 
+import { createAssPreview } from "./ass-preview.js";
+import { bindMediaControls, japaneseAudioIndex } from "./media-controls.js";
+
 const AUTOSAVE_KEY = "meir_substudio_autosave_v1";
 const $ = (id) => document.getElementById(id);
 
@@ -24,6 +27,8 @@ const state = {
   videoHandle: null,
   videoObjectUrl: null,
   videoTracks: [],
+  assDoc: null,
+  assFonts: [],
   lastVideoMeta: null,
   pendingSeekTime: 0,
   subFileName: "",
@@ -32,6 +37,7 @@ const state = {
   activeCueId: null,
   editingCueId: null,
   editingCueSnapshot: null,
+  editorDrafts: new Map(),
   wasPlayingBeforeEdit: false,
   isMuxing: false,
   drawerOpen: false, // חלון הצד סגור כברירת מחדל!
@@ -65,8 +71,17 @@ function setBusy(on) {
   $("globalLoader")?.classList.toggle("hidden", !on);
 }
 
+const committedCues = () => state.editingCueId && state.editingCueSnapshot
+  ? state.cues.map((cue) => cue.id === state.editingCueId ? state.editingCueSnapshot : cue)
+  : state.cues;
+const makeUndo = (cues = committedCues()) => ({ cues: JSON.stringify(cues), assDoc: state.assDoc, assFonts: state.assFonts });
+function restoreUndo(entry) {
+  state.cues = JSON.parse(entry.cues);
+  state.assDoc = entry.assDoc;
+  state.assFonts = entry.assFonts;
+}
 function pushUndo() {
-  state.undoStack.push(JSON.stringify(state.cues));
+  state.undoStack.push(makeUndo());
   if (state.undoStack.length > 40) state.undoStack.shift();
   state.redoStack = [];
   updateUndoButtons();
@@ -79,8 +94,9 @@ function updateUndoButtons() {
 
 function undo() {
   if (!state.undoStack.length) return;
-  state.redoStack.push(JSON.stringify(state.cues));
-  state.cues = JSON.parse(state.undoStack.pop());
+  if (state.editingCueId) closeOnVideoEditor(false, true, true);
+  state.redoStack.push(makeUndo());
+  restoreUndo(state.undoStack.pop());
   updateUndoButtons();
   persistAutosave();
   refreshAllViews();
@@ -89,8 +105,9 @@ function undo() {
 
 function redo() {
   if (!state.redoStack.length) return;
-  state.undoStack.push(JSON.stringify(state.cues));
-  state.cues = JSON.parse(state.redoStack.pop());
+  if (state.editingCueId) closeOnVideoEditor(false, true, true);
+  state.undoStack.push(makeUndo());
+  restoreUndo(state.redoStack.pop());
   updateUndoButtons();
   persistAutosave();
   refreshAllViews();
@@ -116,7 +133,9 @@ function buildSessionSnapshot() {
     subFileName: state.subFileName,
     expBaseName: $("expBaseName")?.value || "subtitles_he",
     globalStyle: state.globalStyle,
-    cues: state.cues,
+    cues: committedCues(),
+    assDoc: state.assDoc,
+    assFonts: state.assFonts,
     extraSubTracks: state.extraSubTracks,
     videoMeta,
     ui: {
@@ -144,7 +163,7 @@ function persistAutosave(immediate = false) {
     saveActiveSession(snap).catch(() => {});
     // גיבוי משני קל ב-localStorage (רק אם נכנס בגבול)
     try {
-      const tiny = JSON.stringify({ subFileName: snap.subFileName, globalStyle: snap.globalStyle, cues: snap.cues });
+      const tiny = JSON.stringify({ subFileName: snap.subFileName, globalStyle: snap.globalStyle, cues: snap.cues, assDoc: snap.assDoc });
       if (tiny.length < 3500000) localStorage.setItem(AUTOSAVE_KEY, tiny);
     } catch {}
   };
@@ -167,6 +186,7 @@ async function loadAutosave() {
 
   if (snap) {
     if (Array.isArray(snap.cues)) state.cues = snap.cues;
+    restoreAssSource(snap);
     state.subFileName = snap.subFileName || "";
     if (snap.expBaseName && $("expBaseName")) $("expBaseName").value = snap.expBaseName;
     if (snap.globalStyle) state.globalStyle = { ...state.globalStyle, ...snap.globalStyle };
@@ -251,6 +271,9 @@ async function pickVideoFileWithHandle() {
 
 async function loadVideoFile(file, handle = null, isAutoRestore = false) {
   if (!file) return;
+  mediaControls.reset(file);
+  delete $("mkvDefaultAudioSel").dataset.changed;
+  state.videoTracks = [];
   if (state.videoObjectUrl) URL.revokeObjectURL(state.videoObjectUrl);
   state.videoFile = file;
   state.videoHandle = handle || null;
@@ -275,34 +298,42 @@ async function loadVideoFile(file, handle = null, isAutoRestore = false) {
     $("expBaseName").value = file.name.replace(/\.[^.]+$/, "") + "_HE";
   }
 
-  state.videoTracks = await inspectMkvTracks(file);
-  const audios = state.videoTracks.filter((t) => t.type === 2);
-  const subs = state.videoTracks.filter((t) => t.type === 17);
-  const summaryParts = [`📁 ${file.name} (${sizeLabel})`];
-  if (audios.length) summaryParts.push(`🔊 ${audios.length} רצועות שמע (${audios.map((a) => a.lang).join(", ")})`);
-  if (subs.length) summaryParts.push(`💬 ${subs.length} כתוביות מובנות`);
-  $("videoTrackSummary").textContent = summaryParts.join(" • ");
-
+  updateVideoTrackSummary([]);
+  await mediaControls.inspect(file);
+  if (state.videoFile !== file) return;
   persistAutosave(true);
-  if (!isAutoRestore) {
-    const hasNonWebAudio = audios.length > 0 && audios.every((a) => /A_AC3|A_EAC3|A_DTS|A_TRUEHD/i.test(a.codec || ""));
-    if (hasNonWebAudio) {
-      showToast("ℹ️ קובץ ה-MKV משתמש באודיו AC3/DTS שדפדפנים עשויים להשתיק — השמע יישמר ב-100% בקובץ ה-MKV שתוריד!", "info");
-    } else {
-      showToast(`🎥 הווידאו נטען ונשמר בזיכרון המקומי (${sizeLabel})`, "success");
-    }
-  }
+  if (!isAutoRestore && !video.error) showToast(`🎥 הווידאו נבחר מהמכשיר (${sizeLabel})`, "success");
 }
 
-async function loadSubtitleFile(file) {
-  if (!file) return;
+function updateVideoTrackSummary(tracks) {
+  state.videoTracks = tracks;
+  const a = tracks.filter((t) => t.type === 2), s = tracks.filter((t) => t.type === 17);
+  const parts = [state.videoFile?.name || "אין קובץ וידאו טעון"];
+  if (a.length) parts.push(`🔊 ${a.length} רצועות שמע (${a.map((t) => t.lang).join(", ")})`);
+  if (s.length) parts.push(`💬 ${s.length} רצועות כתוביות בקובץ`);
+  $("videoTrackSummary").textContent = parts.join(" • ");
+  if (!$("exportModal").classList.contains("hidden")) renderExportModalState();
+  if (state.videoFile) persistAutosave(true);
+}
+
+function restoreAssSource(snapshot = {}) {
+  state.assDoc = snapshot.assDoc?.header && Array.isArray(snapshot.assDoc.eventCols) ? snapshot.assDoc : null;
+  state.assFonts = Array.isArray(snapshot.assFonts) ? snapshot.assFonts.filter((font) => font instanceof Uint8Array) : [];
+}
+
+let subLoadRevision = 0;
+async function loadSubtitleFile(file, fonts = [], isCurrent = () => true) {
+  if (!file) return false;
+  const revision = ++subLoadRevision;
   setBusy(true);
   try {
     const raw = await readSubtitleFileSmart(file);
-    const parsed = parseSubtitleText(raw, file.name);
+    const ass = isAssSource(raw, file.name) ? parseAssDocument(raw) : null;
+    const parsed = ass ? ass.cues : parseSubtitleText(raw, file.name);
+    if (!isCurrent() || revision !== subLoadRevision) return false;
     if (!parsed.length) {
       showToast("❌ לא נמצאו שורות כתוביות תקינות בקובץ", "error");
-      return;
+      return false;
     }
     // מגבה אוטומטית את הפרויקט הקודם לארכיון המקומי כדי ששום עבודה לא תאבד לעולם
     if (state.cues.length > 0) {
@@ -313,8 +344,13 @@ async function loadSubtitleFile(file) {
         snapshot: buildSessionSnapshot()
       }).catch(() => {});
     }
+    if (!isCurrent() || revision !== subLoadRevision) return false;
+    if (state.editingCueId) closeOnVideoEditor(false, false);
     pushUndo();
     state.cues = parsed;
+    state.editorDrafts.clear();
+    state.assDoc = ass ? { header: ass.header, eventCols: ass.eventCols, playResY: ass.playResY } : null;
+    state.assFonts = ass ? fonts : [];
     state.subFileName = file.name;
     if (!state.videoFile) {
       $("expBaseName").value = file.name.replace(/\.[^.]+$/, "") + "_HE";
@@ -324,10 +360,12 @@ async function loadSubtitleFile(file) {
     persistAutosave();
     refreshAllViews();
     showToast(`📝 נטענו ${parsed.length} שורות כתוביות (${file.name})`, "success");
+    return true;
   } catch (err) {
     showToast(`❌ שגיאה בטעינת הכתוביות: ${err.message}`, "error");
+    return false;
   } finally {
-    setBusy(false);
+    if (revision === subLoadRevision) setBusy(false);
   }
 }
 
@@ -335,58 +373,96 @@ async function loadSubtitleFile(file) {
 // 💬 רינדור הכתובית החיה על הווידאו + עריכה ישירה על הווידאו בזמן צפייה
 // =========================================================================
 function findCueAtTime(t) {
-  return state.cues.find((c) => t >= c.start && t <= c.end) || null;
+  const active = state.cues.filter((c) => t >= c.start && t < c.end && (c.text || c.original));
+  return active.find((c) => Number(c.style?.align || 2) <= 3) || active[0] || null;
 }
 
-function renderActiveSubtitleOnVideo() {
-  const layer = $("subtitleOverlayLayer");
-  const box = $("activeSubDisplay");
-  if (!layer || !box) return;
-
-  if (!state.subVisible || !state.cues.length) {
-    box.innerHTML = "";
-    box.classList.add("hidden");
-    return;
-  }
-
+let mediaControls, assPreview, previewSource, assContent = null;
+let lastFallback = "", previewTimer = null, assReady = false;
+function updateAssPreview() {
   const video = $("videoPlayer");
-  const now = video.currentTime || 0;
-  const cue = state.editingCueId
-    ? state.cues.find((c) => c.id === state.editingCueId)
-    : findCueAtTime(now);
+  const newDocument = state.assDoc !== previewSource;
+  previewSource = state.assDoc;
+  if (state.assDoc && state.cues.length && state.videoFile && video.videoWidth) {
+    assContent = exportAssDocument(state.assDoc, state.cues, state.globalStyle);
+  } else assContent = null;
+  assReady = assPreview.update(assContent, state.assFonts, state.subVisible && !state.editingCueId, newDocument);
+}
 
-  const prevActive = state.activeCueId;
-  state.activeCueId = cue ? cue.id : null;
+function renderActiveSubtitleOnVideo(tick = false) {
+  const box = $("activeSubDisplay"), overlay = $("subtitleOverlayLayer"), video = $("videoPlayer");
+  if (!box || !overlay) return;
+  if (!tick) {
+    clearTimeout(previewTimer);
+    // Avoid recompiling a long ASS script for every key stroke.
+    if (state.assDoc && !state.editingCueId && state.subVisible && state.assDoc === previewSource && assReady) {
+      previewTimer = setTimeout(() => { updateAssPreview(); paintCaptions(); }, 80);
+    } else updateAssPreview();
+  }
+  paintCaptions();
 
-  if (!cue) {
-    box.innerHTML = "";
-    box.classList.add("hidden");
-  } else {
-    box.classList.remove("hidden");
+  function paintCaptions() {
+    const now = video.currentTime || 0;
+    const active = !state.subVisible ? [] : state.editingCueId
+      ? state.cues.filter((c) => c.id === state.editingCueId)
+      : state.cues.filter((c) => c.start <= now && now < c.end && (c.text || c.original));
+    const prevActive = state.activeCueId;
+    state.activeCueId = (active.find((c) => Number(c.style?.align || 2) <= 3) || active[0])?.id || null;
+    if (prevActive !== state.activeCueId && state.drawerOpen) highlightActiveDrawerCue();
+    if (assReady && !state.editingCueId && state.subVisible) {
+      box.classList.add("hidden");
+      lastFallback = "";
+      return;
+    }
     const gs = state.globalStyle;
-    const st = cue.style || {};
-    const align = Number(st.align) || 2;
-    layer.setAttribute("data-align", String(align));
-
-    const txtColor = st.color || gs.color || "#ffffff";
-    const outCol = gs.outlineColor || "#000000";
-    box.style.fontFamily = `"${gs.fontFamily || "Heebo"}", sans-serif`;
-    box.style.fontSize = `${Number(gs.fontSize) || 28}px`;
-    box.style.color = txtColor;
-    box.style.fontWeight = st.bold ? "800" : "600";
-    box.style.fontStyle = st.italic ? "italic" : "normal";
-    box.style.textDecoration = st.underline ? "underline" : "none";
-    box.style.transform = st.rotate ? `rotate(${-Number(st.rotate)}deg)` : "";
-    box.style.textShadow = `0 2px 6px ${outCol}, -1.5px -1.5px 0 ${outCol}, 1.5px -1.5px 0 ${outCol}, -1.5px 1.5px 0 ${outCol}, 1.5px 1.5px 0 ${outCol}`;
-    box.classList.toggle("has-bg", Boolean(gs.bgBox));
-    const displayTxt = cue.text || cue.original || "";
-    box.dir = /[\u0590-\u05FF]/.test(displayTxt) ? "rtl" : "ltr";
-    box.textContent = displayTxt;
+    const shouldHide = !active.length;
+    box.classList.toggle("hidden", shouldHide);
+    if (shouldHide) return;
+    const key = JSON.stringify([active.map((c) => [c.id, c.text, c.original, c.style]), gs]);
+    if (key === lastFallback) return;
+    lastFallback = key;
+    const groups = new Map();
+    for (const cue of active) {
+      const st = cue.style || {}, align = Math.min(9, Math.max(1, Number(st.align) || 2));
+      let group = groups.get(align);
+      if (!group) {
+        group = document.createElement("div");
+        group.className = "sub-live-group";
+        group.dataset.align = String(align);
+        groups.set(align, group);
+      }
+      const node = document.createElement("button");
+      node.type = "button";
+      node.className = "sub-live-box";
+      node.classList.toggle("has-bg", Boolean(gs.bgBox));
+      node.title = "לחץ לעריכת השורה";
+      node.textContent = cue.text ?? cue.original ?? "";
+      node.dir = "auto";
+      node.style.fontFamily = `"${String(st.fontFamily || gs.fontFamily || "Heebo").replace(/["\\]/g, "")}", sans-serif`;
+      node.style.fontSize = `${Number(gs.fontSize) || 28}px`;
+      node.style.color = st.color || gs.color || "#ffffff";
+      node.style.fontWeight = st.bold ? "800" : "600";
+      node.style.fontStyle = st.italic ? "italic" : "normal";
+      node.style.textDecoration = st.underline ? "underline" : "none";
+      node.style.transform = st.rotate ? `rotate(${-Number(st.rotate)}deg)` : "";
+      const outline = st.outlineColor || gs.outlineColor || "#000000";
+      node.style.textShadow = `0 2px 6px ${outline}, -1.5px -1.5px 0 ${outline}, 1.5px -1.5px 0 ${outline}, -1.5px 1.5px 0 ${outline}, 1.5px 1.5px 0 ${outline}`;
+      node.onclick = () => openOnVideoEditor(cue.id);
+      group.append(node);
+    }
+    box.replaceChildren(...groups.values());
   }
+}
 
-  if (prevActive !== state.activeCueId && state.drawerOpen) {
-    highlightActiveDrawerCue();
-  }
+function positionSubtitleOverlay() {
+  const video = $("videoPlayer"), layer = $("subtitleOverlayLayer"), stage = $("videoStage");
+  if (!video.videoWidth || !video.clientWidth || !video.clientHeight) return layer.style.removeProperty("inset");
+  const ratio = Math.min(video.clientWidth / video.videoWidth, video.clientHeight / video.videoHeight);
+  const padX = (video.clientWidth - video.videoWidth * ratio) / 2;
+  const padY = (video.clientHeight - video.videoHeight * ratio) / 2;
+  const v = video.getBoundingClientRect(), st = stage.getBoundingClientRect();
+  const left = v.left - st.left - stage.clientLeft + padX, top = v.top - st.top - stage.clientTop + padY;
+  layer.style.inset = `${top}px ${stage.clientWidth - left - video.videoWidth * ratio}px ${stage.clientHeight - top - video.videoHeight * ratio}px ${left}px`;
 }
 
 function openOnVideoEditor(cueId = null) {
@@ -406,6 +482,8 @@ function openOnVideoEditor(cueId = null) {
 
   state.editingCueId = cue.id;
   state.editingCueSnapshot = JSON.parse(JSON.stringify(cue));
+  const draft = state.editorDrafts.get(cue.id);
+  if (draft) Object.assign(cue, JSON.parse(JSON.stringify(draft)));
   const idx = state.cues.findIndex((c) => c.id === cue.id);
   const st = cue.style || { bold: false, italic: false, underline: false, color: "", rotate: 0, align: 2 };
   cue.style = st;
@@ -444,7 +522,13 @@ function updateOveCps(cue) {
   badge.className = `badge ${Number(cps) > 22 ? "badge-warn" : "badge-ok"}`;
 }
 
-function closeOnVideoEditor(resumePlayback = false, revert = false) {
+function closeOnVideoEditor(resumePlayback = false, revert = false, keepDraft = false, forcePlay = false) {
+  if (state.editingCueId) {
+    const current = state.cues.find((cue) => cue.id === state.editingCueId);
+    if (keepDraft && current && state.editingCueSnapshot && JSON.stringify(current) !== JSON.stringify(state.editingCueSnapshot)) {
+      state.editorDrafts.set(current.id, JSON.parse(JSON.stringify(current)));
+    } else state.editorDrafts.delete(state.editingCueId);
+  }
   if (revert && state.editingCueId && state.editingCueSnapshot) {
     const idx = state.cues.findIndex((c) => c.id === state.editingCueId);
     if (idx !== -1) state.cues[idx] = JSON.parse(JSON.stringify(state.editingCueSnapshot));
@@ -453,7 +537,7 @@ function closeOnVideoEditor(resumePlayback = false, revert = false) {
     const cur = state.cues.find((c) => c.id === state.editingCueId);
     if (cur && JSON.stringify(cur) !== JSON.stringify(state.editingCueSnapshot)) {
       const prevCues = state.cues.map((c) => (c.id === cur.id ? state.editingCueSnapshot : c));
-      state.undoStack.push(JSON.stringify(prevCues));
+      state.undoStack.push(makeUndo(prevCues));
       if (state.undoStack.length > 40) state.undoStack.shift();
       state.redoStack = [];
       updateUndoButtons();
@@ -466,8 +550,8 @@ function closeOnVideoEditor(resumePlayback = false, revert = false) {
   state.editingCueSnapshot = null;
   renderActiveSubtitleOnVideo();
   if (state.drawerOpen) renderDrawerList();
-  if (resumePlayback && state.wasPlayingBeforeEdit && state.videoFile) {
-    $("videoPlayer").play().catch(() => {});
+  if (resumePlayback && (forcePlay || state.wasPlayingBeforeEdit) && state.videoFile) {
+    $("videoPlayer").play().catch(() => showToast("לא ניתן להמשיך בניגון. לחץ שוב על נגן.", "error"));
   }
 }
 
@@ -514,7 +598,7 @@ function renderDrawerList() {
       if (filter === "qa") {
         const dur = Math.max(0.01, c.end - c.start);
         const cps = (c.text || "").length / dur;
-        const ov = idx > 0 && c.start < state.cues[idx - 1].end - 0.01;
+        const ov = idx > 0 && c.start < state.cues[idx - 1].end - 0.01 && !isIntentionalOverlap(state.cues[idx - 1], c);
         return cps > 22 || dur < 0.7 || ov || (c.text || "").split("\n").some((l) => l.length > 44);
       }
       return true;
@@ -721,6 +805,8 @@ async function translateSingleCueById(cueId, btnEl = null) {
   if (!srcText.trim()) return showToast("אין טקסט לתרגום בשורה זו", "error");
 
   const origLabel = btnEl?.textContent;
+  const editorSnapshot = state.editingCueId === cueId ? state.editingCueSnapshot : null;
+  const srcRevision = cue.text;
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = "⏳"; }
   setBusy(true);
 
@@ -734,7 +820,10 @@ async function translateSingleCueById(cueId, btnEl = null) {
       opts: getCurrentAiTranslateOpts()
     });
     if (res?.[0]?.he) {
-      pushUndo();
+      if (!state.cues.includes(cue) || cue.text !== srcRevision || (editorSnapshot && editorSnapshot !== state.editingCueSnapshot)) {
+        return showToast("השורה השתנתה לפני קבלת התרגום, ולכן התרגום לא החליף את העריכה שלך.", "info");
+      }
+      if (!editorSnapshot) pushUndo();
       if (!cue.original) cue.original = srcText;
       cue.text = res[0].he;
       if (state.editingCueId === cue.id) {
@@ -755,15 +844,17 @@ async function translateSingleCueById(cueId, btnEl = null) {
 
 async function runBatchAiTranslation() {
   if (!state.cues.length) return showToast("טען קודם קובץ כתוביות", "error");
+  if (state.aiAbortCtrl) return;
   const opts = getCurrentAiTranslateOpts();
   const targets = state.cues
     .map((c, idx) => ({ c, idx }))
     .filter(({ c }) => {
+      if (!(c.original || c.text || "").trim()) return false;
       if (!opts.onlyUntranslated) return true;
       return !/[\u0590-\u05FF]/.test(c.text || "");
     });
 
-  if (!targets.length) return showToast("✅ כל השורות כבר מתורגמות לעברית!", "info");
+  if (!targets.length) return showToast("אין שורות עם טקסט שממתינות לתרגום.", "info");
 
   pushUndo();
   state.aiAbortCtrl = new AbortController();
@@ -772,8 +863,8 @@ async function runBatchAiTranslation() {
   $("btnAiCancelRun").classList.remove("hidden");
   setBusy(true);
 
-  const batchSize = opts.batchSize;
-  let doneCount = 0;
+  const batchSize = Math.min(50, Math.max(1, Number(opts.batchSize) || 35));
+  let doneCount = 0, skippedCount = 0;
 
   try {
     for (let start = 0; start < targets.length; start += batchSize) {
@@ -785,6 +876,7 @@ async function runBatchAiTranslation() {
       const prevCtx = state.cues.slice(Math.max(0, firstIdx - 4), firstIdx).map((c) => c.text || c.original);
       const nextCtx = state.cues.slice(lastIdx + 1, lastIdx + 4).map((c) => c.original || c.text);
       // אינדקס יחסי 0..N-1 בתוך כל אצווה — מבטיח שה-AI לעולם לא יתבלבל במספרים גדולים
+      const startedText = slice.map(({ c }) => c.text);
       const items = slice.map(({ c }, localIdx) => ({
         i: localIdx,
         en: c.original || c.text,
@@ -799,24 +891,25 @@ async function runBatchAiTranslation() {
           translated = await translateCueBatch({ items, prevContext: prevCtx, nextContext: nextCtx, opts, signal: state.aiAbortCtrl.signal });
           break;
         } catch (err) {
-          if (state.aiAbortCtrl.signal.aborted || attempt === 2) throw err;
+          if (state.aiAbortCtrl.signal.aborted || err.retryable !== true || attempt === 2) throw err;
           $("aiProgressLog").textContent = `⏳ מנסה שוב בעוד ${(attempt + 1) * 2} שניות (${err.message})...`;
           await new Promise((r) => setTimeout(r, (attempt + 1) * 2000));
         }
       }
 
+      if (state.aiAbortCtrl.signal.aborted) break;
       if (Array.isArray(translated)) {
-        translated.forEach((row, pos) => {
-          const entry = slice[row.i] || slice[pos];
-          const targetCue = entry ? state.cues[entry.idx] : null;
-          if (targetCue && row.he) {
+        translated.forEach((row) => {
+          const entry = slice[row.i];
+          const targetCue = entry && state.cues.includes(entry.c) ? entry.c : null;
+          if (targetCue && row.he && targetCue.id !== state.editingCueId && targetCue.text === startedText[row.i]) {
             if (!targetCue.original) targetCue.original = targetCue.text;
             targetCue.text = row.he;
-          }
+            doneCount++;
+          } else skippedCount++;
         });
       }
-      doneCount += slice.length;
-      const pct = Math.round((doneCount / targets.length) * 100);
+      const pct = Math.round(((doneCount + skippedCount) / targets.length) * 100);
       $("aiProgressPct").textContent = `${pct}%`;
       $("aiProgressFill").style.width = `${pct}%`;
       $("aiProgressLog").textContent = `✅ הושלמו ${doneCount} מתוך ${targets.length} שורות`;
@@ -825,7 +918,7 @@ async function runBatchAiTranslation() {
     }
 
     if (!state.aiAbortCtrl.signal.aborted) {
-      showToast(`🎉 התרגום הושלם! (${doneCount} שורות תורגמו לעברית תקנית)`, "success");
+      showToast(`🎉 תורגמו ${doneCount} שורות${skippedCount ? `. ${skippedCount} שורות שהשתנו לא הוחלפו` : ""}.`, "success");
     }
   } catch (err) {
     if (!state.aiAbortCtrl?.signal.aborted) {
@@ -907,7 +1000,9 @@ function renderExportModalState() {
   subs.forEach((s, i) => {
     subOpts.push(`<option value="existing_sub_${i}">📦 קיימת בווידאו: ${escapeHtml(s.lang.toUpperCase())} ${escapeHtml(s.name)}</option>`);
   });
+  const previousSub = subSel.value;
   subSel.innerHTML = subOpts.join("");
+  if ([...subSel.options].some((option) => option.value === previousSub)) subSel.value = previousSub;
 
   // תפריט בחירת שפת שמע ברירת מחדל
   const audioSel = $("mkvDefaultAudioSel");
@@ -915,7 +1010,11 @@ function renderExportModalState() {
   audios.forEach((a, i) => {
     audioOpts.push(`<option value="existing_audio_${i}">🔊 רצועה ${i + 1}: ${escapeHtml(a.lang.toUpperCase())} ${a.name ? `— ${escapeHtml(a.name)}` : ""}</option>`);
   });
+  const previousAudio = audioSel.value;
   audioSel.innerHTML = audioOpts.join("");
+  const japanese = japaneseAudioIndex(audios);
+  audioSel.value = [...audioSel.options].some((option) => option.value === previousAudio) && audioSel.dataset.changed === "yes"
+    ? previousAudio : japanese >= 0 ? `existing_audio_${japanese}` : "keep";
 
   // רשימת כתוביות נוספות שצורפו
   $("extraTracksList").innerHTML = state.extraSubTracks.map((tr) => `
@@ -940,7 +1039,7 @@ function renderExportModalState() {
     notice.textContent = "💡 ניתן להוריד כבר עכשיו את קבצי הכתוביות (.ASS / .SRT / .VTT), או לטעון וידאו לאיחוד MKV.";
   } else if (isLarge) {
     const gb = (state.videoFile.size / (1024 ** 3)).toFixed(2);
-    notice.textContent = `🚀 זוהה וידאו גדול (${gb} GB)! בגלל מגבלת זיכרון של דפדפנים (~1.5GB), לחץ על "איחוד MKV מהיר לכל גודל" — תקבל את קבצי הכתוביות + סקריפט מוכן ללחיצה כפולה שמאחד את הקובץ המלא תוך ~4 שניות עם בחירת שפות ברירת המחדל ו-0 איבוד איכות.`;
+    notice.textContent = `🚀 זוהה וידאו גדול (${gb} GB)! בגלל מגבלת זיכרון של דפדפנים (~1.5GB), לחץ על "איחוד מקומי עם FFmpeg" — תקבל את קבצי הכתוביות + סקריפט מוכן ללחיצה כפולה שמאחד את הקובץ המלא בלי לקודד מחדש את התמונה או השמע. משך האיחוד תלוי במכשיר ובגודל הקובץ.`;
   } else {
     notice.textContent = `⚡ הווידאו מתאים לאיחוד ישיר בדפדפן (${(state.videoFile.size / (1024 ** 2)).toFixed(1)} MB) — או באמצעות איחוד אקספרס על המחשב.`;
   }
@@ -949,7 +1048,7 @@ function renderExportModalState() {
 
 function getMainSubExportPayload(ext) {
   const rtl = $("expFixRtlMarks")?.checked !== false;
-  if (ext === "ass") return exportToAss(state.cues, state.globalStyle, { fixRtlMarks: rtl });
+  if (ext === "ass") return state.assDoc ? exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: rtl }) : exportToAss(state.cues, state.globalStyle, { fixRtlMarks: rtl });
   if (ext === "vtt") return exportToVtt(state.cues);
   return exportToSrt(state.cues, { fixRtlMarks: rtl });
 }
@@ -959,6 +1058,14 @@ function getMainSubExportPayload(ext) {
 // =========================================================================
 function bindEvents() {
   const video = $("videoPlayer");
+  assPreview = createAssPreview(video, (ready, error) => {
+    assReady = ready;
+    if (error) showToast("תצוגת ASS המלאה לא נטענה. מוצגות כתוביות בסיסיות במקום.", "error");
+    renderActiveSubtitleOnVideo(true);
+  });
+  mediaControls = bindMediaControls({ onTracks: updateVideoTrackSummary, onSubtitle: loadSubtitleFile });
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(positionSubtitleOverlay).observe(video);
+  window.addEventListener("resize", positionSubtitleOverlay);
 
  // טעינת קבצים (כפתורים עם FileSystemHandle קבוע + גרירה לכל מקום בדף)
   $("btnLoadVideo").onclick = pickVideoFileWithHandle;
@@ -1059,7 +1166,7 @@ function bindEvents() {
   video.addEventListener("timeupdate", () => {
     $("curTimeLbl").textContent = formatShortClock(video.currentTime);
     if (video.duration) $("videoScrubber").value = Math.round((video.currentTime / video.duration) * 1000);
-    renderActiveSubtitleOnVideo();
+    renderActiveSubtitleOnVideo(true);
     if (Date.now() - lastSavedTimeTick > 2500) {
       lastSavedTimeTick = Date.now();
       persistAutosave(false);
@@ -1071,8 +1178,10 @@ function bindEvents() {
       video.currentTime = state.pendingSeekTime;
     }
     state.pendingSeekTime = 0;
+    positionSubtitleOverlay();
     renderActiveSubtitleOnVideo();
   });
+  video.addEventListener("seeked", () => renderActiveSubtitleOnVideo(true));
   video.addEventListener("play", () => { $("btnPlayPause").textContent = "⏸️"; });
   video.addEventListener("pause", () => { $("btnPlayPause").textContent = "▶️"; persistAutosave(true); });
   video.addEventListener("error", () => {
@@ -1083,11 +1192,28 @@ function bindEvents() {
     if (video.duration) video.currentTime = (Number(e.target.value) / 1000) * video.duration;
   };
   $("btnPlayPause").onclick = () => { if (!state.videoFile) return; video.paused ? video.play().catch(() => {}) : video.pause(); };
-  video.addEventListener("click", () => {
+  function clickVideo() {
     if (!$("onVideoEditor").classList.contains("hidden")) return;
     $("btnPlayPause").click();
+  }
+  video.addEventListener("click", clickVideo);
+  $("videoStage").addEventListener("click", (event) => {
+    const canvas = event.target.closest(".JASSUB canvas");
+    if (!canvas || !assReady) return;
+    const r = canvas.getBoundingClientRect();
+    if (!r.width || !r.height) return clickVideo();
+    const x = Math.floor((event.clientX - r.left) * canvas.width / r.width);
+    const y = Math.floor((event.clientY - r.top) * canvas.height / r.height);
+    const ctx = canvas.getContext("2d");
+    const tile = ctx?.getImageData(Math.max(0, x - 4), Math.max(0, y - 4), 9, 9).data;
+    if (!tile?.some((v, i) => i % 4 === 3 && v > 70)) return clickVideo();
+    const active = state.cues.filter((c) => c.start <= video.currentTime && video.currentTime < c.end && (c.text || c.original));
+    const row = Math.min(2, Math.floor((1 - y / canvas.height) * 3));
+    const pick = active.find((c) => Math.floor(((Number(c.style?.align) || 2) - 1) / 3) === row) || findCueAtTime(video.currentTime);
+    if (pick) openOnVideoEditor(pick.id);
   });
-  video.addEventListener("dblclick", () => {
+  $("videoStage").addEventListener("dblclick", (event) => {
+    if (!event.target.closest("video, .JASSUB canvas")) return;
     if (!$("onVideoEditor").classList.contains("hidden")) return;
     $("btnFullscreen").click();
   });
@@ -1096,8 +1222,8 @@ function bindEvents() {
   $("playbackRateSel").onchange = (e) => { video.playbackRate = Number(e.target.value) || 1; };
   $("btnFullscreen").onclick = () => {
     const stage = $("videoStage");
-    if (document.fullscreenElement) document.exitFullscreen();
-    else stage.requestFullscreen?.();
+    const action = document.fullscreenElement ? document.exitFullscreen?.() : stage.requestFullscreen?.();
+    action?.catch(() => showToast("לא ניתן לעבור למסך מלא בדפדפן זה.", "info"));
   };
   $("btnToggleSubVisible").onclick = (e) => {
     state.subVisible = !state.subVisible;
@@ -1119,7 +1245,6 @@ function bindEvents() {
   };
 
   // עריכה ישירה על הווידאו!
-  $("activeSubDisplay").onclick = () => openOnVideoEditor();
   $("btnEditCurrentOnVideo").onclick = () => openOnVideoEditor();
   $("btnAddCueHere").onclick = () => addCueAtCurrentTime(true);
 
@@ -1257,7 +1382,16 @@ function bindEvents() {
     showToast("🗑️ הכתובית נמחקה", "info");
   };
   $("btnOveCancel").onclick = () => closeOnVideoEditor(false, true);
-  $("btnOveSaveResume").onclick = () => closeOnVideoEditor(true, false);
+  $("btnOveSaveResume").onclick = () => closeOnVideoEditor(true, false, false, true);
+  document.addEventListener("click", (event) => {
+    const editor = $("onVideoEditor");
+    if (editor.classList.contains("hidden") || event.composedPath().includes(editor)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const cueId = state.editingCueId;
+    closeOnVideoEditor(true, true, true, true);
+    if (state.editorDrafts.has(cueId)) showToast("השינוי נשאר בטיוטה בכרטיסייה זו. פתח שוב את השורה כדי לשמור.", "info");
+  }, true);
   
   // סגנון גלובלי מהיר
   const syncGlobalStyle = () => {
@@ -1391,8 +1525,9 @@ function bindEvents() {
     pushUndo();
     let fixed = 0;
     for (let i = 1; i < state.cues.length; i++) {
-      if (state.cues[i].start < state.cues[i - 1].end) {
-        state.cues[i - 1].end = Math.max(state.cues[i - 1].start + 0.2, state.cues[i].start - 0.04);
+      const prev = state.cues[i - 1], cur = state.cues[i];
+      if (cur.start < prev.end && cur.start > prev.start + 0.2 && !isIntentionalOverlap(prev, cur)) {
+        prev.end = cur.start;
         fixed++;
       }
     }
@@ -1414,6 +1549,7 @@ function bindEvents() {
 
   $("btnOpenExportModal").onclick = () => { renderExportModalState(); $("exportModal").classList.remove("hidden"); };
   $("mkvIncludeOrigEn").onchange = renderExportModalState;
+  $("mkvDefaultAudioSel").onchange = (e) => { e.currentTarget.dataset.changed = "yes"; };
 
   $("btnExportAss").onclick = () => {
     if (!state.cues.length) return showToast("אין כתוביות לייצוא", "error");
@@ -1450,6 +1586,7 @@ function bindEvents() {
 
   $("btnMuxBrowserMkv").onclick = async () => {
     if (!state.cues.length || !state.videoFile) return showToast("יש לטעון גם וידאו וגם כתוביות", "error");
+    if (state.isMuxing) return;
     state.isMuxing = true;
     $("mkvMuxProgressBox").classList.remove("hidden");
     $("btnMuxBrowserMkv").disabled = true;
@@ -1465,7 +1602,7 @@ function bindEvents() {
       });
       showToast("🎉 קובץ ה-MKV עם הכתוביות הצמודות הורד בהצלחה!", "success");
     } catch (err) {
-      showToast(`⚠️ ${err.message}`, "error");
+      showToast(`⚠️ ${err.message || String(err)}`, "error");
     } finally {
       state.isMuxing = false;
       $("btnMuxBrowserMkv").disabled = false;
@@ -1473,16 +1610,15 @@ function bindEvents() {
     }
   };
 
-  $("btnMuxScriptWin").onclick = () => {
-    if (!state.cues.length) return showToast("אין כתוביות לייצוא", "error");
-    exportUnlimitedMkvMuxBundle({ ...buildMkvOpts(), platform: "win" });
-    showToast("🚀 הורדו קבצי הכתוביות + סקריפט האיחוד ל-Windows (שים בתיקיית הסרט והפעל בלחיצה כפולה!)", "success");
+  const localMux = (platform) => {
+    if (!state.cues.length || !state.videoFile) return showToast("יש לטעון גם וידאו וגם כתוביות", "error");
+    try {
+      exportUnlimitedMkvMuxBundle({ ...buildMkvOpts(), platform });
+      showToast("מוריד סקריפט FFmpeg וכתוביות. אפשר הורדת כמה קבצים ושמור אותם ליד הווידאו המקורי.", "success");
+    } catch (err) { showToast(err.message, "error"); }
   };
-  $("btnMuxScriptUnix").onclick = () => {
-    if (!state.cues.length) return showToast("אין כתוביות לייצוא", "error");
-    exportUnlimitedMkvMuxBundle({ ...buildMkvOpts(), platform: "unix" });
-    showToast("🍎 הורדו קבצי הכתוביות + סקריפט האיחוד ל-Mac/Linux!", "success");
-  };
+  $("btnMuxScriptWin").onclick = () => localMux("win");
+  $("btnMuxScriptUnix").onclick = () => localMux("unix");
 
   async function renderSavedProjectsList() {
     const host = $("savedProjectsList");
@@ -1512,6 +1648,8 @@ function bindEvents() {
         pushUndo();
         const sn = hit.snapshot;
         state.cues = Array.isArray(sn.cues) ? sn.cues : [];
+        state.editorDrafts.clear();
+        restoreAssSource(sn);
         state.subFileName = sn.subFileName || hit.name || "";
         if (sn.globalStyle) state.globalStyle = { ...state.globalStyle, ...sn.globalStyle };
         if (Array.isArray(sn.extraSubTracks)) state.extraSubTracks = sn.extraSubTracks;
@@ -1539,6 +1677,7 @@ function bindEvents() {
     const s = loadAiSettings();
     $("setGeminiKey").value = s.geminiKey;
     $("setGeminiModel").value = s.geminiModel;
+    $("setAiProvider").value = s.provider;
     $("setOpenRouterKey").value = s.openRouterKey;
     $("setGroqKey").value = s.groqKey;
     $("aiTestResult").textContent = "";
@@ -1585,29 +1724,39 @@ function bindEvents() {
     showToast("🗑️ הקשר ומילון ה-AI נוקו", "info");
   };
   $("btnOpenSettings").onclick = openSettingsModal;
-  $("btnSaveSettings").onclick = () => {
-    saveAiSettings({
+  function saveSettingsForm() {
+    const s = saveAiSettings({
+      provider: $("setAiProvider").value,
       geminiKey: $("setGeminiKey").value.trim(),
-      geminiModel: $("setGeminiModel").value,
+      geminiModel: $("setGeminiModel").value.trim().replace(/^models\//, ""),
       openRouterKey: $("setOpenRouterKey").value.trim(),
       groqKey: $("setGroqKey").value.trim()
     });
+    $("aiProviderQuick").value = s.provider;
+    return s;
+  }
+  $("btnSaveSettings").onclick = () => {
+    saveSettingsForm();
     showToast("💾 הגדרות ה-AI נשמרו!", "success");
   };
   $("btnTestAiKey").onclick = async () => {
-    $("btnSaveSettings").click();
-    $("aiTestResult").textContent = "⏳ בודק...";
+    const button = $("btnTestAiKey"), status = $("aiTestResult");
+    const { provider } = saveSettingsForm();
+    const label = { gemini: "Gemini", openrouter: "OpenRouter", groq: "Groq", free: "תרגום חינמי" }[provider];
+    button.disabled = true;
+    status.textContent = `⏳ בודק את ${label}...`;
     try {
-      const sample = await testAiConnection($("aiProviderQuick").value || loadAiSettings().provider);
-      $("aiTestResult").textContent = `✅ עובד! דוגמה: "${sample}"`;
+      const sample = await testAiConnection(provider);
+      status.textContent = `✅ ${label} עובד. דוגמה: "${sample}"`;
     } catch (err) {
-      $("aiTestResult").textContent = `❌ ${err.message}`;
-    }
+      status.textContent = `❌ ${err.message}`;
+    } finally { button.disabled = false; }
   };
 
   // גיבוי וטעינת פרויקט JSON מלא (כולל מילון AI, סגנונות ורצועות נוספות)
   $("btnExportProjectJson").onclick = () => {
-    const fullSnap = { app: "Meir SubStudio", version: 2, ...buildSessionSnapshot() };
+    const { assFonts: _localFonts, ...snapshot } = buildSessionSnapshot();
+    const fullSnap = { app: "Meir SubStudio", version: 3, ...snapshot };
     triggerBlobDownload(JSON.stringify(fullSnap, null, 2), `${$("expBaseName").value || "project"}_substudio.json`, "application/json");
     showToast("📦 קובץ הפרויקט המלא הורד", "success");
   };
@@ -1619,6 +1768,8 @@ function bindEvents() {
       if (!Array.isArray(parsed.cues)) throw new Error("קובץ פרויקט לא תקין");
       pushUndo();
       state.cues = parsed.cues;
+      state.editorDrafts.clear();
+      restoreAssSource(parsed);
       state.subFileName = parsed.subFileName || f.name;
       if (parsed.expBaseName && $("expBaseName")) $("expBaseName").value = parsed.expBaseName;
       if (parsed.globalStyle) state.globalStyle = { ...state.globalStyle, ...parsed.globalStyle };
@@ -1640,6 +1791,8 @@ function bindEvents() {
     if (!confirm("למחוק רק את שורות הכתוביות בפרויקט הפתוח? (הארכיון ומפתחות ה-AI לא יימחקו)")) return;
     pushUndo();
     state.cues = [];
+    state.editorDrafts.clear();
+    restoreAssSource();
     state.subFileName = "";
     localStorage.removeItem(AUTOSAVE_KEY);
     persistAutosave(true);

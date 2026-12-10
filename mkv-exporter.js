@@ -18,29 +18,128 @@ export function triggerBlobDownload(content, filename, mime = "application/octet
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-// איחוד ישיר בדפדפן באמצעות FFmpeg.wasm (מצב Single-Thread — עובד על GitHub Pages ללא Headers מיוחדים!)
-let ffmpegInstance = null;
+// Single-thread core. The worker entry point is served on the same origin as the site.
+const FFMPEG_CORE_BASE = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm";
+export const PREVIEW_MAX_DURATION = 5 * 60 * 60;
 
-async function ensureFfmpegLoaded(onProgress) {
-  if (ffmpegInstance) return ffmpegInstance;
-  onProgress?.(5, "טוען מנוע FFmpeg.wasm (חד-פעמי)...");
-
-  const { FFmpeg } = await import("[https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js](https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js)");
-  const { toBlobURL } = await import("[https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.10/dist/esm/index.js](https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.10/dist/esm/index.js)");
-
+async function withMediaFile(file, onProgress, run, signal) {
+  signal?.throwIfAborted();
+  const { FFmpeg } = await import("./vendor/ffmpeg/index.js");
+  signal?.throwIfAborted();
   const ff = new FFmpeg();
-  ff.on("progress", ({ progress }) => {
-    const pct = Math.min(98, Math.max(12, Math.round(12 + (progress || 0) * 85)));
-    onProgress?.(pct, "מאחד רצועות וידאו, שמע וכתוביות (Lossless Copy)...");
-  });
+  let timer;
+  const stop = () => ff.terminate();
+  signal?.addEventListener("abort", stop, { once: true });
+  try {
+    onProgress?.(5, "טוען את מנוע המדיה...");
+    timer = setTimeout(stop, 90000);
+    await ff.load({
+      coreURL: `${FFMPEG_CORE_BASE}/ffmpeg-core.js`,
+      wasmURL: `${FFMPEG_CORE_BASE}/ffmpeg-core.wasm`
+    });
+    clearTimeout(timer);
+    signal?.throwIfAborted();
+    await ff.createDir("/source");
+    const ext = file.name.match(/\.([a-z0-9]{1,8})$/i)?.[1] || "mkv";
+    const name = `video.${ext}`;
+    await ff.mount("WORKERFS", { blobs: [{ name, data: file }] }, "/source");
+    signal?.throwIfAborted();
+    ff.on("progress", ({ progress }) => {
+      if (Number.isFinite(progress)) onProgress?.(Math.min(95, Math.max(10, Math.round(progress * 90))), "מעבד את הקובץ במכשיר...");
+    });
+    return await run(ff, `/source/${name}`);
+  } catch (err) {
+    signal?.throwIfAborted();
+    throw err instanceof Error ? err : new Error(String(err || "מנוע המדיה לא זמין."));
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+    stop();
+  }
+}
 
-  const base = "[https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm](https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm)";
-  await ff.load({
-    coreURL: await toBlobURL(`${base}/ffmpeg-core.js`, "text/javascript"),
-    wasmURL: await toBlobURL(`${base}/ffmpeg-core.wasm`, "application/wasm")
-  });
-  ffmpegInstance = ff;
-  return ff;
+async function execChecked(ff, args, message, timeout = 180000) {
+  if (await ff.exec(args, timeout) !== 0) throw new Error(message);
+}
+
+async function readProbe(ff, input) {
+  // This single-thread core can return -1 even after writing a complete JSON report.
+  const code = await ff.ffprobe(["-v", "error", "-show_streams", "-show_format", "-of", "json", "-o", "/probe.json", input], 20000);
+  try {
+    if (code !== 0 && code !== -1) throw new Error();
+    const meta = JSON.parse(await ff.readFile("/probe.json", "utf8"));
+    if (!Array.isArray(meta.streams) || !meta.streams.length || !meta.format) throw new Error();
+    return meta;
+  } catch { throw new Error("לא ניתן לקרוא את רצועות הקובץ."); }
+}
+
+export async function probeMediaTracks(file, signal) {
+  return withMediaFile(file, null, async (ff, input) => {
+    const meta = await readProbe(ff, input);
+    const kind = { video: 1, audio: 2, subtitle: 17 };
+    return (meta.streams || []).filter((s) => kind[s.codec_type]).map((s, i) => ({
+      number: i + 1, type: kind[s.codec_type], codec: s.codec_name || "",
+      lang: s.tags?.language || "und", name: s.tags?.title || "",
+      isDefault: Boolean(s.disposition?.default)
+    }));
+  }, signal);
+}
+
+export async function prepareAudioPreview(file, audioIndex, onProgress, signal) {
+  if (!Number.isSafeInteger(audioIndex) || audioIndex < 0) throw new Error("רצועת שמע לא תקינה.");
+  return withMediaFile(file, onProgress, async (ff, input) => {
+    const meta = await readProbe(ff, input);
+    const target = (meta.streams || []).filter((s) => s.codec_type === "audio")[audioIndex];
+    if (!target) throw new Error("רצועת השמע לא נמצאה בקובץ.");
+    const duration = Number(meta.format?.duration);
+    if (!Number.isFinite(duration) || duration <= 0 || duration > PREVIEW_MAX_DURATION) {
+      throw new Error("לא ניתן להכין תצוגת שמע לקובץ שאורכו אינו ידוע או עולה על 5 שעות. אפשר לבחור רצועה ב-VLC.");
+    }
+    // Preserve the video time origin. Fill initial silence and absorb small timestamp gaps.
+    // Encode preview audio only, never copy the full video into WASM memory.
+    await execChecked(ff, ["-copyts", "-start_at_zero", "-i", input, "-map", `0:a:${audioIndex}`,
+      "-vn", "-sn", "-dn", "-af", "aresample=async=1000:first_pts=0", "-ac", "2", "-ar", "48000",
+      "-c:a", "aac", "-b:a", "96k", "-t", String(duration + 1), "-movflags", "+faststart", "/preview.m4a"],
+      "לא ניתן להכין שמע לרצועה שנבחרה. ייתכן שהקודק לא נתמך או שהעיבוד התארך.", 300000);
+    const bytes = await ff.readFile("/preview.m4a");
+    if (!bytes.byteLength) throw new Error("רצועת השמע שנבחרה ריקה.");
+    return new Blob([bytes], { type: "audio/mp4" });
+  }, signal);
+}
+
+export async function extractEmbeddedSubtitle(file, subIndex, onProgress, signal) {
+  if (!Number.isSafeInteger(subIndex) || subIndex < 0) throw new Error("רצועת כתוביות לא תקינה.");
+  return withMediaFile(file, onProgress, async (ff, input) => {
+    const meta = await readProbe(ff, input);
+    const stream = (meta.streams || []).filter((s) => s.codec_type === "subtitle")[subIndex];
+    if (!stream) throw new Error("רצועת הכתוביות לא נמצאה.");
+    const ass = /^(ass|ssa)$/.test(stream.codec_name);
+    if (!ass && !/^(subrip|mov_text|webvtt|text)$/.test(stream.codec_name)) {
+      throw new Error("הרצועה אינה כתובית טקסט נתמכת. כתוביות תמונה, כגון PGS, אינן ניתנות לעריכה כאן.");
+    }
+    const ext = ass ? "ass" : "srt";
+    await execChecked(ff, ["-i", input, "-map", `0:s:${subIndex}`, "-c:s", ass ? "copy" : "srt",
+      "-fs", "16000000", `/subtitle.${ext}`], "לא ניתן לחלץ את הכתובית מקובץ הווידאו.");
+    const data = await ff.readFile(`/subtitle.${ext}`);
+    if (!data.byteLength || data.byteLength >= 15900000) throw new Error("הכתובית ריקה או גדולה מדי לחילוץ בטוח בדפדפן.");
+    const fonts = [];
+    if (ass) {
+      let totalFontBytes = 0;
+      for (const track of (meta.streams || []).filter((s) => s.codec_type === "attachment" && /\.(ttf|otf|woff2?)$/i.test(s.tags?.filename || "")).slice(0, 24)) {
+        const size = Number(track.extradata_size);
+        if (!Number.isSafeInteger(size) || size <= 0 || size > 6_000_000 || totalFontBytes + size > 16_000_000) continue;
+        const dest = `/embedded-font-${fonts.length}`;
+        const ret = await ff.exec([`-dump_attachment:${track.index}`, dest, "-i", input, "-map", "0:v:0", "-frames:v", "0", "-c", "copy", "-f", "null", "-"], 15000);
+        if (ret === 0) {
+          const font = await ff.readFile(dest);
+          totalFontBytes += font.byteLength;
+          fonts.push(font);
+          await ff.deleteFile(dest);
+        }
+      }
+    }
+    return { file: new File([data], `${file.name.replace(/\.[^.]+$/, "")} - ${stream.tags?.language || subIndex + 1}.${ext}`, { type: "text/plain" }), fonts };
+  }, signal);
 }
 
 export async function muxMkvInBrowser({
@@ -57,16 +156,11 @@ export async function muxMkvInBrowser({
 }) {
   if (!videoFile) throw new Error("יש לטעון קובץ וידאו תחילה");
   if (videoFile.size > BROWSER_MUX_SAFE_LIMIT_BYTES) {
-    throw new Error(`הקובץ שוקל ${(videoFile.size / (1024 ** 3)).toFixed(2)}GB — מעל מגבלת הזיכרון של דפדפן (~1.5GB). השתמש בכפתור "🚀 איחוד MKV מהיר לכל גודל" כדי לאחד קבצי 4GB+ תוך שניות!`);
+    throw new Error(`הקובץ שוקל ${(videoFile.size / (1024 ** 3)).toFixed(2)}GB — מעל מגבלת הזיכרון של דפדפן (~1.5GB). השתמש בכפתור "🚀 איחוד מקומי עם FFmpeg" כדי לאחד קבצי 4GB+ תוך שניות!`);
   }
 
-  const ff = await ensureFfmpegLoaded(onProgress);
-  onProgress?.(10, "קורא קובץ וידאו לזיכרון המנוע...");
-
+  return withMediaFile(videoFile, onProgress, async (ff, inVidName) => {
   const vExt = (videoFile.name.split(".").pop() || "mkv").toLowerCase();
-  const inVidName = `input.${vExt}`;
-  const vBuf = new Uint8Array(await videoFile.arrayBuffer());
-  await ff.writeFile(inVidName, vBuf);
 
   const enc = new TextEncoder();
   const subFiles = [];
@@ -92,34 +186,22 @@ export async function muxMkvInBrowser({
   // מיפוי מפורש ובטוח: וידאו + שמע + הכתוביות החדשות ראשונות (אינדקס 0,1...) + כתוביות קיימות
   args.push("-map", "0:v", "-map", "0:a?");
   subFiles.forEach((_, idx) => args.push("-map", String(idx + 1)));
-  args.push("-map", "0:s?");
+  args.push("-map", "0:s?", "-map", "0:t?");
 
-  args.push("-c:v", "copy", "-c:a", "copy");
-  if (vExt === "mp4" || vExt === "m4v" || vExt === "mov") {
-    args.push("-c:s", "subrip");
-    subFiles.forEach((sf, idx) => {
-      args.push(`-c:s:${idx}`, sf.file.endsWith(".ass") ? "ass" : "subrip");
-    });
-  } else {
-    args.push("-c:s", "copy");
-  }
+  args.push("-c:v", "copy", "-c:a", "copy", "-c:t", "copy");
+  args.push("-c:s", /^(mp4|m4v|mov)$/.test(vExt) ? "srt" : "copy");
+  subFiles.forEach((sf, idx) => args.push(`-c:s:${idx}`, /\.(ass|ssa)$/.test(sf.file) ? "ass" : "srt"));
 
   // איפוס גלובלי של דגל ברירת מחדל לכל רצועות הכתוביות והגדרה מדויקת של השפה שנבחרה
-  args.push("-disposition:s", "0");
-
+  args.push("-disposition:s", "-default");
   subFiles.forEach((sf, idx) => {
     args.push(`-metadata:s:s:${idx}`, `language=${sf.lang}`);
     args.push(`-metadata:s:s:${idx}`, `title=${sf.title}`);
-    if (defaultSubChoice === sf.id) {
-      args.push(`-disposition:s:${idx}`, "default");
-    }
+    if (defaultSubChoice === sf.id) args.push(`-disposition:s:${idx}`, "+default");
   });
-
-  if (defaultSubChoice.startsWith("existing_sub_")) {
-    const exIdx = Number(defaultSubChoice.replace("existing_sub_", ""));
-    if (Number.isFinite(exIdx) && exIdx >= 0) {
-      args.push(`-disposition:s:${subFiles.length + exIdx}`, "default");
-    }
+  const exIdx = Number(defaultSubChoice.match(/^existing_sub_(\d+)$/)?.[1]);
+  if (exIdx < existingTracks.filter((t) => t.type === 17).length) {
+    args.push(`-disposition:s:${subFiles.length + exIdx}`, "+default");
   }
 
   // בחירת שפת שמע ברירת מחדל אם נבחרה
@@ -127,33 +209,26 @@ export async function muxMkvInBrowser({
   if (defaultAudioChoice.startsWith("existing_audio_") && existingAudios.length > 0) {
     const targetAIdx = Number(defaultAudioChoice.replace("existing_audio_", ""));
     existingAudios.forEach((_, aIdx) => {
-      args.push(`-disposition:a:${aIdx}`, aIdx === targetAIdx ? "default" : "0");
+      args.push(`-disposition:a:${aIdx}`, aIdx === targetAIdx ? "+default" : "-default");
     });
   }
 
   const outName = "output.mkv";
   args.push("-y", outName);
 
-  await ff.exec(args);
+  await execChecked(ff, args, "ייצוא MKV נכשל. בדוק שהפורמטים נתמכים או השתמש באיחוד במחשב.");
   onProgress?.(99, "מכין הורדה...");
   const outData = await ff.readFile(outName);
-  const blob = new Blob([outData.buffer], { type: "video/x-matroska" });
-
-  // ניקוי זיכרון המנוע
-  try {
-    await ff.deleteFile(inVidName);
-    await ff.deleteFile(outName);
-    for (const sf of subFiles) await ff.deleteFile(sf.file);
-  } catch {}
-
-  triggerBlobDownload(blob, `${outputBaseName}.mkv`, "video/x-matroska");
+  if (!outData.byteLength) throw new Error("קובץ ה-MKV שנוצר ריק.");
+  triggerBlobDownload(new Blob([outData], { type: "video/x-matroska" }), `${outputBaseName}.mkv`, "video/x-matroska");
   onProgress?.(100, "הסתיים בהצלחה!");
+  });
 }
 
-// =========================================================================
-// 🚀 מחולל איחוד MKV מהיר ללא הגבלת גודל (4GB–100GB+, 3–5 שניות, 0 איבוד איכות)
-// מוריד את קבצי הכתוביות + סקריפט אוטומטי ל-Windows (.bat) או Mac/Linux (.sh)
-// =========================================================================
+// Download a local FFmpeg script for files too large to mux safely in the browser.
+const textFormats = new Set(["ass", "ssa", "srt", "vtt", "sbv"]);
+const quoteSh = (value) => `'${String(value).replaceAll("'", `'"'"'`)}'`;
+const quoteBat = (value) => `"${String(value).replaceAll("%", "%%")}"`;
 export function exportUnlimitedMkvMuxBundle({
   platform = "win",
   videoFileName = "movie.mkv",
@@ -166,141 +241,61 @@ export function exportUnlimitedMkvMuxBundle({
   defaultAudioChoice = "keep",
   outputBaseName = "movie_HE"
 }) {
-  const safeBase = outputBaseName.replace(/[\\/:*?"<>|]/g, "_");
-  const mainSubFile = `${safeBase}_HE.${mainSubExt}`;
-  const outMkvFile = `${safeBase}.mkv`;
-
-  // 1) הורדת קובץ הכתובית העברית המתוקן
-  triggerBlobDownload(mainSubContent, mainSubFile, "text/plain;charset=utf-8");
-
-  const extraFiles = [];
-  if (origEnSubContent) {
-    const enFile = `${safeBase}_EN_orig.srt`;
-    setTimeout(() => triggerBlobDownload(origEnSubContent, enFile, "text/plain;charset=utf-8"), 350);
-    extraFiles.push({ id: "orig_en", file: enFile, lang: "eng", title: "English (Original)" });
+  if (!/^[^\\/\u0000-\u001f\u007f]+$/.test(videoFileName) || /^[.-]{1,2}$/.test(videoFileName) || (platform === "win" && /[:*?"<>|]/.test(videoFileName))) {
+    throw new Error("שם קובץ הווידאו אינו מתאים לסקריפט. שנה אותו ובחר שוב את הקובץ.");
   }
-
+  const safeBase = String(outputBaseName || "movie_HE").replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, "_").replace(/[. ]+$/, "").trim() || "movie_HE";
+  const normalizedExt = (ext) => textFormats.has(String(ext).toLowerCase()) ? String(ext).toLowerCase() : "srt";
+  const under = (value) => String(value || "").replace(/[^a-z0-9-]/gi, "");
+  const mainExt = normalizedExt(mainSubExt);
+  const outMkvFile = `${safeBase}_substudio.mkv`;
+  if (outMkvFile.toLowerCase() === videoFileName.toLowerCase()) throw new Error("שם הייצוא זהה לשם המקור. בחר שם אחר.");
+  const subs = [{ id: "new_he", file: `${safeBase}_HE.${mainExt}`, ext: mainExt, lang: "heb", content: mainSubContent }];
+  if (origEnSubContent) subs.push({ id: "orig_en", file: `${safeBase}_EN_orig.srt`, ext: "srt", lang: "eng", content: origEnSubContent });
   extraSubTracks.forEach((tr, i) => {
-    const ef = `${safeBase}_${tr.lang || "sub"}_${i + 1}.${tr.ext || "srt"}`;
-    setTimeout(() => triggerBlobDownload(tr.content, ef, "text/plain;charset=utf-8"), 650 + i * 300);
-    extraFiles.push({ id: tr.id, file: ef, lang: tr.lang || "und", title: tr.title || tr.name });
+    const lang = under(tr.lang) || "und", ext = normalizedExt(tr.ext);
+    subs.push({ id: tr.id, file: `${safeBase}_${lang}_${i + 1}.${ext}`, ext, lang, content: tr.content });
   });
-
-  const allAddedSubs = [{ id: "new_he", file: mainSubFile, lang: "heb", title: "עברית (Meir SubStudio)" }, ...extraFiles];
+  const prefix = platform === "win" ? ".\\" : "./";
+  const args = ["-nostdin", "-n", "-i", `${prefix}${videoFileName}`];
+  for (const sub of subs) args.push("-i", `${prefix}${sub.file}`);
+  args.push("-map", "0:v", "-map", "0:a?");
+  subs.forEach((_, i) => args.push("-map", `${i + 1}:s:0`));
+  args.push("-map", "0:s?", "-map", "0:t?", "-c", "copy");
+  if (/\.(mp4|m4v|mov)$/i.test(videoFileName)) args.push("-c:s", "srt");
+  subs.forEach((sub, i) => {
+    args.push(`-c:s:${i}`, /^(ass|ssa)$/.test(sub.ext) ? "ass" : "srt");
+    args.push(`-metadata:s:s:${i}`, `language=${sub.lang}`);
+  });
   const existingSubs = existingTracks.filter((t) => t.type === 17);
-  const existingSubCount = existingSubs.length;
-  const existingAudios = existingTracks.filter((t) => t.type === 2);
-  const vExt = (videoFileName.split(".").pop() || "mkv").toLowerCase();
-  const isMp4Like = vExt === "mp4" || vExt === "m4v" || vExt === "mov";
+  const desiredSub = subs.findIndex((sub) => sub.id === defaultSubChoice);
+  const existingIndex = Number(defaultSubChoice.match(/^existing_sub_(\d+)$/)?.[1]);
+  const defaultSub = desiredSub >= 0 ? desiredSub : existingIndex < existingSubs.length ? subs.length + existingIndex : -1;
+  // Single option per stream, preserving any original forced/etc. flags.
+  subs.concat(existingSubs).forEach((_, i) => args.push(`-disposition:s:${i}`, i === defaultSub ? "+default" : "-default"));
+  const a = existingTracks.filter((t) => t.type === 2);
+  const defaultAudio = Number(defaultAudioChoice.match(/^existing_audio_(\d+)$/)?.[1]);
+  if (defaultAudio < a.length) a.forEach((_, i) => args.push(`-disposition:a:${i}`, i === defaultAudio ? "+default" : "-default"));
+  args.push(`${prefix}${outMkvFile}`);
 
-  // בניית פקודת FFmpeg (מיפוי מפורש 0:v + 0:a? + כתוביות חדשות ראשונות + 0:s?)
-  const ffInputs = [`-i "${videoFileName}"`, ...allAddedSubs.map((s) => `-i "${s.file}"`)].join(" ");
-  const ffMaps = ["-map 0:v -map 0:a?", ...allAddedSubs.map((_, i) => `-map ${i + 1}`), "-map 0:s?"].join(" ");
-  const ffCodecs = ["-c:v copy -c:a copy"];
-  if (isMp4Like) {
-    ffCodecs.push("-c:s subrip");
-    allAddedSubs.forEach((s, i) => ffCodecs.push(`-c:s:${i} ${s.file.endsWith(".ass") ? "ass" : "subrip"}`));
-  } else {
-    ffCodecs.push("-c:s copy");
-  }
-
-  const ffMeta = ["-disposition:s 0"];
-  allAddedSubs.forEach((s, i) => {
-    ffMeta.push(`-metadata:s:s:${i} language=${s.lang}`);
-    ffMeta.push(`-metadata:s:s:${i} title="${s.title}"`);
-    if (defaultSubChoice === s.id) ffMeta.push(`-disposition:s:${i} default`);
+  const win = platform === "win";
+  const command = `ffmpeg ${args.map(win ? quoteBat : quoteSh).join(" ")}`;
+  if (win && command.length > 7900) throw new Error("פקודת האיחוד ארוכה מדי ל-Windows. קצר שמות או הפחת את מספר רצועות הכתוביות הנוספות.");
+  const script = win ? [
+    "@echo off", "setlocal DisableDelayedExpansion", "chcp 65001 >nul", 'pushd "%~dp0" || exit /b 1',
+    "where ffmpeg >nul 2>nul || (echo Install FFmpeg and add it to PATH first. & pause & exit /b 1)",
+    `if exist ${quoteBat(prefix + outMkvFile)} (echo Output already exists. & pause & exit /b 1)`,
+    command, "if errorlevel 1 (echo FFmpeg failed. No existing file was overwritten. & pause & exit /b 1)",
+    "echo Done. The MKV is in this folder.", "pause", "popd"
+  ].join("\r\n") + "\r\n" : [
+    "#!/usr/bin/env bash", "set -e", 'cd -- "$(dirname -- "$0")"',
+    'command -v ffmpeg >/dev/null || { echo "Install FFmpeg first."; exit 1; }',
+    `if [ -e ${quoteSh(prefix + outMkvFile)} ]; then echo "Output already exists." >&2; exit 1; fi`, command,
+    'echo "Done. The MKV is in this folder."'
+  ].join("\n") + "\n";
+  subs.forEach((sub, i) => {
+    const download = () => triggerBlobDownload(sub.content, sub.file, "text/plain;charset=utf-8");
+    if (i === 0) download(); else setTimeout(download, 300 * i);
   });
-  if (defaultSubChoice.startsWith("existing_sub_")) {
-    const exIdx = Number(defaultSubChoice.replace("existing_sub_", ""));
-    if (Number.isFinite(exIdx) && exIdx >= 0) {
-      ffMeta.push(`-disposition:s:${allAddedSubs.length + exIdx} default`);
-    }
-  }
-  if (defaultAudioChoice.startsWith("existing_audio_") && existingAudios.length) {
-    const targetA = Number(defaultAudioChoice.replace("existing_audio_", ""));
-    existingAudios.forEach((_, aIdx) => ffMeta.push(`-disposition:a:${aIdx} ${aIdx === targetA ? "default" : "0"}`));
-  }
-
-  // בניית פקודת mkvmerge (כולל איפוס דגל ברירת מחדל מרצועות קיימות ובחירת שפת שמע)
-  const mkvExistingFlags = [];
-  existingSubs.forEach((s, i) => {
-    const tid = Math.max(0, (s.number || i + 1) - 1);
-    const isDef = defaultSubChoice === `existing_sub_${i}` ? "yes" : "no";
-    mkvExistingFlags.push(`--default-track-flag ${tid}:${isDef}`);
-  });
-  if (defaultAudioChoice.startsWith("existing_audio_") && existingAudios.length) {
-    const targetA = Number(defaultAudioChoice.replace("existing_audio_", ""));
-    existingAudios.forEach((a, i) => {
-      const tid = Math.max(0, (a.number || i + 1) - 1);
-      mkvExistingFlags.push(`--default-track-flag ${tid}:${i === targetA ? "yes" : "no"}`);
-    });
-  }
-  const mkvSubFlags = allAddedSubs.map((s) => {
-    const isDef = defaultSubChoice === s.id ? "yes" : "no";
-    return `--language 0:${s.lang} --track-name "0:${s.title}" --default-track-flag 0:${isDef} "${s.file}"`;
-  }).join(" ");
-  const mkvCmdArgs = `-o "${outMkvFile}" ${mkvExistingFlags.join(" ")} "${videoFileName}" ${mkvSubFlags}`;
-
-  const escBat = (str) => String(str).replace(/%/g, "%%");
-
-  if (platform === "win") {
-    const bat = [
-      "@echo off",
-      "chcp 65001 >nul",
-      "echo ============================================================",
-      "echo   Meir SubStudio — Fast Lossless MKV Soft-Subtitle Muxer",
-      "echo ============================================================",
-      `echo Place this script + subtitle files in the SAME folder as: "${escBat(videoFileName)}"`,
-      "echo.",
-      `if not exist "${escBat(videoFileName)}" (`,
-      `  echo [ERROR] Video file "${escBat(videoFileName)}" not found in this folder!`,
-      "  pause",
-      "  exit /b 1",
-      ")",
-      "where ffmpeg >nul 2>nul",
-      "if %errorlevel%==0 (",
-      "  echo [OK] Running FFmpeg lossless copy...",
-      `  ffmpeg -y ${escBat(ffInputs)} ${ffMaps} ${ffCodecs.join(" ")} ${escBat(ffMeta.join(" "))} "${escBat(outMkvFile)}"`,
-      "  goto :done",
-      ")",
-      "where mkvmerge >nul 2>nul",
-      "if %errorlevel%==0 (",
-      "  echo [OK] Running MKVToolNix mkvmerge...",
-      `  mkvmerge ${escBat(mkvCmdArgs)}`,
-      "  goto :done",
-      ")",
-      'if exist "C:\\Program Files\\MKVToolNix\\mkvmerge.exe" (',
-      `  "C:\\Program Files\\MKVToolNix\\mkvmerge.exe" ${escBat(mkvCmdArgs)}`,
-      "  goto :done",
-      ")",
-      "echo [INFO] Please install FFmpeg (winget install Gyan.FFmpeg) or MKVToolNix (winget install MoritzBunkus.MKVToolNix) once.",
-      "pause",
-      "exit /b 1",
-      ":done",
-      "echo.",
-      `echo [SUCCESS] Created lossless soft-sub MKV: "${outMkvFile}"`,
-      "pause"
-    ].join("\r\n");
-
-    setTimeout(() => triggerBlobDownload(bat, `Mux_${safeBase}.bat`, "application/x-bat"), 950);
-  } else {
-    const escSh = (str) => String(str).replace(/([$`"\\])/g, "\\$1");
-    const sh = [
-      "#!/usr/bin/env bash",
-      "set -e",
-      `VIDEO="${escSh(videoFileName)}"`,
-      `OUT="${escSh(outMkvFile)}"`,
-      'if [ ! -f "$VIDEO" ]; then echo "Put this script in the same folder as $VIDEO"; exit 1; fi',
-      "if command -v ffmpeg >/dev/null 2>&1; then",
-      `  ffmpeg -y ${ffInputs} ${ffMaps} ${ffCodecs.join(" ")} ${ffMeta.join(" ")} "$OUT"`,
-      "elif command -v mkvmerge >/dev/null 2>&1; then",
-      `  mkvmerge ${mkvCmdArgs}`,
-      "else",
-      '  echo "Install ffmpeg (brew install ffmpeg / sudo apt install ffmpeg) or mkvtoolnix once."; exit 1',
-      "fi",
-      'echo "Done! Created: $OUT"'
-    ].join("\n");
-
-    setTimeout(() => triggerBlobDownload(sh, `Mux_${safeBase}.sh`, "text/x-shellscript"), 950);
-  }
+  setTimeout(() => triggerBlobDownload(script, `Mux_${safeBase}.${win ? "bat" : "sh"}`, win ? "application/x-bat" : "text/x-shellscript"), 300 * subs.length);
 }
