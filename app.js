@@ -5,21 +5,25 @@ import {
   exportToSrt, exportToAss, exportToVtt,
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isIntentionalOverlap
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, translateCueBatch, testAiConnection } from "./translator-engine.js";
+import { loadAiSettings, saveAiSettings, translateCueBatch, testAiConnection, AI_MODELS, aiModelLabel, aiSelectionNotice, resolveAiConfig } from "./translator-engine.js";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
 } from "./mkv-exporter.js";
 import {
   requestPersistentStorage, saveActiveSession, loadActiveSession,
-  saveVideoHandle, loadVideoHandle, clearVideoHandle,
+  saveVideoSource, loadVideoSource, clearVideoHandle,
   saveProjectArchive, listProjectArchives, deleteProjectArchive
 } from "./storage-db.js";
 
 import { createAssPreview } from "./ass-preview.js";
+import { readProjectBackup, encodeBackupFonts, MAX_PROJECT_SIZE } from "./project-backup.js";
 import { bindMediaControls, japaneseAudioIndex } from "./media-controls.js";
 
 const AUTOSAVE_KEY = "meir_substudio_autosave_v1";
+const VIDEO_POSITION_KEY = "meir_substudio_position_v1";
+const VIDEO_COPY_LIMIT = 512 * 1024 * 1024;
+const sameVideo = (saved, file) => saved?.name === file?.name && saved?.size === file?.size && (saved?.lastModified == null || saved.lastModified === file.lastModified);
 const $ = (id) => document.getElementById(id);
 
 const state = {
@@ -31,6 +35,9 @@ const state = {
   assFonts: [],
   lastVideoMeta: null,
   pendingSeekTime: 0,
+  restoringSeek: false,
+  rememberVideo: true,
+  mediaRevision: 0,
   subFileName: "",
   cues: [],
   extraSubTracks: [],
@@ -116,16 +123,18 @@ function redo() {
 
 function buildSessionSnapshot() {
   const video = $("videoPlayer");
-  const curTime = state.videoFile ? Number((video?.currentTime || 0).toFixed(2)) : Number(state.lastVideoMeta?.currentTime || 0);
-  const videoMeta = state.videoFile
+  const curTime = state.videoFile ? (state.restoringSeek ? state.pendingSeekTime : Number((video?.currentTime || 0).toFixed(2))) : Number(state.lastVideoMeta?.currentTime || 0);
+  const videoMeta = state.videoFile && state.rememberVideo
     ? {
         name: state.videoFile.name,
         size: state.videoFile.size,
+        lastModified: state.videoFile.lastModified,
         currentTime: curTime,
+        preferences: mediaControls.preferences(),
         playbackRate: Number($("playbackRateSel")?.value || 1),
         tracks: state.videoTracks || []
       }
-    : (state.lastVideoMeta ? { ...state.lastVideoMeta, currentTime: curTime } : null);
+    : (state.rememberVideo && state.lastVideoMeta ? { ...state.lastVideoMeta, currentTime: curTime } : null);
 
   state.lastVideoMeta = videoMeta;
 
@@ -200,6 +209,7 @@ async function loadAutosave() {
       }
     }
     if (snap.ui) {
+      setDrawerOpen(snap.ui.drawerOpen === true);
       state.autoFollow = snap.ui.autoFollow !== false;
       state.subVisible = snap.ui.subVisible !== false;
       $("btnDrawerAutoFollow")?.classList.toggle("active-soft", state.autoFollow);
@@ -217,20 +227,96 @@ async function loadAutosave() {
     }
   }
 
-  // בדיקת הפניה קבועה לקובץ הווידאו האחרון בדיסק (שורדת כיבוי מחשב ב-Chrome/Edge)
   try {
-    const savedHandle = await loadVideoHandle();
-    if (savedHandle) {
-      state.videoHandle = savedHandle;
-      const perm = await savedHandle.queryPermission?.({ mode: "read" }).catch(() => "prompt");
-      if (perm === "granted") {
-        const f = await savedHandle.getFile();
-        await loadVideoFile(f, savedHandle, true);
-      } else {
-        showReconnectVideoBanner(savedHandle.name || state.lastVideoMeta?.name || "וידאו שמור");
-      }
+    const position = JSON.parse(localStorage.getItem(VIDEO_POSITION_KEY) || "null");
+    if (position && (!state.lastVideoMeta || sameVideo(state.lastVideoMeta, position))) {
+      state.lastVideoMeta = { ...state.lastVideoMeta, ...position };
+      state.pendingSeekTime = Math.max(0, Number(position.currentTime) || 0);
+      if (position.playbackRate) $("playbackRateSel").value = String(position.playbackRate);
     }
   } catch {}
+  const restoreRevision = state.mediaRevision;
+  if (restoreRevision !== 0) return;
+  try {
+    const source = await loadVideoSource();
+    if (restoreRevision !== state.mediaRevision) return;
+    state.videoHandle = source?.handle || null;
+    if (source?.file instanceof File && (!state.lastVideoMeta || sameVideo(state.lastVideoMeta, source.file))) {
+      await loadVideoFile(source.file, state.videoHandle, true);
+      if (state.videoFile === source.file && !$("videoPlayer").error) setVideoMemoryStatus("הסרטון שוחזר מאחסון מקומי בנקודה האחרונה. לחץ נגן להמשך.");
+      return;
+    }
+    if (state.videoHandle && await state.videoHandle.queryPermission?.({ mode: "read" }) === "granted") {
+      const f = await state.videoHandle.getFile();
+      if (restoreRevision !== state.mediaRevision) return;
+      if (state.lastVideoMeta && !sameVideo(state.lastVideoMeta, f)) throw new Error("file changed");
+      await loadVideoFile(f, state.videoHandle, true);
+      if (state.videoFile === f && !$("videoPlayer").error) setVideoMemoryStatus("הסרטון שוחזר מהקובץ בנקודה האחרונה. לחץ נגן להמשך.");
+      return;
+    }
+  } catch {}
+  if (restoreRevision !== state.mediaRevision) return;
+  if (state.lastVideoMeta || state.videoHandle) showReconnectVideoBanner(state.lastVideoMeta?.name || state.videoHandle?.name || "וידאו שמור");
+}
+
+function setVideoMemoryStatus(text) { $("videoMemoryStatus").textContent = text; }
+
+let videoWrites = Promise.resolve();
+function queueVideoWrite(run) {
+  const job = videoWrites.then(run);
+  videoWrites = job.catch(() => {});
+  return job;
+}
+async function rememberVideoSource(file, handle, revision) {
+  if (state.mediaRevision !== revision || !state.rememberVideo) return;
+  setVideoMemoryStatus("שומר את הסרטון במכשיר לרענון הבא. הוא לא יועלה לשרת.");
+  try { await saveVideoSource(null, null); await clearVideoHandle(); } catch {}
+  if (state.mediaRevision !== revision || !state.rememberVideo) return;
+  if (file.size <= VIDEO_COPY_LIMIT) {
+    try {
+      await saveVideoSource(handle, file).catch(() => saveVideoSource(null, file));
+      if (state.mediaRevision === revision && !$("videoPlayer").error) setVideoMemoryStatus("נשמר עותק מקומי לרענון. ניתן להסיר אותו בהגדרות.");
+      return;
+    } catch {}
+  }
+  if (state.mediaRevision !== revision || !state.rememberVideo) return;
+  if (handle) {
+    try {
+      await saveVideoSource(handle, null);
+      if (state.mediaRevision === revision && !$("videoPlayer").error) setVideoMemoryStatus("נשמר קישור לקובץ, ללא העתק. הדפדפן עשוי לבקש שוב הרשאה אחרי רענון.");
+      return;
+    } catch {}
+  }
+  if (state.mediaRevision === revision && !$("videoPlayer").error) setVideoMemoryStatus(file.size > VIDEO_COPY_LIMIT
+    ? "הקובץ גדול מ-512 MB ולא נשמר עותק. לאחר רענון בחר שוב את אותו הקובץ; מיקום הצפייה והכתוביות יישמרו אם אחסון הדפדפן זמין."
+    : "הדפדפן לא אפשר לשמור את הווידאו. אחרי רענון בחר מחדש את אותו הקובץ. בדוק שטח אחסון ומצב גלישה.");
+}
+
+async function forgetVideoSource() {
+  state.mediaRevision++;
+  state.rememberVideo = false;
+  state.videoHandle = null;
+  state.lastVideoMeta = null;
+  state.pendingSeekTime = 0;
+  state.restoringSeek = false;
+  try { localStorage.removeItem(VIDEO_POSITION_KEY); } catch {}
+  try {
+    await queueVideoWrite(async () => { await saveVideoSource(null, null); await clearVideoHandle(); });
+    await saveActiveSession(buildSessionSnapshot());
+    $("reconnectVideoBanner").classList.add("hidden");
+    setVideoMemoryStatus("הווידאו לא ישוחזר ברענון. הכתוביות נשמרו.");
+    showToast("העותק המקומי וקישור הווידאו הוסרו. הכתוביות נשמרו.", "success");
+  } catch {
+    showToast("לא ניתן לאשר שהדפדפן הסיר את הווידאו. בדוק את אחסון האתר בהגדרות הדפדפן לפני שיתוף המכשיר.", "error");
+  }
+}
+
+function savePlaybackPosition() {
+  if (!state.videoFile || !state.rememberVideo || state.restoringSeek) return;
+  const video = $("videoPlayer");
+  if (!Number.isFinite(video.currentTime) || video.readyState < 1) return;
+  const { name, size, lastModified } = state.videoFile;
+  try { localStorage.setItem(VIDEO_POSITION_KEY, JSON.stringify({ name, size, lastModified, currentTime: video.currentTime, preferences: mediaControls.preferences(), playbackRate: video.playbackRate })); } catch {}
 }
 
 function showReconnectVideoBanner(fileName) {
@@ -271,16 +357,18 @@ async function pickVideoFileWithHandle() {
 
 async function loadVideoFile(file, handle = null, isAutoRestore = false) {
   if (!file) return;
-  mediaControls.reset(file);
+  const revision = ++state.mediaRevision;
+  const prior = state.lastVideoMeta;
+  const matches = sameVideo(prior, file);
+  state.rememberVideo = true;
+  state.pendingSeekTime = matches ? (isAutoRestore ? state.pendingSeekTime : Number(prior.currentTime || 0)) : 0;
+  state.restoringSeek = state.pendingSeekTime > 0;
+  mediaControls.reset(file, matches ? prior.preferences : undefined);
   delete $("mkvDefaultAudioSel").dataset.changed;
   state.videoTracks = [];
   if (state.videoObjectUrl) URL.revokeObjectURL(state.videoObjectUrl);
   state.videoFile = file;
   state.videoHandle = handle || null;
-  if (!isAutoRestore) {
-    state.pendingSeekTime = (state.lastVideoMeta?.name === file.name) ? Number(state.lastVideoMeta.currentTime || 0) : 0;
-    saveVideoHandle(handle || null).catch(() => {});
-  }
   state.videoObjectUrl = URL.createObjectURL(file);
 
   const video = $("videoPlayer");
@@ -299,6 +387,7 @@ async function loadVideoFile(file, handle = null, isAutoRestore = false) {
   }
 
   updateVideoTrackSummary([]);
+  if (!isAutoRestore) void queueVideoWrite(() => rememberVideoSource(file, handle, revision));
   await mediaControls.inspect(file);
   if (state.videoFile !== file) return;
   persistAutosave(true);
@@ -619,30 +708,31 @@ function renderDrawerList() {
       c.style?.color ? "🎨" : ""
     ].filter(Boolean).join(" ");
 
+    const safeId = escapeHtml(c.id);
     return `
-      <div class="cue-card ${c.id === state.activeCueId ? "is-active" : ""}" data-cue-id="${c.id}">
+      <div class="cue-card ${c.id === state.activeCueId ? "is-active" : ""}" data-cue-id="${safeId}">
         <div class="cue-card-head">
           <div style="display:flex;align-items:center;gap:5px;">
-            <button type="button" class="btn btn-xs btn-glass" data-jump-cue="${c.id}" title="קפוץ לנקודת הזמן בסרטון">▶ #${idx + 1}</button>
+            <button type="button" class="btn btn-xs btn-glass" data-jump-cue="${safeId}" title="קפוץ לנקודת הזמן בסרטון">▶ #${idx + 1}</button>
             <span class="badge ${Number(cps) > 22 ? "badge-warn" : ""}">${cps} CPS</span>
             ${styleBadges ? `<span class="badge badge-accent">${escapeHtml(styleBadges)}</span>` : ""}
           </div>
           <div class="cue-time-inputs">
-            <input type="text" class="cue-time-inp" data-time-start="${c.id}" value="${formatSrtTime(c.start)}" />
+            <input type="text" class="cue-time-inp" data-time-start="${safeId}" value="${formatSrtTime(c.start)}" />
             <span>→</span>
-            <input type="text" class="cue-time-inp" data-time-end="${c.id}" value="${formatSrtTime(c.end)}" />
+            <input type="text" class="cue-time-inp" data-time-end="${safeId}" value="${formatSrtTime(c.end)}" />
           </div>
         </div>
         ${c.original ? `<div class="cue-orig">${escapeHtml(c.original)}</div>` : ""}
-        <textarea class="cue-edit-area" rows="2" dir="rtl" data-edit-text="${c.id}">${escapeHtml(c.text || "")}</textarea>
+        <textarea class="cue-edit-area" rows="2" dir="rtl" data-edit-text="${safeId}">${escapeHtml(c.text || "")}</textarea>
         <div class="cue-card-foot">
           <div style="display:flex;gap:4px;">
-            <button type="button" class="btn btn-xs btn-glass" data-open-ove="${c.id}" title="ערוך על הווידאו ועצב סגנון">🎨 ערוך/עצב</button>
-            <button type="button" class="btn btn-xs btn-primary" data-ai-single="${c.id}" title="תרגם/שפר שורה זו עם AI">✨ AI</button>
-            <button type="button" class="btn btn-xs btn-glass" data-split-cue="${c.id}" title="פצל לשתי שורות">✂️</button>
-            <button type="button" class="btn btn-xs btn-glass" data-merge-cue="${c.id}" title="אחד עם השורה הבאה">🔗</button>
+            <button type="button" class="btn btn-xs btn-glass" data-open-ove="${safeId}" title="ערוך על הווידאו ועצב סגנון">🎨 ערוך/עצב</button>
+            <button type="button" class="btn btn-xs btn-primary" data-ai-single="${safeId}" title="תרגם/שפר שורה זו עם AI">✨ AI</button>
+            <button type="button" class="btn btn-xs btn-glass" data-split-cue="${safeId}" title="פצל לשתי שורות">✂️</button>
+            <button type="button" class="btn btn-xs btn-glass" data-merge-cue="${safeId}" title="אחד עם השורה הבאה">🔗</button>
           </div>
-          <button type="button" class="btn btn-xs btn-danger" data-del-cue="${c.id}" title="מחק שורה">🗑️</button>
+          <button type="button" class="btn btn-xs btn-danger" data-del-cue="${safeId}" title="מחק שורה">🗑️</button>
         </div>
       </div>
     `;
@@ -740,7 +830,7 @@ function bindDrawerDelegation() {
     if (!ta || ta.dataset.before === undefined || ta.dataset.before === ta.value) return;
     const prevVal = ta.dataset.before;
     const id = ta.dataset.editText;
-    state.undoStack.push(JSON.stringify(state.cues.map((x) => (x.id === id ? { ...x, text: prevVal } : x))));
+    state.undoStack.push(makeUndo(committedCues().map((x) => (x.id === id ? { ...x, text: prevVal } : x))));
     state.redoStack = [];
     updateUndoButtons();
   });
@@ -765,7 +855,7 @@ function highlightActiveDrawerCue() {
   const listEl = $("drawerCueList");
   listEl.querySelectorAll(".cue-card.is-active").forEach((el) => el.classList.remove("is-active"));
   if (!state.activeCueId) return;
-  const activeEl = listEl.querySelector(`.cue-card[data-cue-id="${state.activeCueId}"]`);
+  const activeEl = listEl.querySelector(`.cue-card[data-cue-id="${CSS.escape(String(state.activeCueId))}"]`);
   if (activeEl) {
     activeEl.classList.add("is-active");
     if (state.autoFollow && document.activeElement?.closest(".cue-card") !== activeEl) {
@@ -783,6 +873,45 @@ function refreshAllViews() {
 // =========================================================================
 // ✨ תרגום AI (שורה בודדת + תרגום מלא באצוות עם חלון הקשר)
 // =========================================================================
+const QUICK_MODEL = { row: "aiQuickModelRow", select: "aiModelQuick", custom: "aiModelCustom", customLabel: "aiModelCustomLabel", notice: "aiQuickNotice" };
+const SETTINGS_MODEL = { row: "setAiModelRow", select: "setAiModel", custom: "setAiCustomModel", customLabel: "setAiCustomLabel", notice: "setAiNotice" };
+const CUSTOM_MODEL = "__custom__";
+
+function readModelPicker(picker, provider) {
+  const value = $(picker.select).value;
+  return provider === "free" ? "" : value === CUSTOM_MODEL ? $(picker.custom).value.trim() : value;
+}
+
+function redrawModelPicker(picker, provider, model) {
+  const select = $(picker.select), custom = $(picker.custom);
+  const models = AI_MODELS[provider];
+  $(picker.row).classList.toggle("hidden", !models.length);
+  select.replaceChildren(...models.map((id) => new Option(id, id)), new Option("מודל מותאם אישית…", CUSTOM_MODEL));
+  select.value = models.includes(model) ? model : (model ? CUSTOM_MODEL : models[0] || CUSTOM_MODEL);
+  custom.value = model && !models.includes(model) ? model : "";
+  updateModelNotice(picker, provider);
+}
+
+function updateModelNotice(picker, provider) {
+  const isCustom = $(picker.select).value === CUSTOM_MODEL && provider !== "free";
+  $(picker.custom).classList.toggle("hidden", !isCustom);
+  $(picker.customLabel).classList.toggle("hidden", !isCustom);
+  const model = readModelPicker(picker, provider).replace(/^models\//, "");
+  $(picker.notice).textContent = aiSelectionNotice({ provider, model }) || (isCustom && !model ? "הזן את מזהה המודל כפי שהוא מופיע אצל הספק." : "");
+}
+
+function configFromPicker(picker, provider, settings = loadAiSettings()) {
+  const model = readModelPicker(picker, provider);
+  if (provider !== "free" && !model) throw new Error("בחר מודל או הזן מזהה מודל מותאם אישית לפני הבדיקה או התרגום.");
+  return resolveAiConfig({ ...settings, [`${provider}Model`]: model }, provider);
+}
+
+function syncQuickAi(settings = loadAiSettings()) {
+  $("aiProviderQuick").value = settings.provider;
+  redrawModelPicker(QUICK_MODEL, settings.provider, settings[`${settings.provider}Model`]);
+  $("aiQuickResult").textContent = "";
+}
+
 function getCurrentAiTranslateOpts() {
   return {
     provider: $("aiProviderQuick")?.value || loadAiSettings().provider,
@@ -817,7 +946,8 @@ async function translateSingleCueById(cueId, btnEl = null) {
       items: [{ i: idx, en: srcText, dur: Number((cue.end - cue.start).toFixed(2)) }],
       prevContext: prevCtx,
       nextContext: nextCtx,
-      opts: getCurrentAiTranslateOpts()
+      opts: getCurrentAiTranslateOpts(),
+      config: configFromPicker(QUICK_MODEL, $("aiProviderQuick").value)
     });
     if (res?.[0]?.he) {
       if (!state.cues.includes(cue) || cue.text !== srcRevision || (editorSnapshot && editorSnapshot !== state.editingCueSnapshot)) {
@@ -846,6 +976,9 @@ async function runBatchAiTranslation() {
   if (!state.cues.length) return showToast("טען קודם קובץ כתוביות", "error");
   if (state.aiAbortCtrl) return;
   const opts = getCurrentAiTranslateOpts();
+  let config;
+  try { config = configFromPicker(QUICK_MODEL, opts.provider); }
+  catch (err) { $("aiQuickResult").textContent = err.message; return; }
   const targets = state.cues
     .map((c, idx) => ({ c, idx }))
     .filter(({ c }) => {
@@ -858,7 +991,11 @@ async function runBatchAiTranslation() {
 
   pushUndo();
   state.aiAbortCtrl = new AbortController();
+  $("aiQuickResult").textContent = "";
   $("aiProgressBox").classList.remove("hidden");
+  $("aiProgressPct").textContent = "0%";
+  $("aiProgressFill").style.width = "0%";
+  $("aiProgressLog").textContent = `מודל: ${aiModelLabel(config)}`;
   $("btnAiStartRun").disabled = true;
   $("btnAiCancelRun").classList.remove("hidden");
   setBusy(true);
@@ -883,12 +1020,12 @@ async function runBatchAiTranslation() {
         dur: Number((c.end - c.start).toFixed(2))
       }));
 
-      $("aiProgressLabel").textContent = `מתרגם שורות ${start + 1}–${Math.min(targets.length, start + batchSize)} מתוך ${targets.length}...`;
+      $("aiProgressLabel").textContent = `מתרגם ${start + 1}–${Math.min(targets.length, start + batchSize)} מתוך ${targets.length} · ${aiModelLabel(config)}`;
 
       let translated = null;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          translated = await translateCueBatch({ items, prevContext: prevCtx, nextContext: nextCtx, opts, signal: state.aiAbortCtrl.signal });
+          translated = await translateCueBatch({ items, prevContext: prevCtx, nextContext: nextCtx, opts, config, signal: state.aiAbortCtrl.signal });
           break;
         } catch (err) {
           if (state.aiAbortCtrl.signal.aborted || err.retryable !== true || attempt === 2) throw err;
@@ -922,9 +1059,12 @@ async function runBatchAiTranslation() {
     }
   } catch (err) {
     if (!state.aiAbortCtrl?.signal.aborted) {
-      showToast(`❌ התרגום נעצר: ${err.message}`, "error");
+      const error = `❌ התרגום נעצר: ${err.message} ${doneCount ? `נשמרו ${doneCount} שורות מאצוות שהושלמו.` : "לא נשמרו שורות מההרצה."}`;
+      $("aiProgressLog").textContent = error;
+      showToast(error, "error");
     }
   } finally {
+    if (state.aiAbortCtrl.signal.aborted) $("aiProgressLog").textContent = `התרגום בוטל. נשמרו ${doneCount} שורות מאצוות שהושלמו.`;
     state.aiAbortCtrl = null;
     $("btnAiStartRun").disabled = false;
     $("btnAiCancelRun").classList.add("hidden");
@@ -950,7 +1090,7 @@ function openQaModal() {
     list.innerHTML = `<div class="info-callout">✅ מעולה! לא נמצאו שום שגיאות תזמון, חפיפות או חריגות קריאה — הכתוביות מאושרות!</div>`;
   } else {
     list.innerHTML = report.issues.slice(0, 120).map((iss) => `
-      <div class="qa-row" data-qa-jump="${iss.cueId}">
+      <div class="qa-row" data-qa-jump="${escapeHtml(iss.cueId)}">
         <div>
           <strong>#${iss.index + 1} (${formatSrtTime(iss.start)})</strong>
           <div class="small-note">${escapeHtml(iss.text.slice(0, 70))}</div>
@@ -982,7 +1122,7 @@ function renderExportModalState() {
   if (state.videoTracks.length) {
     tracksBox.innerHTML = state.videoTracks.map((t) => {
       const icon = t.type === 1 ? "🎞️" : t.type === 2 ? "🔊" : "💬";
-      return `<span class="track-pill">${icon} #${t.number} ${escapeHtml(t.lang.toUpperCase())} ${t.name ? `(${escapeHtml(t.name)})` : ""} ${t.isDefault ? "★" : ""}</span>`;
+      return `<span class="track-pill">${icon} #${Number(t.number) || 0} ${escapeHtml(t.lang.toUpperCase())} ${t.name ? `(${escapeHtml(t.name)})` : ""} ${t.isDefault ? "★" : ""}</span>`;
     }).join("");
   } else {
     tracksBox.innerHTML = `<span class="muted small-note">${state.videoFile ? "קובץ וידאו טעון — כל רצועות השמע והווידאו המקוריות יישמרו במלואן." : "טען קובץ וידאו כדי לייצא קובץ MKV עם כתוביות צמודות."}</span>`;
@@ -1063,7 +1203,7 @@ function bindEvents() {
     if (error) showToast("תצוגת ASS המלאה לא נטענה. מוצגות כתוביות בסיסיות במקום.", "error");
     renderActiveSubtitleOnVideo(true);
   });
-  mediaControls = bindMediaControls({ onTracks: updateVideoTrackSummary, onSubtitle: loadSubtitleFile });
+  mediaControls = bindMediaControls({ onTracks: updateVideoTrackSummary, onPreference: () => { savePlaybackPosition(); persistAutosave(true); }, onSubtitle: loadSubtitleFile });
   if (typeof ResizeObserver !== "undefined") new ResizeObserver(positionSubtitleOverlay).observe(video);
   window.addEventListener("resize", positionSubtitleOverlay);
 
@@ -1077,8 +1217,9 @@ function bindEvents() {
       const perm = await state.videoHandle.requestPermission({ mode: "read" });
       if (perm === "granted") {
         const f = await state.videoHandle.getFile();
+        if (state.lastVideoMeta && !sameVideo(state.lastVideoMeta, f)) throw new Error("file changed");
         await loadVideoFile(f, state.videoHandle, true);
-        showToast("▶️ הסרטון חובר מחדש בדיוק מאותה נקודה!", "success");
+        setVideoMemoryStatus("הקובץ חובר מחדש. לחץ נגן להמשך.");
       } else {
         showToast("⚠️ יש לאשר גישת קריאה לקובץ כדי להמשיך", "error");
       }
@@ -1087,15 +1228,7 @@ function bindEvents() {
       pickVideoFileWithHandle();
     }
   };
-  $("btnForgetVideoHandle").onclick = async () => {
-    state.videoHandle = null;
-    state.lastVideoMeta = null;
-    state.pendingSeekTime = 0;
-    await clearVideoHandle().catch(() => {});
-    $("reconnectVideoBanner")?.classList.add("hidden");
-    persistAutosave(true);
-    showToast("🗑️ קישור הסרטון האחרון נותק (הכתוביות נשמרו)", "info");
-  };
+  $("btnForgetVideoHandle").onclick = forgetVideoSource;
   $("btnLoadSubs").onclick = () => $("fileInputSubs").click();
   $("btnHeroSubs").onclick = () => $("fileInputSubs").click();
   $("btnCreateBlankSub").onclick = () => {
@@ -1169,27 +1302,30 @@ function bindEvents() {
     renderActiveSubtitleOnVideo(true);
     if (Date.now() - lastSavedTimeTick > 2500) {
       lastSavedTimeTick = Date.now();
+      savePlaybackPosition();
       persistAutosave(false);
     }
   });
   video.addEventListener("loadedmetadata", () => {
     $("durTimeLbl").textContent = formatShortClock(video.duration);
-    if (state.pendingSeekTime > 0 && state.pendingSeekTime < video.duration - 0.5) {
-      video.currentTime = state.pendingSeekTime;
-    }
+    if (state.restoringSeek && Number.isFinite(video.duration)) video.currentTime = Math.min(state.pendingSeekTime, video.duration);
+    state.restoringSeek = false;
     state.pendingSeekTime = 0;
+    $("curTimeLbl").textContent = formatShortClock(video.currentTime);
+    $("videoScrubber").value = video.duration > 0 ? Math.round(video.currentTime / video.duration * 1000) : 0;
     positionSubtitleOverlay();
     renderActiveSubtitleOnVideo();
   });
-  video.addEventListener("seeked", () => renderActiveSubtitleOnVideo(true));
+  video.addEventListener("seeked", () => { savePlaybackPosition(); persistAutosave(true); renderActiveSubtitleOnVideo(true); });
   video.addEventListener("play", () => { $("btnPlayPause").textContent = "⏸️"; });
-  video.addEventListener("pause", () => { $("btnPlayPause").textContent = "▶️"; persistAutosave(true); });
+  video.addEventListener("pause", () => { $("btnPlayPause").textContent = "▶️"; savePlaybackPosition(); persistAutosave(true); });
   video.addEventListener("error", () => {
+    setVideoMemoryStatus("הדפדפן לא יכול לנגן את פורמט הסרטון. נסה לפתוח אותו ב-VLC או לטעון גרסה נתמכת.");
     showToast("⚠️ הדפדפן אינו מפענח חלק מקודקי הווידאו/שמע בקובץ זה — עדיין ניתן לערוך כתוביות ולאחד MKV בצורה מלאה!", "error");
   });
 
   $("videoScrubber").oninput = (e) => {
-    if (video.duration) video.currentTime = (Number(e.target.value) / 1000) * video.duration;
+    if (Number.isFinite(video.duration) && video.duration > 0) video.currentTime = (Number(e.target.value) / 1000) * video.duration;
   };
   $("btnPlayPause").onclick = () => { if (!state.videoFile) return; video.paused ? video.play().catch(() => {}) : video.pause(); };
   function clickVideo() {
@@ -1219,7 +1355,7 @@ function bindEvents() {
   });
   $("btnSeekBack").onclick = () => { video.currentTime = Math.max(0, video.currentTime - 3); };
   $("btnSeekFwd").onclick = () => { video.currentTime = Math.min(video.duration || 99999, video.currentTime + 3); };
-  $("playbackRateSel").onchange = (e) => { video.playbackRate = Number(e.target.value) || 1; };
+  $("playbackRateSel").onchange = (e) => { video.playbackRate = Number(e.target.value) || 1; savePlaybackPosition(); persistAutosave(true); };
   $("btnFullscreen").onclick = () => {
     const stage = $("videoStage");
     const action = document.fullscreenElement ? document.exitFullscreen?.() : stage.requestFullscreen?.();
@@ -1432,9 +1568,40 @@ function bindEvents() {
     e.currentTarget.classList.toggle("active-soft", state.autoFollow);
     persistAutosave(false);
   };
-  $("aiProviderQuick")?.addEventListener("change", (e) => {
-    saveAiSettings({ provider: e.target.value });
-  });
+  let aiTestController;
+  function resetAiTest() {
+    aiTestController?.abort();
+    $("aiTestResult").textContent = "";
+    $("aiQuickResult").textContent = "";
+  }
+  async function runAiTest(button, status, getConfig) {
+    resetAiTest();
+    const ctrl = aiTestController = new AbortController();
+    try {
+      const config = getConfig();
+      button.disabled = true;
+      const label = aiModelLabel(config);
+      status.textContent = `⏳ בודק את ${label}...`;
+      const sample = await testAiConnection(config, ctrl.signal);
+      if (!ctrl.signal.aborted) status.textContent = `${label} החזיר תרגום: "${sample}"`;
+    } catch (err) {
+      if (!ctrl.signal.aborted) status.textContent = `שגיאה: ${err.message}`;
+    } finally { button.disabled = false; }
+  }
+  $("aiProviderQuick").onchange = () => {
+    resetAiTest();
+    syncQuickAi(saveAiSettings({ provider: $("aiProviderQuick").value }));
+  };
+  const saveQuickModel = () => {
+    resetAiTest();
+    const provider = $("aiProviderQuick").value;
+    updateModelNotice(QUICK_MODEL, provider);
+    const model = readModelPicker(QUICK_MODEL, provider);
+    if (provider !== "free" && model) saveAiSettings({ provider, [`${provider}Model`]: model });
+  };
+  $("aiModelQuick").onchange = saveQuickModel;
+  $("aiModelCustom").oninput = saveQuickModel;
+  $("btnQuickAiTest").onclick = (e) => runAiTest(e.currentTarget, $("aiQuickResult"), () => configFromPicker(QUICK_MODEL, $("aiProviderQuick").value));
 
   // סנכרון זמן גלובלי (כולל חישוב אוטומטי ממיקום הווידאו הנוכחי!) + חיפוש והחלפה
   $("btnDrawerShiftTime").onclick = () => {
@@ -1510,7 +1677,7 @@ function bindEvents() {
 
   // מודאלים: AI, QA, ייצוא והגדרות
   $("btnOpenAiModal").onclick = () => {
-    $("aiProviderQuick").value = loadAiSettings().provider;
+    syncQuickAi();
     $("aiTranslateModal").classList.remove("hidden");
   };
   $("btnAiOpenKeys").onclick = () => {
@@ -1632,7 +1799,7 @@ function bindEvents() {
       <div class="saved-project-row">
         <div>
           <strong>${escapeHtml(p.name || "פרויקט")}</strong>
-          <div class="muted small-note">${p.cueCount || 0} שורות • ${escapeHtml((p.updatedAt || "").slice(0, 16).replace("T", " "))}</div>
+          <div class="muted small-note">${Number(p.cueCount) || 0} שורות • ${escapeHtml((p.updatedAt || "").slice(0, 16).replace("T", " "))}</div>
         </div>
         <div class="btn-row">
           <button type="button" class="btn btn-xs btn-primary" data-load-proj="${escapeHtml(p.id)}">📂 טען</button>
@@ -1673,14 +1840,16 @@ function bindEvents() {
   }
 
   // הגדרות
+  let settingsDraft;
   const openSettingsModal = async () => {
     const s = loadAiSettings();
     $("setGeminiKey").value = s.geminiKey;
-    $("setGeminiModel").value = s.geminiModel;
+    settingsDraft = { ...s };
+    redrawModelPicker(SETTINGS_MODEL, s.provider, s[`${s.provider}Model`]);
     $("setAiProvider").value = s.provider;
     $("setOpenRouterKey").value = s.openRouterKey;
     $("setGroqKey").value = s.groqKey;
-    $("aiTestResult").textContent = "";
+    resetAiTest();
     await renderSavedProjectsList();
     $("settingsModal").classList.remove("hidden");
   };
@@ -1706,14 +1875,7 @@ function bindEvents() {
   };
 
   $("btnClearVideoLink").onclick = async () => {
-    if (!confirm("לנתק רק את קישור הווידאו מהזיכרון המקומי? (הכתוביות נשארות שמורות)")) return;
-    state.videoHandle = null;
-    state.lastVideoMeta = null;
-    state.pendingSeekTime = 0;
-    await clearVideoHandle().catch(() => {});
-    $("reconnectVideoBanner")?.classList.add("hidden");
-    persistAutosave(true);
-    showToast("🗑️ קישור הווידאו נותק", "info");
+    if (confirm("להסיר את העותק וקישור הווידאו השמורים? הכתוביות והקובץ המקורי לא יימחקו.")) await forgetVideoSource();
   };
 
   $("btnClearAiGlossary").onclick = () => {
@@ -1724,66 +1886,84 @@ function bindEvents() {
     showToast("🗑️ הקשר ומילון ה-AI נוקו", "info");
   };
   $("btnOpenSettings").onclick = openSettingsModal;
+  function updateSettingsModel() {
+    resetAiTest();
+    const provider = settingsDraft.provider;
+    updateModelNotice(SETTINGS_MODEL, provider);
+    if (provider !== "free") settingsDraft[`${provider}Model`] = readModelPicker(SETTINGS_MODEL, provider);
+  }
+  $("setAiModel").onchange = updateSettingsModel;
+  $("setAiCustomModel").oninput = updateSettingsModel;
+  $("setAiProvider").onchange = () => {
+    resetAiTest();
+    const provider = settingsDraft.provider = $("setAiProvider").value;
+    redrawModelPicker(SETTINGS_MODEL, provider, settingsDraft[`${provider}Model`]);
+  };
+  for (const id of ["setGeminiKey", "setOpenRouterKey", "setGroqKey"]) $(id).oninput = resetAiTest;
   function saveSettingsForm() {
-    const s = saveAiSettings({
-      provider: $("setAiProvider").value,
-      geminiKey: $("setGeminiKey").value.trim(),
-      geminiModel: $("setGeminiModel").value.trim().replace(/^models\//, ""),
-      openRouterKey: $("setOpenRouterKey").value.trim(),
-      groqKey: $("setGroqKey").value.trim()
-    });
-    $("aiProviderQuick").value = s.provider;
-    return s;
+    const keys = { geminiKey: $("setGeminiKey").value, openRouterKey: $("setOpenRouterKey").value, groqKey: $("setGroqKey").value };
+    const provider = $("setAiProvider").value;
+    const config = configFromPicker(SETTINGS_MODEL, provider, { ...settingsDraft, ...keys });
+    if (provider !== "free") settingsDraft[`${provider}Model`] = config.model;
+    syncQuickAi(saveAiSettings({ ...settingsDraft, ...keys, provider }));
+    return config;
   }
   $("btnSaveSettings").onclick = () => {
-    saveSettingsForm();
-    showToast("💾 הגדרות ה-AI נשמרו!", "success");
+    try { saveSettingsForm(); showToast("💾 הגדרות ה-AI נשמרו!", "success"); }
+    catch (err) { $("aiTestResult").textContent = `❌ ${err.message}`; }
   };
-  $("btnTestAiKey").onclick = async () => {
-    const button = $("btnTestAiKey"), status = $("aiTestResult");
-    const { provider } = saveSettingsForm();
-    const label = { gemini: "Gemini", openrouter: "OpenRouter", groq: "Groq", free: "תרגום חינמי" }[provider];
-    button.disabled = true;
-    status.textContent = `⏳ בודק את ${label}...`;
-    try {
-      const sample = await testAiConnection(provider);
-      status.textContent = `✅ ${label} עובד. דוגמה: "${sample}"`;
-    } catch (err) {
-      status.textContent = `❌ ${err.message}`;
-    } finally { button.disabled = false; }
-  };
+  $("btnTestAiKey").onclick = (e) => runAiTest(e.currentTarget, $("aiTestResult"), saveSettingsForm);
 
-  // גיבוי וטעינת פרויקט JSON מלא (כולל מילון AI, סגנונות ורצועות נוספות)
+  // גיבוי נייד: ללא וידאו, מפתחות או הרשאות לקובץ.
   $("btnExportProjectJson").onclick = () => {
-    const { assFonts: _localFonts, ...snapshot } = buildSessionSnapshot();
-    const fullSnap = { app: "Meir SubStudio", version: 3, ...snapshot };
-    triggerBlobDownload(JSON.stringify(fullSnap, null, 2), `${$("expBaseName").value || "project"}_substudio.json`, "application/json");
-    showToast("📦 קובץ הפרויקט המלא הורד", "success");
+    const { assFonts, videoMeta: _localMedia, ...snapshot } = buildSessionSnapshot();
+    if (snapshot.assDoc) {
+      const { cues: _duplicate, ...doc } = snapshot.assDoc;
+      snapshot.assDoc = doc;
+    }
+    const fonts = encodeBackupFonts(assFonts);
+    const fullSnap = { app: "Meir SubStudio", version: 4, ...snapshot, assFontsBase64: fonts.data };
+    let blob = new Blob([JSON.stringify(fullSnap)], { type: "application/json" });
+    if (blob.size > MAX_PROJECT_SIZE && fonts.data.length) {
+      fullSnap.assFontsBase64 = [];
+      fonts.omitted = true;
+      blob = new Blob([JSON.stringify(fullSnap)], { type: "application/json" });
+    }
+    if (blob.size > MAX_PROJECT_SIZE) return showToast("הפרויקט גדול ממגבלת הגיבוי (64 MB). ייצא את הכתוביות בנפרד.", "error");
+    triggerBlobDownload(blob, `${$("expBaseName").value || "project"}_substudio.json`);
+    showToast(fonts.omitted ? "הגיבוי הורד ללא הגופנים. שמור גם את ה-MKV המקורי לשחזורם." : "הגיבוי הורד. וידאו ומפתחות API לא נכללו.", fonts.omitted ? "info" : "success");
   };
   $("btnImportProjectJson").onclick = () => $("fileInputProjectJson").click();
   $("fileInputProjectJson").onchange = async (e) => {
     const f = e.target.files?.[0]; if (!f) return;
     try {
-      const parsed = JSON.parse(await f.text());
-      if (!Array.isArray(parsed.cues)) throw new Error("קובץ פרויקט לא תקין");
+      if (f.size > MAX_PROJECT_SIZE) throw new Error("קובץ הגיבוי גדול מהמגבלה (64 MB). הפרויקט הפתוח לא שונה.");
+      let json;
+      try { json = JSON.parse(await f.text()); }
+      catch { throw new Error("הקובץ אינו JSON תקין. הפרויקט הפתוח לא שונה."); }
+      const parsed = readProjectBackup(json);
+      if (state.editingCueId) closeOnVideoEditor(false, true);
       pushUndo();
       state.cues = parsed.cues;
       state.editorDrafts.clear();
       restoreAssSource(parsed);
       state.subFileName = parsed.subFileName || f.name;
-      if (parsed.expBaseName && $("expBaseName")) $("expBaseName").value = parsed.expBaseName;
-      if (parsed.globalStyle) state.globalStyle = { ...state.globalStyle, ...parsed.globalStyle };
-      if (Array.isArray(parsed.extraSubTracks)) state.extraSubTracks = parsed.extraSubTracks;
-      if (parsed.aiContext) {
-        if ($("aiContextTitle")) $("aiContextTitle").value = parsed.aiContext.title || "";
-        if ($("aiContextGenre")) $("aiContextGenre").value = parsed.aiContext.genre || "natural";
-        if ($("aiGlossaryInput")) $("aiGlossaryInput").value = parsed.aiContext.glossary || "";
-      }
+      $("expBaseName").value = parsed.expBaseName;
+      state.globalStyle = parsed.globalStyle;
+      state.extraSubTracks = parsed.extraSubTracks;
+      $("aiContextTitle").value = parsed.aiContext.title;
+      $("aiContextGenre").value = parsed.aiContext.genre;
+      $("aiGlossaryInput").value = parsed.aiContext.glossary;
+      $("aiCheckCriticPass").checked = parsed.aiContext.criticPass;
+      $("aiCheckNikud").checked = parsed.aiContext.nikud;
+      $("aiCheckOnlyUntranslated").checked = parsed.aiContext.onlyUntranslated;
+      $("aiCheckAutoRtl").checked = parsed.aiContext.autoRtl;
+      $("aiBatchSize").value = parsed.aiContext.batchSize;
       applyGlobalStyleToInputs();
       persistAutosave(true);
       refreshAllViews();
       $("settingsModal").classList.add("hidden");
-      showToast(`📥 נטען פרויקט מלא (${state.cues.length} שורות)`, "success");
+      showToast(`נטען גיבוי (${state.cues.length} שורות${state.assFonts.length ? `, ${state.assFonts.length} גופנים` : ""}).`, "success");
     } catch (err) { showToast(`❌ ${err.message}`, "error"); }
     finally { e.target.value = ""; }
   };
@@ -1853,10 +2033,11 @@ function applyGlobalStyleToInputs() {
 (async function boot() {
   bindEvents();
   bindDrawerDelegation();
-  if ($("aiProviderQuick")) $("aiProviderQuick").value = loadAiSettings().provider;
+  syncQuickAi();
 
   // הגנת יציאה מדף בזמן תרגום AI או איחוד MKV פעיל
   window.addEventListener("beforeunload", (e) => {
+    savePlaybackPosition();
     if (state.aiAbortCtrl || state.isMuxing) {
       e.preventDefault();
       e.returnValue = "";
@@ -1897,9 +2078,9 @@ function applyGlobalStyleToInputs() {
 
   // שמירה מיידית לפני סגירת דפדפן, מעבר לשונית או כיבוי מחשב
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") persistAutosave(true);
+    if (document.visibilityState === "hidden") { savePlaybackPosition(); persistAutosave(true); }
   });
-  window.addEventListener("pagehide", () => persistAutosave(true));
+  window.addEventListener("pagehide", () => { savePlaybackPosition(); persistAutosave(true); });
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});

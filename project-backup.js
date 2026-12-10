@@ -1,0 +1,126 @@
+// User-provided project files are data. Build an allowlisted snapshot before touching the active project.
+export const MAX_PROJECT_SIZE = 64 * 1024 * 1024;
+const MAX_FONT_BYTES = 24 * 1024 * 1024;
+const MAX_TIME = 7 * 86400;
+const CUE_MAX = 50000;
+const isRecord = (x) => x != null && typeof x === "object" && !Array.isArray(x);
+const reject = (part) => { throw new Error(`גיבוי לא תקין: ${part}. הפרויקט הפתוח לא שונה.`); };
+const text = (value, n, field, fallback = "") => {
+  if (value === undefined || value === null) return fallback;
+  return typeof value === "string" && value.length <= n && !value.includes("\0") ? value : reject(field);
+};
+const number = (v, lo, hi, field) => typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi ? v : reject(field);
+const bool = (v, fallback = false) => typeof v === "boolean" ? v : fallback;
+const hex = (v, fallback = "") => typeof v === "string" && /^#[a-f0-9]{6}$/i.test(v) ? v : fallback;
+const idPattern = /^[a-z0-9_-]{1,96}$/i;
+const fieldPattern = /^[a-z][a-z0-9]{0,31}$/i;
+const SUB_TYPES = new Set(["ass", "ssa", "srt", "vtt", "sbv", "sub"]);
+const GENRES = new Set(["natural", "comedy", "drama", "scifi", "doc", "kids"]);
+
+function style(v) {
+  if (v != null && !isRecord(v)) reject("עיצוב כתובית");
+  const s = v || {};
+  const out = { bold: bool(s.bold), italic: bool(s.italic), underline: bool(s.underline), color: hex(s.color),
+    rotate: Number.isFinite(s.rotate) ? s.rotate : 0,
+    align: Number.isInteger(s.align) && s.align >= 1 && s.align <= 9 ? s.align : 2 };
+  if (typeof s.fontFamily === "string") out.fontFamily = text(s.fontFamily, 128, "שם גופן");
+  if (typeof s.outlineColor === "string") out.outlineColor = hex(s.outlineColor);
+  for (const k of ["fontSize", "outline", "marginL", "marginR", "marginV"]) if (Number.isFinite(s[k])) out[k] = s[k];
+  return out;
+}
+
+function assColumns(cols) {
+  if (!Array.isArray(cols) || cols.length < 3 || cols.length > 32 || cols.some((v) => typeof v !== "string" || !fieldPattern.test(v))) reject("עמודות ASS");
+  const lower = cols.map((v) => v.toLowerCase());
+  if (new Set(lower).size !== lower.length || !lower.includes("start") || !lower.includes("end") || lower.at(-1) !== "text") reject("עמודות ASS");
+  return [...cols];
+}
+
+function assEvent(v) {
+  if (!isRecord(v)) reject("אירוע ASS");
+  const columns = assColumns(v.columns);
+  if (!Array.isArray(v.fields) || v.fields.length !== columns.length) reject("שדות ASS");
+  const singleLine = (x) => {
+    const v = text(x, 32768, "שדה ASS");
+    if (/[\r\n]/.test(v)) reject("שדה ASS");
+    return v;
+  };
+  return { columns, fields: v.fields.map(singleLine), raw: singleLine(v.raw), plain: text(v.plain, 32768, "טקסט ASS"),
+    order: number(v.order, 0, CUE_MAX * 2, "סדר ASS"), layer: Number.isFinite(v.layer) ? v.layer : 0, style: style(v.style) };
+}
+
+function fontMagic(font) {
+  if (!(font instanceof Uint8Array) || font.byteLength < 12) return false;
+  const tag = String.fromCharCode(...font.subarray(0, 4));
+  return ["OTTO", "ttcf", "true", "typ1", "wOFF", "wOF2"].includes(tag) || font[0] === 0 && font[1] === 1 && font[2] === 0 && font[3] === 0;
+}
+
+function decodeFonts(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 512) reject("רשימת גופנים");
+  let total = 0;
+  return value.map((v) => {
+    if (typeof v !== "string" || !v.length || v.length % 4 !== 0 || (total += v.length) > Math.ceil(MAX_FONT_BYTES / 3) * 4 + 2048) reject("גודל גופנים");
+    let binary;
+    try { binary = atob(v); } catch { reject("קידוד גופן"); }
+    const font = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+    if (!fontMagic(font)) reject("פורמט גופן");
+    return font;
+  });
+}
+
+export function encodeBackupFonts(fonts) {
+  const parts = [];
+  let total = 0;
+  for (const font of fonts) {
+    if (!fontMagic(font) || (total += font.byteLength) > MAX_FONT_BYTES || parts.length >= 512) {
+      return { data: [], omitted: true };
+    }
+    let binary = "";
+    for (let i = 0; i < font.length; i += 16384) binary += String.fromCharCode(...font.subarray(i, i + 16384));
+    parts.push(btoa(binary));
+  }
+  return { data: parts, omitted: false };
+}
+
+export function readProjectBackup(p) {
+  if (!isRecord(p) || p.app !== "Meir SubStudio" || ![3, 4].includes(p.version)) reject("סוג או גרסת קובץ");
+  if (!Array.isArray(p.cues) || p.cues.length > CUE_MAX) reject("רשימת כתוביות");
+  const ids = new Set();
+  const cues = p.cues.map((c) => {
+    if (!isRecord(c) || typeof c.id !== "string" || !idPattern.test(c.id) || ids.has(c.id)) reject("מזהה שורה חסר, כפול או לא תקין");
+    ids.add(c.id);
+    const start = number(c.start, 0, MAX_TIME, "זמן התחלה"), end = number(c.end, 0, MAX_TIME, "זמן סיום");
+    if (end <= start) reject("סדר הזמנים");
+    const out = { id: c.id, start, end, original: text(c.original, 32768, "טקסט מקור"), text: text(c.text, 32768, "טקסט כתובית"), style: style(c.style) };
+    if (c.ass != null) out.ass = assEvent(c.ass);
+    return out;
+  });
+  let assDoc = null;
+  if (p.assDoc != null) {
+    if (!isRecord(p.assDoc) || typeof p.assDoc.header !== "string" || !p.assDoc.header) reject("כותרת ASS");
+    assDoc = { header: text(p.assDoc.header, 16 * 1024 * 1024, "כותרת ASS"), eventCols: assColumns(p.assDoc.eventCols),
+      playResY: number(p.assDoc.playResY ?? 288, 1, 32768, "רזולוציית ASS") };
+  }
+  if (cues.some((c) => c.ass) && !assDoc) reject("חסרה כותרת ASS");
+  const global = isRecord(p.globalStyle) ? p.globalStyle : {};
+  const ai = isRecord(p.aiContext) ? p.aiContext : {};
+  const extraIds = new Set(["new_he", "orig_en"]);
+  if (p.extraSubTracks !== undefined && (!Array.isArray(p.extraSubTracks) || p.extraSubTracks.length > 100)) reject("רשימת רצועות נוספות");
+  const extraSubTracks = (p.extraSubTracks || []).map((tr) => {
+    if (!isRecord(tr) || typeof tr.id !== "string" || !idPattern.test(tr.id) || extraIds.has(tr.id)) reject("מזהה רצועה נוספת");
+    extraIds.add(tr.id);
+    const lang = text(tr.lang, 20, "שפת רצועה", "und");
+    return { id: tr.id, lang: /^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/i.test(lang) ? lang : "und", ext: SUB_TYPES.has(tr.ext) ? tr.ext : "srt",
+      title: text(tr.title, 255, "כותרת רצועה"), name: text(tr.name, 255, "שם רצועה"), content: text(tr.content, 16 * 1024 * 1024, "תוכן רצועה") };
+  });
+  return {
+    cues, assDoc, assFonts: p.version === 4 ? decodeFonts(p.assFontsBase64) : [], extraSubTracks,
+    subFileName: text(p.subFileName, 512, "שם כתוביות"), expBaseName: text(p.expBaseName, 255, "שם ייצוא", "subtitles_he"),
+    globalStyle: { fontFamily: text(global.fontFamily, 128, "שם גופן", "Heebo"), fontSize: Number.isFinite(global.fontSize) ? Math.max(10, Math.min(120, global.fontSize)) : 28,
+      color: hex(global.color, "#ffffff"), outlineColor: hex(global.outlineColor, "#000000"), bgBox: bool(global.bgBox, true) },
+    aiContext: { title: text(ai.title, 2000, "שם סרט"), glossary: text(ai.glossary, 100000, "מילון תרגום"), genre: GENRES.has(ai.genre) ? ai.genre : "natural",
+      criticPass: bool(ai.criticPass, true), nikud: bool(ai.nikud), onlyUntranslated: bool(ai.onlyUntranslated, true), autoRtl: bool(ai.autoRtl, true),
+      batchSize: ["20", "35", "50"].includes(String(ai.batchSize)) ? String(ai.batchSize) : "35" }
+  };
+}

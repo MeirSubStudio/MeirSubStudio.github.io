@@ -1,6 +1,6 @@
 // =========================================================================
 // 💾 מנוע זיכרון מקומי קבוע (IndexedDB + Persistent Storage + Video Handle)
-// שומר הכל במחשב באופן קבוע גם לאחר כיבוי, ללא מחיקה אוטומטית.
+// אחסון בדפדפן, לפי מכסה והרשאות.
 // =========================================================================
 
 const DB_NAME = "MeirSubStudioDB";
@@ -43,7 +43,7 @@ async function kvSet(key, val) {
     const tx = db.transaction(STORE_KV, "readwrite");
     tx.objectStore(STORE_KV).put(val, key);
     tx.oncomplete = () => resolve(true);
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = tx.onabort = () => reject(tx.error || new Error("Local storage transaction aborted"));
   });
 }
 
@@ -53,7 +53,7 @@ async function kvDelete(key) {
     const tx = db.transaction(STORE_KV, "readwrite");
     tx.objectStore(STORE_KV).delete(key);
     tx.oncomplete = () => resolve(true);
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = tx.onabort = () => reject(tx.error || new Error("Local storage transaction aborted"));
   });
 }
 
@@ -100,7 +100,7 @@ export async function saveProjectArchive(projectObj) {
       updatedAt: new Date().toISOString()
     });
     tx.oncomplete = () => resolve(true);
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = tx.onabort = () => reject(tx.error || new Error("Local storage transaction aborted"));
   });
 }
 
@@ -125,6 +125,18 @@ export async function deleteProjectArchive(id) {
     const tx = db.transaction(STORE_PROJECTS, "readwrite");
     tx.objectStore(STORE_PROJECTS).delete(id);
     tx.oncomplete = () => resolve(true);
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = tx.onabort = () => reject(tx.error || new Error("Local storage transaction aborted"));
   });
+}
+
+export async function saveVideoSource(handle, file) {
+  if (!handle && !file) return kvDelete("video_source");
+  return kvSet("video_source", { handle, file });
+}
+
+export async function loadVideoSource() {
+  const source = await kvGet("video_source");
+  if (source) return source;
+  const handle = await kvGet("video_handle");
+  return handle ? { handle } : null;
 }

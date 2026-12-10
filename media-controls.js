@@ -11,11 +11,20 @@ const trackLabel = (t, i) => {
   return `${i + 1}. ${language}${t.name ? ` · ${t.name}` : ""}${t.isDefault ? " ★" : ""}`;
 };
 
-export function bindMediaControls({ onTracks, onSubtitle }) {
+export function bindMediaControls({ onTracks, onSubtitle, onPreference }) {
   const video = $("videoPlayer"), audio = $("previewAudio"), select = $("audioTrackSelect"), subSelect = $("embeddedSubSelect");
   const status = $("mediaTrackStatus"), discover = $("btnDiscoverTracks"), subButton = $("btnImportEmbedded");
   let file = null, tracks = [], fileCtrl, audioCtrl, subCtrl, refreshing = false, loadingSubtitle = false;
   let audioUrl = null, selection = "original", pending = "", originalMuted = false, originalNative = [];
+  let wantedAudio = null, wantedSubtitle = null, restoringAudio = false;
+  const trackKey = (t) => t && { number: t.number, lang: t.lang || "und", name: t.name || "" };
+  function findTrack(list, wanted) {
+    if (!wanted || wanted === "original") return -1;
+    const direct = list.findIndex((t) => t.number === wanted.number && t.lang === wanted.lang && (t.name || "") === wanted.name);
+    if (direct >= 0) return direct;
+    const matches = list.map((t, i) => ({ t, i })).filter(({ t }) => t.lang === wanted.lang && (t.name || "") === wanted.name);
+    return matches.length === 1 ? matches[0].i : -1;
+  }
   const audios = () => tracks.filter((t) => t.type === 2);
   const subs = () => tracks.filter((t) => t.type === 17);
   const native = () => Array.from(video.audioTracks || []);
@@ -30,7 +39,9 @@ export function bindMediaControls({ onTracks, onSubtitle }) {
     select.disabled = !a.length;
     const oldSub = subSelect.value;
     subSelect.replaceChildren(...s.map((t) => new Option(trackLabel(t, subs().indexOf(t)), String(subs().indexOf(t)))));
-    if ([...subSelect.options].some((o) => o.value === oldSub)) subSelect.value = oldSub;
+    const restoredSub = findTrack(subs(), wantedSubtitle);
+    if (restoredSub >= 0 && s.includes(subs()[restoredSub])) subSelect.value = String(restoredSub);
+    else if ([...subSelect.options].some((o) => o.value === oldSub)) subSelect.value = oldSub;
     else if (s.length) subSelect.value = String(subs().indexOf(s.find((t) => t.isDefault) || s[0]));
     $("embeddedSubControls").classList.toggle("hidden", !s.length);
     subButton.disabled = refreshing || loadingSubtitle || !s.length;
@@ -147,15 +158,21 @@ export function bindMediaControls({ onTracks, onSubtitle }) {
     paint();
     onTracks(tracks);
   }
-  function preferJapanese() {
-    const ja = japaneseAudioIndex(audios());
-    if (ja < 0 || selection !== "original" || pending || video.error) return;
-    if (audios().length === 1 && !video.error) {
-      setStatus(`שמע יחיד בקובץ: ${trackLabel(audios()[ja], ja)}.`);
+  function restoreOrPreferAudio() {
+    if (!file || pending || restoringAudio || video.error || video.readyState < 1 || !audios().length) return;
+    if (wantedAudio === "original") return;
+    const idx = wantedAudio ? findTrack(audios(), wantedAudio) : japaneseAudioIndex(audios());
+    if (idx < 0) {
+      if (wantedAudio && !refreshing) setStatus("רצועת השמע שבחרת לא זוהתה. בינתיים מתנגנת הרצועה המקורית.");
       return;
     }
-    // Wait for metadata before attempting native selection, otherwise Chrome etc. use local extraction.
-    if (video.readyState >= 1 || video.error) void choose(String(ja));
+    if (selection === String(idx) || (!wantedAudio && selection !== "original")) return;
+    if (audios().length === 1) {
+      setStatus(`שמע יחיד בקובץ: ${trackLabel(audios()[idx], idx)}.`);
+      return;
+    }
+    restoringAudio = true;
+    void choose(String(idx)).finally(() => { restoringAudio = false; });
   }
   async function refresh() {
     if (!file || refreshing || pending || loadingSubtitle) return;
@@ -164,18 +181,29 @@ export function bindMediaControls({ onTracks, onSubtitle }) {
     try {
       const result = await probeMediaTracks(owner, ctrl.signal);
       if (file !== owner || ctrl.signal.aborted) return;
-      const hadAudio = audios().length;
-      saveTrackList(result);
-      if (!hadAudio || selection === "original") preferJapanese();
-      if (!pending && selection === "original") setStatus(result.length ? "הסריקה הסתיימה. אפשר לבחור רצועה מהתפריט." : "לא נמצאו רצועות ניתנות לבחירה.");
+      if (result.length) {
+        const prior = audios()[Number(selection)];
+        if (prior) {
+          const index = findTrack(result.filter((t) => t.type === 2), trackKey(prior));
+          if (index >= 0) selection = String(index);
+        }
+        saveTrackList(result);
+      }
+      if (!pending) setStatus(result.length ? "הסריקה הסתיימה. בחירת השמע נשמרה." : "לא נמצאו רצועות נוספות בסריקה.");
     } catch (err) {
       if (file === owner && !ctrl.signal.aborted) setStatus(err.message);
     } finally {
-      if (file === owner && !ctrl.signal.aborted) { refreshing = false; paint(); }
+      if (file === owner && !ctrl.signal.aborted) { refreshing = false; paint(); restoreOrPreferAudio(); }
     }
   }
   discover.onclick = refresh;
-  select.onchange = () => void choose(select.value);
+  select.onchange = () => {
+    const value = select.value;
+    wantedAudio = value === "original" ? value : trackKey(audios()[Number(value)]);
+    onPreference?.();
+    void choose(value);
+  };
+  subSelect.onchange = () => { wantedSubtitle = trackKey(subs()[Number(subSelect.value)]); onPreference?.(); };
   subButton.onclick = async () => {
     if (!file || loadingSubtitle || refreshing || !subSelect.value) return;
     const owner = file, idx = Number(subSelect.value), ctrl = subCtrl = new AbortController();
@@ -200,18 +228,20 @@ export function bindMediaControls({ onTracks, onSubtitle }) {
     if (!tracks.length && list.length) saveTrackList(list.map((t, i) => ({
       type: 2, number: i + 1, lang: t.language || "und", name: t.label || "", isDefault: t.enabled, nativeId: t.id, nativePos: i
     })));
-    preferJapanese();
+    restoreOrPreferAudio();
   }
   video.addEventListener("loadedmetadata", loaded);
-  video.addEventListener("error", preferJapanese);
 
   return {
-    reset(nextFile) {
+    preferences: () => ({ audio: wantedAudio, subtitle: wantedSubtitle || (subSelect.value ? trackKey(subs()[Number(subSelect.value)]) : null) }),
+    reset(nextFile, preferences = {}) {
       fileCtrl?.abort(); audioCtrl?.abort(); subCtrl?.abort();
       stopPreview(); restoreNative();
       file = nextFile;
       fileCtrl = new AbortController();
-      refreshing = false; loadingSubtitle = false;
+      refreshing = false; loadingSubtitle = false; restoringAudio = false;
+      wantedAudio = preferences?.audio || null;
+      wantedSubtitle = preferences?.subtitle || null;
       tracks = []; selection = "original"; pending = ""; originalNative = [];
       paint(); setStatus();
     },
@@ -219,7 +249,7 @@ export function bindMediaControls({ onTracks, onSubtitle }) {
       const ctrl = fileCtrl;
       const found = await inspectMkvTracks(nextFile);
       if (ctrl !== fileCtrl || ctrl.signal.aborted) return;
-      if (found.length) { saveTrackList(found); preferJapanese(); }
+      if (found.length) { saveTrackList(found); restoreOrPreferAudio(); }
       else if (nextFile.size <= 2_000_000_000) await refresh();
       else if (!tracks.length) setStatus("לא נמצאה טבלת רצועות מהירה. לחץ על סריקת רצועות כדי לקרוא את הרצועות מהקובץ.");
     }

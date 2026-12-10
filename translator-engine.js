@@ -8,7 +8,26 @@ const PROVIDERS = new Set(["gemini", "openrouter", "groq", "free"]);
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
-const normalizeKey = (value) => String(value ?? "").trim().replace(/^(?:Bearer\s+|["'])|["']$/gi, "").trim();
+export const AI_MODELS = Object.freeze({
+  gemini: Object.freeze(["gemini-3.5-flash-lite", "gemini-3.8-flash"]),
+  openrouter: Object.freeze(["google/gemini-3.8-flash", "openai/gpt-oss-120b"]),
+  groq: Object.freeze(["openai/gpt-oss-120b", "openai/gpt-oss-20b"]),
+  free: Object.freeze([])
+});
+export const AI_LABELS = Object.freeze({ gemini: "Gemini", openrouter: "OpenRouter", groq: "Groq", free: "תרגום חינמי" });
+const retiredGemini = new Map([["gemini-2.5-flash", "gemini-3.5-flash-lite"], ["gemini-2.5-pro", "gemini-3.8-flash"], ["gemini-3.7-flash", "gemini-3.8-flash"]]);
+const normalizeKey = (value) => String(value ?? "").trim().replace(/^["']|["']$/g, "").trim().replace(/^Bearer\s+/i, "").trim().replace(/^["']|["']$/g, "").trim();
+const normalizeModel = (provider, value) => {
+  const id = String(value ?? "").trim();
+  return provider === "gemini" ? id.replace(/^models\//, "") : id;
+};
+export function aiModelLabel(config) {
+  return [AI_LABELS[config.provider], config.model].filter(Boolean).join(" / ");
+}
+export function aiSelectionNotice(config) {
+  const replacement = config.provider === "gemini" && retiredGemini.get(config.model);
+  return replacement ? `Google הוציאה משימוש את ${config.model} ומנתבת בקשות למודל ${replacement} לפי התעריף שלו. מומלץ לבחור את המודל החדש במפורש.` : "";
+}
 
 class AiRequestError extends Error {
   constructor(message, { status = 0, retryable = false } = {}) {
@@ -19,62 +38,93 @@ class AiRequestError extends Error {
   }
 }
 
-function providerError(provider, status) {
+function providerError(label, status, payload) {
+  const e = payload?.error;
+  // Use only local diagnostics. Never echo a provider's raw body (it can contain keys or request text).
+  const marker = [e?.code, e?.status, ...(Array.isArray(e?.details) ? e.details.slice(0, 10).map((d) => d?.reason) : []), e?.message]
+    .filter((v) => typeof v === "string").join(" ").slice(0, 1500);
   const causes = {
-    400: "הספק דחה את הבקשה. בדוק את המפתח ואת המודל שנבחר.",
-    401: "המפתח אינו תקין או שפג תוקפו.",
-    402: "אין לספק יתרת שימוש מספקת.",
-    403: "אין למפתח הרשאה. בדוק את הגבלות המפתח, החשבון והאזור.",
-    404: "המודל לא זמין לחשבון או הוסר. בחר מודל אחר.",
-    405: "השרת לא מקבל את שיטת הבקשה. אם הדף ישן, רענן אחרי הפריסה.",
-    429: "הגעת למכסת השימוש או לקצב הבקשות המותר. נסה שוב מאוחר יותר."
+    400: "הספק דחה את הבקשה. בדוק את מזהה המודל ואת הגדרות הספק.",
+    401: "מפתח ה-API נדחה או פג. בדוק שהדבקת מפתח של הספק הזה.",
+    402: "נגמרה היתרה אצל הספק או שנדרש חיוב פעיל. בדוק את החשבון לפני ניסיון נוסף.",
+    403: "הספק חסם גישה. בדוק הרשאות מפתח, פרויקט ואזור.",
+    404: "המודל לא נמצא או שאין לך גישה אליו. בחר מודל אחר אצל אותו ספק.",
+    405: "השרת לא קיבל את שיטת הבקשה. פתח את כתובת האתר המעודכנת ונסה לרענן. אם זה נמשך, בדוק חסימת רשת או פרוקסי.",
+    410: "הספק הפסיק להציע את המודל הזה. בחר מודל אחר אצל אותו ספק.",
+    422: "המודל לא מקבל את פורמט הבקשה. בחר מודל טקסט אחר אצל אותו ספק.",
+    429: "המכסה נגמרה או שנשלחו בקשות מהר מדי. בדוק את מכסת החשבון והמודל, או נסה מאוחר יותר."
   };
-  return new AiRequestError(`${provider}: HTTP ${status}. ${causes[status] || "הספק לא השלים את הבקשה."}`, {
-    status, retryable: status >= 500
-  });
+  let reason = causes[status] || (status >= 500 ? "הספק לא זמין כרגע. נסה שוב, או בחר מודל אחר בעצמך." : "הספק לא השלים את הבקשה.");
+  if (/API_KEY_(?:INVALID|EXPIRED)|(?:api[ _-]?key|authentication).{0,50}(?:not valid|invalid|expired|leaked)|invalid.{0,24}(?:api[ _-]?key|credential)/i.test(marker)) reason = causes[401];
+  else if (/model_decommissioned|(?:model|endpoint).{0,130}(?:decommissioned|discontinued|retired|no longer (?:supported|available))|(?:decommissioned|retired).{0,24}model/i.test(marker)) reason = causes[410];
+  else if (/model_not_found|no endpoints found|model.{0,130}(?:not found|does not exist|not supported for generatecontent|do not have access)/i.test(marker)) reason = causes[404];
+  else if (/insufficient_(?:balance|credits|funds)|payment_required|billing.{0,20}(?:not enabled|required)/i.test(marker)) reason = causes[402];
+  return new AiRequestError(`${label}: HTTP ${status || "?"}. ${reason}`, { status, retryable: status >= 500 && reason !== causes[410] && reason !== causes[404] });
 }
 
-async function requestJson(url, init, provider) {
+async function requestJson(url, init, label) {
   const controller = new AbortController();
   const relay = () => controller.abort(init.signal.reason);
   if (init.signal?.aborted) relay();
   else init.signal?.addEventListener("abort", relay, { once: true });
   const timer = setTimeout(() => controller.abort(), 60000);
   try {
-    const res = await fetch(url, { ...init, signal: controller.signal, redirect: "error", referrerPolicy: "strict-origin-when-cross-origin" });
-    if (!res.ok) throw providerError(provider, res.status);
-    try { return await res.json(); }
-    catch { throw new AiRequestError(`${provider}: התגובה מהשרת אינה JSON תקין.`); }
+    const res = await fetch(url, { ...init, signal: controller.signal, redirect: "error", credentials: "omit", referrerPolicy: "strict-origin-when-cross-origin" });
+    let json;
+    try { json = await res.json(); }
+    catch { if (res.ok) { controller.signal.throwIfAborted(); throw new AiRequestError(`${label}: התגובה מהשרת אינה JSON תקין.`); } }
+    if (!res.ok) throw providerError(label, res.status, json);
+    const code = Number(json?.error?.code);
+    if (json?.error) throw providerError(label, Number.isInteger(code) && code >= 400 && code <= 599 ? code : 0, json);
+    return json;
   } catch (err) {
     if (init.signal?.aborted) throw init.signal.reason;
     if (err instanceof AiRequestError) throw err;
-    if (controller.signal.aborted) throw new AiRequestError(`${provider}: חלף זמן ההמתנה.`, { retryable: true });
-    throw new AiRequestError(`${provider}: לא נוצר חיבור. בדוק רשת, הרחבות חוסמות וגישת דפדפן לספק.`, { retryable: true });
+    if (controller.signal.aborted) throw new AiRequestError(`${label}: חלף זמן ההמתנה. בדוק אם הספק ענה בלוח הבקרה לפני ניסיון נוסף.`);
+    throw new AiRequestError(`${label}: לא נוצר חיבור. בדוק רשת, הרחבות חוסמות וגישת דפדפן לספק.`);
   } finally {
     clearTimeout(timer);
     init.signal?.removeEventListener("abort", relay);
   }
 }
 
+let memorySettings;
 export function loadAiSettings() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
-    return {
-      provider: PROVIDERS.has(raw.provider) ? raw.provider : "gemini",
-      geminiKey: normalizeKey(raw.geminiKey),
-      geminiModel: String(raw.geminiModel || "gemini-2.5-flash").trim(),
-      openRouterKey: normalizeKey(raw.openRouterKey),
-      groqKey: normalizeKey(raw.groqKey)
-    };
-  } catch {
-    return { provider: "gemini", geminiKey: "", geminiModel: "gemini-2.5-flash", openRouterKey: "", groqKey: "" };
-  }
+  if (memorySettings) return { ...memorySettings };
+  let raw;
+  try { raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch {}
+  raw ||= {};
+  return {
+    provider: PROVIDERS.has(raw.provider) ? raw.provider : "gemini",
+    geminiKey: normalizeKey(raw.geminiKey),
+    geminiModel: normalizeModel("gemini", raw.geminiModel) || AI_MODELS.gemini[0],
+    openRouterKey: normalizeKey(raw.openRouterKey),
+    openrouterModel: normalizeModel("openrouter", raw.openrouterModel) || AI_MODELS.openrouter[0],
+    groqKey: normalizeKey(raw.groqKey),
+    groqModel: normalizeModel("groq", raw.groqModel) || AI_MODELS.groq[0]
+  };
 }
 
 export function saveAiSettings(patch = {}) {
   const merged = { ...loadAiSettings(), ...patch };
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged)); } catch {}
-  return merged;
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged)); memorySettings = undefined; }
+  catch { memorySettings = merged; }
+  return loadAiSettings();
+}
+
+export function resolveAiConfig(settings = loadAiSettings(), provider = settings.provider) {
+  if (!PROVIDERS.has(provider)) throw new AiRequestError("ספק AI לא מוכר.");
+  const model = provider === "free" ? "" : normalizeModel(provider, settings[`${provider}Model`]) || AI_MODELS[provider][0];
+  const key = normalizeKey(settings[provider === "openrouter" ? "openRouterKey" : `${provider}Key`]);
+  return { provider, model, key };
+}
+
+function validateAiConfig(config) {
+  if (config.provider === "free") return;
+  const pattern = config.provider === "gemini" ? /^[a-z0-9][a-z0-9._-]{0,99}$/i : /^[a-z0-9][a-z0-9._:/-]{0,159}$/i;
+  if (!pattern.test(config.model)) throw new AiRequestError(`${AI_LABELS[config.provider]}: מזהה המודל אינו תקין. העתק את המזהה, לא כתובת אינטרנט.`);
+  if (!config.key) throw new AiRequestError(`${aiModelLabel(config)}: חסר מפתח API של הספק שנבחר. הוסף אותו בהגדרות.`);
+  if (/\s/.test(config.key)) throw new AiRequestError(`${aiModelLabel(config)}: במפתח ה-API יש רווח או מעבר שורה. הדבק מחדש את המפתח בלבד.`);
 }
 
 const GENRE_GUIDES = {
@@ -124,41 +174,39 @@ function extractJsonArray(rawText) {
   return JSON.parse(clean.slice(s, e + 1));
 }
 
-async function callGemini(systemPrompt, userPrompt, settings, signal) {
-  if (!settings.geminiKey) throw new AiRequestError("לא הוגדר מפתח Google Gemini.");
-  const model = settings.geminiModel || "gemini-2.5-flash";
+async function callGemini(systemPrompt, userPrompt, config, signal) {
+  const { model, key } = config, label = aiModelLabel(config);
   const json = await requestJson(`${GEMINI_BASE}/${encodeURIComponent(model)}:generateContent`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "x-goog-api-key": settings.geminiKey },
+    headers: { "Content-Type": "application/json", "x-goog-api-key": key },
     signal,
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: systemPrompt }] },
       contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-      generationConfig: { temperature: 0.3, responseMimeType: "application/json" }
+      generationConfig: { responseMimeType: "application/json" }
     })
-  }, "Gemini");
+  }, label);
   const text = json?.candidates?.[0]?.content?.parts?.filter((p) => !p.thought).map((p) => p.text || "").join("").trim();
-  if (!text) throw new AiRequestError("Gemini: התקבלה תגובה ללא טקסט. ייתכן שהתוכן נחסם או שהמודל לא השלים את התגובה.");
+  if (!text) throw new AiRequestError(`${label}: התקבלה תגובה ללא טקסט. ייתכן שהתוכן נחסם או שהמודל לא השלים את התגובה.`);
   return text;
 }
 
-async function callOpenAiCompat(url, apiKey, model, systemPrompt, userPrompt, signal, provider) {
-  if (!apiKey) throw new AiRequestError(`לא הוגדר מפתח ${provider}.`);
+async function callOpenAiCompat(url, config, systemPrompt, userPrompt, signal) {
+  const { key, model } = config, label = aiModelLabel(config);
   const json = await requestJson(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
     signal,
     body: JSON.stringify({
       model,
-      temperature: 0.3,
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: userPrompt }
       ]
     })
-  }, provider);
+  }, label);
   const text = json?.choices?.[0]?.message?.content;
-  if (typeof text !== "string" || !text.trim()) throw new AiRequestError(`${provider}: תגובת המודל ריקה.`);
+  if (typeof text !== "string" || !text.trim()) throw new AiRequestError(`${label}: תגובת המודל ריקה.`);
   return text.trim();
 }
 
@@ -203,9 +251,10 @@ async function callFreeBatchFallback(items, signal) {
   return out;
 }
 
-export async function translateCueBatch({ items, prevContext = [], nextContext = [], opts = {}, signal }) {
-  const settings = loadAiSettings();
-  const provider = opts.provider || settings.provider || "gemini";
+export async function translateCueBatch({ items, prevContext = [], nextContext = [], opts = {}, signal, config = resolveAiConfig(undefined, opts.provider) }) {
+  validateAiConfig(config);
+  const { provider } = config;
+  const label = aiModelLabel(config);
 
   if (provider === "free") {
     const res = await callFreeBatchFallback(items, signal);
@@ -222,35 +271,35 @@ export async function translateCueBatch({ items, prevContext = [], nextContext =
 
   let raw;
   if (provider === "gemini") {
-    raw = await callGemini(sysPrompt, userPrompt, settings, signal);
+    raw = await callGemini(sysPrompt, userPrompt, config, signal);
   } else if (provider === "openrouter") {
-    raw = await callOpenAiCompat(OPENROUTER_URL, settings.openRouterKey, "google/gemini-3.8-flash", sysPrompt, userPrompt, signal, "OpenRouter");
+    raw = await callOpenAiCompat(OPENROUTER_URL, config, sysPrompt, userPrompt, signal);
   } else if (provider === "groq") {
-    raw = await callOpenAiCompat(GROQ_URL, settings.groqKey, "openai/gpt-oss-120b", sysPrompt, userPrompt, signal, "Groq");
+    raw = await callOpenAiCompat(GROQ_URL, config, sysPrompt, userPrompt, signal);
   } else {
     throw new Error("ספק AI לא מוכר");
   }
 
   let parsed;
   try { parsed = extractJsonArray(raw); }
-  catch { throw new AiRequestError("המודל לא החזיר JSON תקין. האצווה לא נשמרה.", { retryable: true }); }
+  catch { throw new AiRequestError(`${label}: המודל לא החזיר JSON תקין. האצווה לא נשמרה. נסה אצווה קטנה יותר או מודל אחר.`); }
   const expected = new Set(items.map((item) => Number(item.i)));
   const seen = new Set();
   const output = parsed.map((row) => {
     const i = (typeof row?.i === "number" || /^\d+$/.test(String(row?.i))) ? Number(row.i) : NaN;
     const he = typeof row?.he === "string" ? row.he.trim() : "";
-    if (!expected.has(i) || seen.has(i) || !he) throw new AiRequestError("המודל החזיר שורה חסרה או אינדקס שגוי. האצווה לא נשמרה.", { retryable: true });
+    if (!expected.has(i) || seen.has(i) || !he) throw new AiRequestError(`${label}: המודל החזיר שורה חסרה או אינדקס שגוי. האצווה לא נשמרה. נסה אצווה קטנה יותר או מודל אחר.`);
     seen.add(i);
     return { i, he: opts.autoRtl !== false ? fixHebrewTypography(he) : he };
   });
-  if (seen.size !== expected.size) throw new AiRequestError("המודל לא החזיר תרגום לכל השורות. האצווה לא נשמרה.", { retryable: true });
+  if (seen.size !== expected.size) throw new AiRequestError(`${label}: המודל לא החזיר תרגום לכל השורות. האצווה לא נשמרה. נסה אצווה קטנה יותר או מודל אחר.`);
   return output;
 }
 
-export async function testAiConnection(provider) {
+export async function testAiConnection(config, signal) {
   const res = await translateCueBatch({
     items: [{ i: 0, en: "Piece of cake, let's roll!", dur: 2.1 }],
-    opts: { provider, genre: "natural", criticPass: true }
+    config, signal, opts: { genre: "natural", criticPass: false }
   });
   const sample = res?.[0]?.he;
   if (!sample || !/[\u05D0-\u05EA]/.test(sample)) throw new AiRequestError("הספק ענה, אבל לא החזיר דוגמת תרגום תקינה לעברית.");

@@ -52,7 +52,7 @@
           <div class="drop-zone-card glass">
             <div class="drop-icon">🎞️</div>
             <h2>גרור לכאן סרטון וקובץ כתוביות</h2>
-            <p class="muted">קריאה מהדיסק ללא העלאה לשרת. ניגון וידאו תלוי בקודקים שהדפדפן תומך בהם. כתוביות: SRT, ASS, SSA, VTT, SBV.</p>
+            <p class="muted">קריאה מהדיסק ללא העלאה לשרת. האתר יכול לשמור עותק מקומי עד 512 MB לרענון. אפשר להסיר אותו בהגדרות. ניגון וידאו תלוי בקודקים שהדפדפן תומך בהם. כתוביות: SRT, ASS, SSA, VTT, SBV.</p>
             <div class="btn-row center">
               <button type="button" id="btnHeroVideo" class="btn btn-primary">🎥 בחר קובץ וידאו</button>
               <button type="button" id="btnHeroSubs" class="btn btn-accent">📝 בחר קובץ כתוביות</button>
@@ -60,7 +60,7 @@
             </div>
             <div id="reconnectVideoBanner" class="reconnect-banner hidden">
               <div class="reconnect-info">
-                <strong>🔄 זוהה הסרטון האחרון שעבדת עליו:</strong>
+                <strong>🔄 כדי לשחזר את הסרטון האחרון, בחר אותו מחדש או אשר גישה לקובץ:</strong>
                 <span id="reconnectVideoName" class="small-note"></span>
               </div>
               <div class="btn-row">
@@ -157,10 +157,10 @@
 
       <!-- סרגל שליטה מקצועי לנגן הווידאו -->
       <section class="player-controls glass">
-        <div class="timeline-row">
+        <div class="timeline-row" dir="ltr">
           <span id="curTimeLbl" class="time-mono" dir="ltr">00:00:00</span>
           <div class="scrubber-wrap">
-            <input type="range" id="videoScrubber" class="scrubber" min="0" max="1000" value="0" step="1" />
+            <input type="range" id="videoScrubber" class="scrubber" dir="ltr" aria-label="מיקום בווידאו" min="0" max="1000" value="0" step="1" />
           </div>
           <span id="durTimeLbl" class="time-mono" dir="ltr">00:00:00</span>
         </div>
@@ -209,6 +209,7 @@
             <button type="button" id="btnImportEmbedded" class="btn btn-xs btn-glass">טען כתובית</button>
           </div>
           <p id="mediaTrackStatus" class="small-note muted" aria-live="polite"></p>
+          <p id="videoMemoryStatus" class="small-note muted" role="status"></p>
         </div>
 
         <!-- סרגל סגנון גלובלי מהיר + מידע על רצועות הווידאו -->
@@ -337,12 +338,25 @@
           <div class="form-group">
             <label for="aiProviderQuick">מנוע פעיל</label>
             <select id="aiProviderQuick" class="input-glass">
-              <option value="gemini">✨ Google Gemini (מומלץ ביותר לעברית)</option>
+              <option value="gemini">✨ Google Gemini</option>
               <option value="openrouter">🌐 OpenRouter</option>
-              <option value="groq">⚡ Groq (GPT-OSS 120B)</option>
+              <option value="groq">⚡ Groq</option>
               <option value="free">🆓 תרגום מכונה חינמי מהיר (ללא מפתח)</option>
             </select>
           </div>
+        </div>
+
+        <div class="form-group" id="aiQuickModelRow">
+          <label for="aiModelQuick">מודל לתרגום</label>
+          <select id="aiModelQuick" class="input-glass" dir="ltr"></select>
+          <label id="aiModelCustomLabel" for="aiModelCustom" class="hidden">מזהה מודל מותאם אישית</label>
+          <input id="aiModelCustom" class="input-glass hidden" dir="ltr" spellcheck="false" maxlength="160" autocomplete="off" />
+        </div>
+        <p id="aiQuickNotice" class="small-note muted" role="status"></p>
+        <p class="small-note muted">בדיקה ותרגום נשלחים לספק הנבחר ועשויים להיספר במכסה או לעלות כסף. לא מתבצע מעבר אוטומטי לספק או למודל אחר.</p>
+        <div class="btn-row">
+          <button type="button" id="btnQuickAiTest" class="btn btn-sm btn-glass">בדוק את המודל הנבחר</button>
+          <span id="aiQuickResult" class="small-note ai-result" role="status"></span>
         </div>
 
         <!-- סרגל התקדמות תרגום -->
@@ -448,7 +462,7 @@
               </select>
             </div>
             <div class="form-group">
-              <label>הוסף רצועות כתוביות נוספות ל-MKV (אופציונלי)</label>
+              <label>הוסף רצועות כתוביות נוספות ל-MKV (נדרש אם בוחרים בספק זה)</label>
               <div class="btn-row">
                 <button type="button" id="btnAddExtraSubTrack" class="btn btn-xs btn-glass">➕ צרף קובץ שפה נוספת</button>
                 <label class="qs-check"><input type="checkbox" id="mkvIncludeOrigEn" checked /> כלול גם את רצועת המקור (EN)</label>
@@ -502,31 +516,28 @@
             </select>
           </div>
           <div class="form-group">
-            <label for="setGeminiKey">Google Gemini API Key (<a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">קבל בחינם ↗</a>)</label>
+            <label for="setGeminiKey">Google Gemini API Key (<a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">קבל מפתח ↗</a>)</label>
             <input type="password" id="setGeminiKey" autocomplete="off" spellcheck="false" class="input-glass" dir="ltr" placeholder="AIza..." />
           </div>
-          <div class="form-group">
-            <label for="setGeminiModel">מודל Gemini</label>
-            <input type="text" id="setGeminiModel" class="input-glass" dir="ltr" spellcheck="false" list="geminiModels" placeholder="gemini-2.5-flash" />
-            <datalist id="geminiModels">
-              <option value="gemini-2.5-flash"></option>
-              <option value="gemini-2.5-flash-lite"></option>
-              <option value="gemini-2.5-pro"></option>
-              <option value="gemini-3.8-flash"></option>
-            </datalist>
+          <div class="form-group" id="setAiModelRow">
+            <label for="setAiModel">מודל אצל הספק הנבחר</label>
+            <select id="setAiModel" class="input-glass" dir="ltr"></select>
+            <label for="setAiCustomModel" id="setAiCustomLabel" class="hidden">מזהה מודל מותאם אישית</label>
+            <input id="setAiCustomModel" class="input-glass hidden" dir="ltr" spellcheck="false" maxlength="160" autocomplete="off" />
+            <span id="setAiNotice" class="small-note muted" role="status"></span>
           </div>
           <div class="form-group">
-            <label for="setOpenRouterKey">OpenRouter API Key (אופציונלי)</label>
+            <label for="setOpenRouterKey">OpenRouter API Key (נדרש אם בוחרים בספק זה)</label>
             <input type="password" id="setOpenRouterKey" autocomplete="off" spellcheck="false" class="input-glass" dir="ltr" placeholder="sk-or-..." />
           </div>
           <div class="form-group">
-            <label for="setGroqKey">Groq API Key (אופציונלי)</label>
+            <label for="setGroqKey">Groq API Key (נדרש אם בוחרים בספק זה)</label>
             <input type="password" id="setGroqKey" autocomplete="off" spellcheck="false" class="input-glass" dir="ltr" placeholder="gsk_..." />
           </div>
           <div class="btn-row">
             <button type="button" id="btnSaveSettings" class="btn btn-sm btn-primary">💾 שמור הגדרות</button>
             <button type="button" id="btnTestAiKey" class="btn btn-sm btn-glass">🧪 בדוק חיבור AI</button>
-            <span id="aiTestResult" class="small-note"></span>
+            <span id="aiTestResult" class="small-note ai-result" role="status"></span>
           </div>
         </div>
 
@@ -563,7 +574,7 @@
             <span class="small-note muted">מחיקה ספציפית בלבד (לפי בחירה):</span>
             <div class="btn-row">
               <button type="button" id="btnClearProject" class="btn btn-xs btn-danger">🗑️ מחק רק כתוביות בפרויקט הפתוח</button>
-              <button type="button" id="btnClearVideoLink" class="btn btn-xs btn-danger">🗑️ נתק רק קישור וידאו</button>
+              <button type="button" id="btnClearVideoLink" class="btn btn-xs btn-danger">🗑️ הסר וידאו שמור מהמכשיר</button>
               <button type="button" id="btnClearAiGlossary" class="btn btn-xs btn-danger">🗑️ מחק רק הקשר ומילון AI</button>
             </div>
           </div>
