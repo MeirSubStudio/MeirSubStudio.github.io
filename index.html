@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090d16" />
+  <meta name="description" content="Meir SubStudio — סטודיו מקצועי לתרגום, עריכה, עיצוב ואיחוד כתוביות לסרטים וסדרות מאנגלית לעברית תקנית." />
+  <meta name="author" content="מאיר חדד (Meir Hadad)" />
+  <title>Meir SubStudio — סטודיו כתוביות AI</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- פס טעינה עליון -->
+  <div id="globalLoader" class="global-loader hidden" aria-hidden="true"></div>
+
+  <!-- כותרת עליונה -->
+  <header class="top-header glass">
+    <div class="header-brand">
+      <div class="brand-badge">🎬</div>
+      <div class="brand-meta">
+        <span class="brand-title" dir="ltr">MEIR SUBSTUDIO</span>
+        <span id="projectStatusSub" class="brand-sub">גרור סרטון (גם 4GB+) וקובץ כתוביות (SRT / ASS / VTT)</span>
+      </div>
+    </div>
+
+    <div class="header-actions">
+      <button type="button" id="btnLoadVideo" class="btn btn-sm btn-glass" title="טען קובץ וידאו (תומך 4GB+ מיידית)">🎥 טען וידאו</button>
+      <button type="button" id="btnLoadSubs" class="btn btn-sm btn-glass" title="טען קובץ כתוביות (SRT / ASS / SSA / VTT)">📝 טען כתוביות</button>
+      <button type="button" id="btnOpenAiModal" class="btn btn-sm btn-primary" title="תרגום AI חכם לעברית תקנית">✨ תרגום AI</button>
+      <button type="button" id="btnOpenQaModal" class="btn btn-sm btn-glass" title="בדיקת מבקר כתוביות (QA / RTL / CPS)">🔍 בקרת איכות</button>
+      <button type="button" id="btnOpenExportModal" class="btn btn-sm btn-accent" title="הורד כתוביות או וידאו MKV עם כתוביות צמודות">⬇️ ייצוא / MKV</button>
+      <button type="button" id="btnToggleDrawer" class="btn btn-sm btn-drawer-toggle" title="פתח / סגור רשימת כתוביות לפי זמן (L)">
+        📋 <span class="hide-xs">שורות</span> <span id="cueCountBadge" class="pill-count">0</span>
+      </button>
+      <button type="button" id="btnOpenSettings" class="icon-btn" title="הגדרות AI, סגנון ברירת מחדל וקיצורים">⚙️</button>
+    </div>
+  </header>
+
+  <!-- אזור העבודה הראשי -->
+  <div class="workspace-shell">
+    <!-- במה מרכזית: נגן הווידאו + עריכה חיה על הווידאו -->
+    <main class="stage-column">
+      <div id="videoStage" class="video-stage">
+        <!-- מסך פתיחה / גרירה כשאין וידאו -->
+        <div id="emptyDropZone" class="drop-zone">
+          <div class="drop-zone-card glass">
+            <div class="drop-icon">🎞️</div>
+            <h2>גרור לכאן סרטון וקובץ כתוביות</h2>
+            <p class="muted">טעינה מיידית ישירות מהדיסק — תומך בקבצי וידאו ענקיים של 4GB, 10GB ויותר ללא העלאה לשרת, ובכל פורמטי הכתוביות (SRT, ASS, SSA, VTT, SBV).</p>
+            <div class="btn-row center">
+              <button type="button" id="btnHeroVideo" class="btn btn-primary">🎥 בחר קובץ וידאו</button>
+              <button type="button" id="btnHeroSubs" class="btn btn-accent">📝 בחר קובץ כתוביות</button>
+              <button type="button" id="btnCreateBlankSub" class="btn btn-glass">➕ התחל כתוביות מאפס</button>
+            </div>
+            <div id="mkvCodecHint" class="codec-note">💡 טיפ: כל עריכה נשמרת אוטומטית בדפדפן. לחץ על הכתובית בזמן צפייה כדי לעצור, לערוך ולהמשיך מיד.</div>
+          </div>
+        </div>
+
+        <!-- אלמנט הווידאו -->
+        <video id="videoPlayer" class="video-el hidden" playsinline preload="metadata"></video>
+
+        <!-- שכבת הכתובית החיה על הווידאו (ניתנת ללחיצה ועריכה ישירה!) -->
+        <div id="subtitleOverlayLayer" class="sub-overlay-layer hidden" data-align="2">
+          <div id="activeSubDisplay" class="sub-live-box" title="לחץ לעצירה ועריכה מיידית של הכתובית על הסרטון" role="button" tabindex="0"></div>
+        </div>
+
+        <!-- חלון עריכה צף ישירות על הסרטון כשעוצרים לערוך -->
+        <div id="onVideoEditor" class="on-video-editor glass hidden" role="dialog" aria-label="עריכת כתובית חיה על הסרטון">
+          <div class="ove-top-bar">
+            <div class="ove-meta">
+              <span id="oveCueBadge" class="badge badge-accent">#1</span>
+              <span id="oveTimeRange" class="mono-tag" dir="ltr">00:00:00.000 → 00:00:03.000</span>
+              <span id="oveCpsBadge" class="badge">0 CPS</span>
+            </div>
+            <div class="ove-actions-top">
+              <button type="button" id="btnOveAiLine" class="btn btn-xs btn-primary" title="תרגם או שפר שורה זו עם AI">✨ תרגם/שפר שורה</button>
+              <button type="button" id="btnOveSwapOrig" class="btn btn-xs btn-glass" title="הצג/החזר טקסט מקור">🇬🇧 מקור</button>
+              <button type="button" id="btnOveDeleteCue" class="btn btn-xs btn-danger" title="מחק כתובית זו">🗑️</button>
+            </div>
+          </div>
+
+          <div id="oveOrigPreview" class="ove-orig-line hidden" dir="ltr"></div>
+
+          <textarea id="oveTextInput" class="ove-textarea" rows="2" dir="rtl" placeholder="הקלד או ערוך את הכתובית בעברית..."></textarea>
+
+          <!-- סרגל עיצוב מלא לכתובית (נטוי, מודגש, זווית/הטיה, צבע, מרכאות, מיקום) -->
+          <div class="ove-style-bar">
+            <button type="button" class="style-chip" data-ove-toggle="bold" title="מודגש (Bold)"><strong>B</strong></button>
+            <button type="button" class="style-chip" data-ove-toggle="italic" title="קו נטוי (Italic)"><em>I</em></button>
+            <button type="button" class="style-chip" data-ove-toggle="underline" title="קו תחתון"><u>U</u></button>
+            <button type="button" id="btnOveQuotes" class="style-chip" title="עטוף במרכאות עבריות ״״">״״</button>
+            <button type="button" id="btnOveRtlFix" class="style-chip" title="תקן פיסוק RTL בשורה זו">RTL✓</button>
+
+            <label class="style-inline-ctrl" title="צבע טקסט">
+              🎨
+              <input type="color" id="oveColorInput" value="#ffffff" />
+            </label>
+
+            <label class="style-inline-ctrl" title="הטיה / טקסט על הצד (מעלות ASS \frz)">
+              📐 <input type="range" id="oveRotateRange" min="-90" max="90" step="1" value="0" />
+              <span id="oveRotateVal" class="mono-mini">0°</span>
+            </label>
+
+            <select id="oveAlignSelect" class="style-select" title="מיקום כתובית על המסך (ASS \an)">
+              <option value="2">⬇️ תחתית מרכז</option>
+              <option value="8">⬆️ עליון מרכז</option>
+              <option value="5">⏺️ אמצע מסך</option>
+              <option value="3">↘️ תחתית ימין</option>
+              <option value="1">↙️ תחתית שמאל</option>
+              <option value="9">↗️ עליון ימין</option>
+              <option value="7">↖️ עליון שמאל</option>
+              <option value="6">➡️ אמצע ימין</option>
+              <option value="4">⬅️ אמצע שמאל</option>
+            </select>
+
+            <button type="button" id="btnOveResetStyle" class="btn btn-xs btn-glass" title="אפס סגנון שורה לברירת מחדל">↩️</button>
+          </div>
+
+          <div class="ove-bottom-bar">
+            <div class="ove-timing-nudges">
+              <button type="button" class="btn btn-xs btn-glass" data-nudge-start="-100" title="הקדם התחלה ב-0.1 שניה">התחלה -</button>
+              <button type="button" class="btn btn-xs btn-glass" data-nudge-start="100" title="אחר התחלה ב-0.1 שניה">התחלה +</button>
+              <button type="button" class="btn btn-xs btn-glass" data-nudge-end="-100" title="קצר סיום ב-0.1 שניה">סיום -</button>
+              <button type="button" class="btn btn-xs btn-glass" data-nudge-end="100" title="הארך סיום ב-0.1 שניה">סיום +</button>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="btnOveCancel" class="btn btn-xs btn-glass">ביטול (Esc)</button>
+              <button type="button" id="btnOveSaveResume" class="btn btn-xs btn-accent">▶ שמור והמשך צפייה (Ctrl+Enter)</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- שכבת גרירה צפה -->
+        <div id="dragOverlay" class="drag-overlay hidden">
+          <div class="drag-overlay-box">📥 שחרר כאן כדי לטעון וידאו או כתוביות</div>
+        </div>
+      </div>
+
+      <!-- סרגל שליטה מקצועי לנגן הווידאו -->
+      <section class="player-controls glass">
+        <div class="timeline-row">
+          <span id="curTimeLbl" class="time-mono" dir="ltr">00:00:00</span>
+          <div class="scrubber-wrap">
+            <input type="range" id="videoScrubber" class="scrubber" min="0" max="1000" value="0" step="1" />
+          </div>
+          <span id="durTimeLbl" class="time-mono" dir="ltr">00:00:00</span>
+        </div>
+
+        <div class="controls-bar">
+          <div class="ctrl-group">
+            <button type="button" id="btnPlayPause" class="btn btn-sm btn-primary" title="נגן / השהה (Space)">▶️</button>
+            <button type="button" id="btnSeekBack" class="btn btn-sm btn-glass" title="אחורה 3 שניות (←)">⏪ 3ש׳</button>
+            <button type="button" id="btnSeekFwd" class="btn btn-sm btn-glass" title="קדימה 3 שניות (→)">3ש׳ ⏩</button>
+            <button type="button" id="btnPrevCue" class="btn btn-sm btn-glass" title="כתובית קודמת ([)">⏮ שורה</button>
+            <button type="button" id="btnNextCue" class="btn btn-sm btn-glass" title="כתובית הבאה (])">שורה ⏭</button>
+          </div>
+
+          <div class="ctrl-group">
+            <button type="button" id="btnEditCurrentOnVideo" class="btn btn-sm btn-accent" title="עצור וערוך את הכתובית הנוכחית על הווידאו (E)">✏️ ערוך כתובית עכשיו</button>
+            <button type="button" id="btnAddCueHere" class="btn btn-sm btn-glass" title="הוסף כתובית חדשה בנקודת הזמן הנוכחית">➕ הוסף כאן</button>
+            <button type="button" id="btnUndo" class="icon-btn" title="בטל (Ctrl+Z)" disabled>↩️</button>
+            <button type="button" id="btnRedo" class="icon-btn" title="בצע שוב (Ctrl+Y)" disabled>↪️</button>
+          </div>
+
+          <div class="ctrl-group">
+            <select id="playbackRateSel" class="compact-select" title="מהירות ניגון">
+              <option value="0.5">0.5x</option>
+              <option value="0.75">0.75x</option>
+              <option value="1" selected>1.0x</option>
+              <option value="1.25">1.25x</option>
+              <option value="1.5">1.5x</option>
+              <option value="2">2.0x</option>
+            </select>
+            <button type="button" id="btnToggleSubVisible" class="icon-btn active-soft" title="הצג / הסתר כתוביות על המסך">💬</button>
+            <button type="button" id="btnFullscreen" class="icon-btn" title="מסך מלא (F)">⛶</button>
+          </div>
+        </div>
+
+        <!-- סרגל סגנון גלובלי מהיר + מידע על רצועות הווידאו -->
+        <div class="quick-style-strip">
+          <div class="qs-group">
+            <span class="qs-label">גופן:</span>
+            <select id="globalFontSel" class="compact-select">
+              <option value="Heebo" selected>Heebo</option>
+              <option value="Rubik">Rubik</option>
+              <option value="Assistant">Assistant</option>
+              <option value="Arial">Arial</option>
+            </select>
+            <span class="qs-label">גודל:</span>
+            <input type="range" id="globalFontSize" min="16" max="54" value="28" class="mini-range" />
+            <span id="globalFontSizeVal" class="mono-mini">28px</span>
+            <label class="qs-color" title="צבע כתובית ראשי">
+              צבע <input type="color" id="globalTextColor" value="#ffffff" />
+            </label>
+            <label class="qs-color" title="צבע קו מתאר">
+              מתאר <input type="color" id="globalOutlineColor" value="#000000" />
+            </label>
+            <label class="qs-check" title="תיבת רקע כהה מאחורי הכתובית">
+              <input type="checkbox" id="globalBgBoxCheck" checked /> רקע כהה
+            </label>
+          </div>
+          <div id="videoTrackSummary" class="qs-meta muted">אין קובץ וידאו טעון</div>
+        </div>
+      </section>
+    </main>
+
+    <!-- חלון צד מתקפל לשורות הכתוביות (סגור כברירת מחדל! נפתח רק בלחיצה על כפתור) -->
+    <aside id="subtitleDrawer" class="sub-drawer glass closed" aria-label="רשימת כתוביות לפי זמן">
+      <div class="drawer-header">
+        <div class="drawer-title-wrap">
+          <h3>📋 שורות כתוביות לפי זמן</h3>
+          <span id="drawerSummaryBadge" class="badge">0 שורות</span>
+        </div>
+        <button type="button" id="btnCloseDrawer" class="icon-btn" title="סגור חלון צד (L)">✕</button>
+      </div>
+
+      <!-- חיפוש, סינון וסנכרון זמן -->
+      <div class="drawer-tools">
+        <div class="drawer-search-row">
+          <input type="search" id="drawerSearchInput" class="input-glass" placeholder="🔍 חפש בטקסט המקור או התרגום..." />
+          <select id="drawerFilterSel" class="compact-select">
+            <option value="all">הכל</option>
+            <option value="untranslated">טרם תורגם</option>
+            <option value="qa">בעיות QA</option>
+            <option value="styled">מעוצב מיוחד</option>
+          </select>
+        </div>
+        <div class="drawer-action-row">
+          <button type="button" id="btnDrawerAddCue" class="btn btn-xs btn-primary">➕ שורה</button>
+          <button type="button" id="btnDrawerShiftTime" class="btn btn-xs btn-glass" title="הזזת זמנים לכל השורות">⏱️ סנכרון זמן</button>
+          <button type="button" id="btnDrawerFindReplace" class="btn btn-xs btn-glass">🔁 החלף</button>
+          <button type="button" id="btnDrawerAutoFollow" class="btn btn-xs btn-glass active-soft" title="עקוב אוטומטית אחרי השורה המתנגנת">🎯 עקוב</button>
+        </div>
+      </div>
+
+      <!-- רשימת השורות המסודרת לפי זמן -->
+      <div id="drawerCueList" class="drawer-list">
+        <div class="empty-drawer">טען קובץ כתוביות או לחץ "➕ שורה" כדי להתחיל.</div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- מודאל 1: תרגום AI חכם (מבקר כתוביות) -->
+  <div id="aiTranslateModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="תרגום AI חכם">
+    <div class="modal-box glass modal-lg">
+      <div class="modal-header">
+        <h3>✨ מנוע תרגום AI לעברית קולנועית מושלמת</h3>
+        <button type="button" class="icon-btn" data-close-modal="aiTranslateModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid-2">
+          <div class="form-group">
+            <label for="aiContextTitle">שם הסרט / הסדרה (להבנת ההקשר והעולם)</label>
+            <input type="text" id="aiContextTitle" class="input-glass" placeholder="למשל: Breaking Bad S03E04 / Cyberpunk Edgerunners" />
+          </div>
+          <div class="form-group">
+            <label for="aiContextGenre">ז'אנר וטון דיבור</label>
+            <select id="aiContextGenre" class="input-glass">
+              <option value="natural">🎬 קולנועי טבעי ומדויק (סלנג ישראלי טבעי)</option>
+              <option value="comedy">😂 קומדיה / סלנג רחוב חי ושנון</option>
+              <option value="drama">🎭 דרמה / מתח רציני ומוקפד</option>
+              <option value="scifi">🛸 מדע בדיוני / פנטזיה / אנימה</option>
+              <option value="doc">📚 תיעודי / מדעי / שפה גבוהה ונקייה</option>
+              <option value="kids">🧸 לכל המשפחה / שפה נקייה ללא גסויות</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="aiGlossaryInput">מילון דמויות, מגדרים ומונחים קבועים (קריטי לזכר/נקבה בעברית!)</label>
+          <textarea id="aiGlossaryInput" rows="3" class="input-glass" placeholder="לדוגמה:&#10;Walter = וולטר (זכר)&#10;Skyler = סקיילר (נקבה)&#10;Choom = צ'ום / אחי (סלנג)&#10;Shinigami = שיניגאמי"></textarea>
+        </div>
+
+        <div class="toggle-grid">
+          <label class="toggle-card">
+            <input type="checkbox" id="aiCheckCriticPass" checked />
+            <span>🧐 <strong>מצב מבקר כתוביות:</strong> ניסוח טבעי, סלנג מדויק, שמירה על אורך קריא (CPS ≤ 20) ופיסוק מוקפד</span>
+          </label>
+          <label class="toggle-card">
+            <input type="checkbox" id="aiCheckNikud" />
+            <span>אֶ <strong>ניקוד חלקי חכם:</strong> מוסיף ניקוד רק במילים דו-משמעיות (כמו סֵפֶר/סַפָּר, אַתְּ/אֶת)</span>
+          </label>
+          <label class="toggle-card">
+            <input type="checkbox" id="aiCheckOnlyUntranslated" checked />
+            <span>⏭️ <strong>דלג על שורות שכבר מתורגמות לעברית</strong> (חוסך זמן וטוקנים)</span>
+          </label>
+          <label class="toggle-card">
+            <input type="checkbox" id="aiCheckAutoRtl" checked />
+            <span>🔁 <strong>תיקון אוטומטי של פיסוק ודיאלוגים</strong> (מקפי דוברים ומרכאות תקניות)</span>
+          </label>
+        </div>
+
+        <div class="form-grid-2" style="margin-top:10px;">
+          <div class="form-group">
+            <label for="aiBatchSize">גודל אצווה (שורות בבקשה)</label>
+            <select id="aiBatchSize" class="input-glass">
+              <option value="20">20 שורות (דיוק מקסימלי)</option>
+              <option value="35" selected>35 שורות (מאוזן ומהיר — מומלץ)</option>
+              <option value="50">50 שורות (מהיר מאוד)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="aiProviderQuick">מנוע פעיל</label>
+            <select id="aiProviderQuick" class="input-glass">
+              <option value="gemini">✨ Google Gemini (מומלץ ביותר לעברית)</option>
+              <option value="openrouter">🌐 OpenRouter</option>
+              <option value="groq">⚡ Groq (Llama 3.3)</option>
+              <option value="free">🆓 תרגום מכונה חינמי מהיר (ללא מפתח)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- סרגל התקדמות תרגום -->
+        <div id="aiProgressBox" class="progress-panel hidden">
+          <div class="progress-top">
+            <span id="aiProgressLabel">מתרגם...</span>
+            <span id="aiProgressPct" class="mono-tag">0%</span>
+          </div>
+          <div class="progress-track"><div id="aiProgressFill" class="progress-fill"></div></div>
+          <div id="aiProgressLog" class="muted small-note"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btnAiOpenKeys" class="btn btn-sm btn-glass">🔑 הגדר מפתח API</button>
+        <div class="btn-row">
+          <button type="button" id="btnAiCancelRun" class="btn btn-sm btn-danger hidden">⏹ עצור תרגום</button>
+          <button type="button" id="btnAiStartRun" class="btn btn-sm btn-primary">🚀 התחל תרגום חכם</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- מודאל 2: בקרת איכות QA (מבקר כתוביות) -->
+  <div id="qaModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="בקרת איכות כתוביות">
+    <div class="modal-box glass modal-lg">
+      <div class="modal-header">
+        <h3>🔍 דו״ח מבקר כתוביות (QA — CPS, חפיפות, אורך שורה ופיסוק RTL)</h3>
+        <button type="button" class="icon-btn" data-close-modal="qaModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="qaStatsBar" class="qa-stats-grid"></div>
+        <div class="btn-row" style="margin:12px 0;">
+          <button type="button" id="btnQaFixOverlaps" class="btn btn-sm btn-primary">🛠️ תקן אוטומטית חפיפות זמנים</button>
+          <button type="button" id="btnQaFixPunct" class="btn btn-sm btn-accent">🛠️ תקן פיסוק, רווחים ומרכאות בכל הקובץ</button>
+          <button type="button" id="btnQaWrapLines" class="btn btn-sm btn-glass">↩️ פצל שורות ארוכות (עד 42 תווים)</button>
+        </div>
+        <div id="qaIssueList" class="qa-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm btn-glass" data-close-modal="qaModal">סגור</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- מודאל 3: ייצוא כתוביות + ייצוא וידאו MKV (Soft-Subs + בחירת שפת ברירת מחדל) -->
+  <div id="exportModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="ייצוא כתוביות ווידאו MKV">
+    <div class="modal-box glass modal-lg">
+      <div class="modal-header">
+        <h3>⬇️ ייצוא כתוביות ויצירת קובץ MKV (כתוביות צמודות — לא צרובות)</h3>
+        <button type="button" class="icon-btn" data-close-modal="exportModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <!-- חלק 1: הורדת קובץ הכתוביות בלבד -->
+        <div class="panel-section">
+          <h4>📄 1. הורדת קובץ כתוביות מתוקן</h4>
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="expBaseName">שם קובץ בסיס</label>
+              <input type="text" id="expBaseName" class="input-glass" dir="ltr" value="subtitles_he" />
+            </div>
+            <div class="form-group">
+              <label class="toggle-card compact-toggle">
+                <input type="checkbox" id="expFixRtlMarks" checked />
+                <span>תיקון סימני פיסוק RTL ל-VLC וטלוויזיות (מומלץ ל-SRT)</span>
+              </label>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btnExportAss" class="btn btn-sm btn-accent">🎨 הורד .ASS (שומר 100% צבעים, זוויות, נטוי ומיקום)</button>
+            <button type="button" id="btnExportSrt" class="btn btn-sm btn-primary">📄 הורד .SRT (תאימות מלאה לכל נגן וטלוויזיה)</button>
+            <button type="button" id="btnExportVtt" class="btn btn-sm btn-glass">🌐 הורד .VTT</button>
+          </div>
+        </div>
+
+        <!-- חלק 2: יצירת MKV עם כתוביות צמודות ובחירת שפות ברירת מחדל -->
+        <div class="panel-section">
+          <h4>🎞️ 2. הורדת וידאו MKV עם כתוביות צמודות (Soft Subtitles — ללא צריבה)</h4>
+          <p class="muted small-note">איחוד ללא קידוד מחדש (Lossless Copy) — איכות התמונה והשמע נשמרת ב-100%, והכתוביות ניתנות להדלקה/כיבוי והחלפת שפה בכל נגן.</p>
+
+          <div id="mkvTracksContainer" class="tracks-box"></div>
+
+          <div class="form-grid-2" style="margin-top:10px;">
+            <div class="form-group">
+              <label for="mkvSubFormatSel">פורמט הכתובית העברית בתוך ה-MKV</label>
+              <select id="mkvSubFormatSel" class="input-glass">
+                <option value="ass" selected>ASS — שומר צבעים, הטיה/זווית, נטוי ומיקום (מומלץ)</option>
+                <option value="srt">SRT — תאימות מקסימלית לטלוויזיות ישנות</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="mkvDefaultSubSel">שפת כתובית ברירת מחדל בקובץ ה-MKV</label>
+              <select id="mkvDefaultSubSel" class="input-glass">
+                <option value="new_he" selected>🇮🇱 עברית (הכתובית הערוכה החדשה)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="mkvDefaultAudioSel">שפת שמע ברירת מחדל בקובץ ה-MKV</label>
+              <select id="mkvDefaultAudioSel" class="input-glass">
+                <option value="keep" selected>שמור ברירת מחדל מקורית</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>הוסף רצועות כתוביות נוספות ל-MKV (אופציונלי)</label>
+              <div class="btn-row">
+                <button type="button" id="btnAddExtraSubTrack" class="btn btn-xs btn-glass">➕ צרף קובץ שפה נוספת</button>
+                <label class="qs-check"><input type="checkbox" id="mkvIncludeOrigEn" checked /> כלול גם את רצועת המקור (EN)</label>
+              </div>
+            </div>
+          </div>
+
+          <div id="extraTracksList" class="extra-tracks-list"></div>
+
+          <div id="mkvSizeNotice" class="info-callout"></div>
+
+          <div id="mkvMuxProgressBox" class="progress-panel hidden">
+            <div class="progress-top">
+              <span id="mkvMuxStatusLbl">מאחד קובץ MKV...</span>
+              <span id="mkvMuxPctLbl" class="mono-tag">0%</span>
+            </div>
+            <div class="progress-track"><div id="mkvMuxFill" class="progress-fill"></div></div>
+          </div>
+
+          <div class="btn-row" style="margin-top:12px;">
+            <button type="button" id="btnMuxBrowserMkv" class="btn btn-sm btn-primary">⚡ צור והורד MKV ישירות בדפדפן (עד ~1.5GB)</button>
+            <button type="button" id="btnMuxScriptWin" class="btn btn-sm btn-accent">🚀 איחוד MKV מהיר לכל גודל (4GB–50GB+) — Windows (.bat)</button>
+            <button type="button" id="btnMuxScriptUnix" class="btn btn-sm btn-glass">🍎 איחוד מהיר Mac/Linux (.sh)</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm btn-glass" data-close-modal="exportModal">סגור</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- מודאל 4: הגדרות API, קיצורים וניהול פרויקט -->
+  <div id="settingsModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="הגדרות">
+    <div class="modal-box glass">
+      <div class="modal-header">
+        <h3>⚙️ הגדרות מנועי AI, עבודה וקיצורי מקלדת</h3>
+        <button type="button" class="icon-btn" data-close-modal="settingsModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="panel-section">
+          <h4>🔑 מפתחות AI (נשמרים מקומית בדפדפן שלך בלבד)</h4>
+          <div class="form-group">
+            <label for="setGeminiKey">Google Gemini API Key (<a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">קבל בחינם ↗</a>)</label>
+            <input type="password" id="setGeminiKey" class="input-glass" dir="ltr" placeholder="AIza..." />
+          </div>
+          <div class="form-group">
+            <label for="setGeminiModel">מודל Gemini</label>
+            <select id="setGeminiModel" class="input-glass">
+              <option value="gemini-2.5-flash" selected>gemini-2.5-flash (מהיר, איכותי מאוד לעברית — מומלץ)</option>
+              <option value="gemini-2.5-pro">gemini-2.5-pro (רמת מבקר מקסימלית לסרטים מורכבים)</option>
+              <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (חסכוני ומהיר במיוחד)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="setOpenRouterKey">OpenRouter API Key (אופציונלי)</label>
+            <input type="password" id="setOpenRouterKey" class="input-glass" dir="ltr" placeholder="sk-or-..." />
+          </div>
+          <div class="form-group">
+            <label for="setGroqKey">Groq API Key (אופציונלי)</label>
+            <input type="password" id="setGroqKey" class="input-glass" dir="ltr" placeholder="gsk_..." />
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btnSaveSettings" class="btn btn-sm btn-primary">💾 שמור הגדרות</button>
+            <button type="button" id="btnTestAiKey" class="btn btn-sm btn-glass">🧪 בדוק חיבור AI</button>
+            <span id="aiTestResult" class="small-note"></span>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <h4>⌨️ קיצורי מקלדת מהירים</h4>
+          <div class="shortcuts-grid">
+            <div><kbd>Space</kbd> נגן / השהה</div>
+            <div><kbd>E</kbd> ערוך כתובית על הווידאו</div>
+            <div><kbd>L</kbd> פתח/סגור חלון שורות</div>
+            <div><kbd>←</kbd> / <kbd>→</kbd> קפיצה 3 שניות</div>
+            <div><kbd>[</kbd> / <kbd>]</kbd> כתובית קודמת/הבאה</div>
+            <div><kbd>Ctrl+Enter</kbd> שמור והמשך צפייה</div>
+            <div><kbd>Ctrl+Z</kbd> בטל פעולה</div>
+            <div><kbd>F</kbd> מסך מלא</div>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <h4>🧹 ניהול פרויקט</h4>
+          <div class="btn-row">
+            <button type="button" id="btnExportProjectJson" class="btn btn-sm btn-glass">📦 גיבוי פרויקט (JSON)</button>
+            <button type="button" id="btnImportProjectJson" class="btn btn-sm btn-glass">📥 טען גיבוי פרויקט</button>
+            <button type="button" id="btnClearProject" class="btn btn-sm btn-danger">🗑️ נקה כתוביות נוכחיות</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm btn-glass" data-close-modal="settingsModal">סגור</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- מודאל 5: כלי עזר (הזזת זמנים / חיפוש והחלפה) -->
+  <div id="utilityModal" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-box glass" style="max-width:440px;">
+      <div class="modal-header">
+        <h3 id="utilModalTitle">כלי כתוביות</h3>
+        <button type="button" class="icon-btn" data-close-modal="utilityModal">✕</button>
+      </div>
+      <div id="utilModalBody" class="modal-body"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm btn-glass" data-close-modal="utilityModal">ביטול</button>
+        <button type="button" id="btnUtilApply" class="btn btn-sm btn-primary">✅ החל</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- קלט קבצים נסתר -->
+  <input type="file" id="fileInputVideo" accept="video/*,.mkv,.mp4,.webm,.mov,.avi,.m4v" hidden />
+  <input type="file" id="fileInputSubs" accept=".srt,.ass,.ssa,.vtt,.sbv,.sub,.txt" hidden />
+  <input type="file" id="fileInputExtraSub" accept=".srt,.ass,.ssa,.vtt" hidden />
+  <input type="file" id="fileInputProjectJson" accept=".json" hidden />
+
+  <!-- התראות צפות -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
