@@ -1,4 +1,4 @@
-const CACHE_NAME = "MeirSubStudio-v1.1";
+const CACHE_NAME = "MeirSubStudio-v1.2";
 const ASSETS = [
   "./",
   "./index.html",
@@ -8,7 +8,8 @@ const ASSETS = [
   "./subtitle-engine.js",
   "./translator-engine.js",
   "./mkv-exporter.js",
-  "./manifest.json"
+  "./manifest.json",
+  "./icon.svg"
 ];
 
 self.addEventListener("install", (event) => {
