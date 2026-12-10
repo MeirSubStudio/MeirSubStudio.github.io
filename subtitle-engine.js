@@ -17,12 +17,13 @@ export function parseTimeToSec(raw = "") {
 }
 
 export function formatSrtTime(sec) {
-  const safe = Math.max(0, Number(sec) || 0);
-  const h = Math.floor(safe / 3600);
-  const m = Math.floor((safe % 3600) / 60);
-  const s = Math.floor(safe % 60);
-  const ms = Math.round((safe - Math.floor(safe)) * 1000);
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")},${String(Math.min(999, ms)).padStart(3, "0")}`;
+  const totalMs = Math.max(0, Math.round((Number(sec) || 0) * 1000));
+  const ms = totalMs % 1000;
+  const totalSec = Math.floor(totalMs / 1000);
+  const s = totalSec % 60;
+  const m = Math.floor(totalSec / 60) % 60;
+  const h = Math.floor(totalSec / 3600);
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")},${String(ms).padStart(3, "0")}`;
 }
 
 export function formatVttTime(sec) {
@@ -30,11 +31,12 @@ export function formatVttTime(sec) {
 }
 
 export function formatAssTime(sec) {
-  const safe = Math.max(0, Number(sec) || 0);
-  const h = Math.floor(safe / 3600);
-  const m = Math.floor((safe % 3600) / 60);
-  const s = Math.floor(safe % 60);
-  const cs = Math.min(99, Math.floor((safe - Math.floor(safe)) * 100));
+  const totalCs = Math.max(0, Math.round((Number(sec) || 0) * 100));
+  const cs = totalCs % 100;
+  const totalSec = Math.floor(totalCs / 100);
+  const s = totalSec % 60;
+  const m = Math.floor(totalSec / 60) % 60;
+  const h = Math.floor(totalSec / 3600);
   return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
 }
 
@@ -121,12 +123,12 @@ export function parseSubtitleText(rawText, filename = "") {
 
 function parseSrtOrVtt(text) {
   const clean = text.replace(/^WEBVTT[^\n]*\n+/i, "");
-  const blocks = clean.split(/\n{2,}/);
+  const blocks = clean.split(/\n[ \t]*\n+/);
   const cues = [];
 
   for (const block of blocks) {
     const lines = block.split("\n").map((l) => l.trimEnd()).filter((l) => l !== "");
-    if (!lines.length) continue;
+    if (!lines.length || /^NOTE\b|^STYLE\b/i.test(lines[0])) continue;
     const timeIdx = lines.findIndex((l) => /-->/.test(l));
     if (timeIdx === -1) continue;
 
@@ -141,7 +143,9 @@ function parseSrtOrVtt(text) {
     if (/<b>|\{\\b1\}/i.test(rawBody)) style.bold = true;
     if (/<u>|\{\\u1\}/i.test(rawBody)) style.underline = true;
     const colM = rawBody.match(/color=["']?(#[0-9a-fA-F]{6})["']?/i);
+    const assColM = rawBody.match(/\\(?:1?c)(&H[0-9A-Fa-f]{6,8}&?)/);
     if (colM) style.color = colM[1].toLowerCase();
+    else if (assColM) style.color = assColorToHex(assColM[1]);
     const anM = rawBody.match(/\{\\an([1-9])\}/i);
     if (anM) style.align = Number(anM[1]);
     const rotM = rawBody.match(/\{\\frz(-?\d+(?:\.\d+)?)\}/i);
@@ -261,7 +265,13 @@ export function fixHebrewTypography(text = "") {
     .map((line) => {
       let l = line.trim();
       l = l.replace(/\s+([,.;:?!])/g, "$1");
-      l = l.replace(/([,.;:?!])([^\s"״'.?!,)\]])/g, "$1 $2");
+      l = l.replace(/([,.;:?!])([^\s"״'.?!,)\]])/g, (m, p1, p2, offset, full) => {
+        const prev = offset > 0 ? full[offset - 1] : "";
+        if ((p1 === "." || p1 === "," || p1 === ":") && /\d/.test(prev) && /\d/.test(p2)) {
+          return `${p1}${p2}`;
+        }
+        return `${p1} ${p2}`;
+      });
       l = l.replace(/\.{4,}/g, "...");
       l = l.replace(/^-([^\s-])/, "- $1");
       l = l.replace(/\s{2,}/g, " ");
@@ -317,6 +327,9 @@ export function exportToSrt(cues, { useOriginal = false, fixRtlMarks = true } = 
         if (st.color && st.color.toLowerCase() !== "#ffffff") {
           body = `<font color="${st.color}">${body}</font>`;
         }
+        if (st.align && Number(st.align) !== 2) {
+          body = `{\\an${st.align}}${body}`;
+        }
       }
       return `${idx + 1}\r\n${formatSrtTime(cue.start)} --> ${formatSrtTime(cue.end)}\r\n${body}\r\n`;
     })
@@ -343,9 +356,13 @@ export function exportToAss(cues, globalStyle = {}, { useOriginal = false } = {}
   const font = globalStyle.fontFamily || "Heebo";
   const fontSize = Math.round((Number(globalStyle.fontSize) || 28) * 2.15);
   const primaryCol = hexToAssColor(globalStyle.color || "#ffffff", "00");
-  const outlineCol = hexToAssColor(globalStyle.outlineColor || "#000000", "00");
-  const backCol = globalStyle.bgBox ? "&H80000000" : "&H00000000";
-  const borderStyle = globalStyle.bgBox ? 3 : 1;
+  const hasBox = Boolean(globalStyle.bgBox);
+  // ב-libass/VLC: ב-BorderStyle=3 (תיבת רקע) צבע התיבה נקבע מ-OutlineColour והריפוד מ-Outline
+  const outlineCol = hasBox ? "&H66000000" : hexToAssColor(globalStyle.outlineColor || "#000000", "00");
+  const backCol = "&H80000000";
+  const borderStyle = hasBox ? 3 : 1;
+  const outlineSize = hasBox ? 8 : 2.8;
+  const shadowSize = hasBox ? 0 : 1.5;
 
   const header = [
     "[Script Info]",
@@ -358,7 +375,7 @@ export function exportToAss(cues, globalStyle = {}, { useOriginal = false } = {}
     "",
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    `Style: Default,${font},${fontSize},${primaryCol},&H000000FF,${outlineCol},${backCol},0,0,0,0,100,100,0,0,${borderStyle},2.5,1.5,2,60,60,55,177`,
+    `Style: Default,${font},${fontSize},${primaryCol},&H000000FF,${outlineCol},${backCol},0,0,0,0,100,100,0,0,${borderStyle},${outlineSize},${shadowSize},2,60,60,55,177`,
     "",
     "[Events]",
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
@@ -500,25 +517,36 @@ function parseTrackEntries(u8, start, end) {
   return tracks;
 }
 
+function findTracksInBuffer(u8) {
+  for (let i = 0; i < u8.length - 12; i++) {
+    if (u8[i] === 0x16 && u8[i + 1] === 0x54 && u8[i + 2] === 0xAE && u8[i + 3] === 0x6B) {
+      const sz = readVint(u8, i + 4, false);
+      if (!sz) continue;
+      const bodyStart = i + 4 + sz.len;
+      const bodyEnd = Math.min(u8.length, bodyStart + sz.val);
+      const tracks = parseTrackEntries(u8, bodyStart, bodyEnd);
+      if (tracks.length) return tracks;
+    }
+  }
+  return [];
+}
+
 export async function inspectMkvTracks(file) {
   if (!file) return [];
   try {
-    // קריאת 2.5MB הראשונים של הקובץ בלבד (אפס העמסה על RAM)
-    const slice = file.slice(0, Math.min(file.size, 2621440));
-    const u8 = new Uint8Array(await slice.arrayBuffer());
+    const headLen = Math.min(file.size, 2621440);
+    const headBuf = new Uint8Array(await file.slice(0, headLen).arrayBuffer());
     // בדיקת חתימת EBML (MKV/WebM)
-    if (u8[0] !== 0x1A || u8[1] !== 0x45 || u8[2] !== 0xDF || u8[3] !== 0xA3) return [];
+    if (headBuf[0] !== 0x1A || headBuf[1] !== 0x45 || headBuf[2] !== 0xDF || headBuf[3] !== 0xA3) return [];
 
-    // חיפוש מזהה Tracks (0x16 0x54 0xAE 0x6B)
-    for (let i = 4; i < u8.length - 12; i++) {
-      if (u8[i] === 0x16 && u8[i + 1] === 0x54 && u8[i + 2] === 0xAE && u8[i + 3] === 0x6B) {
-        const sz = readVint(u8, i + 4, false);
-        if (!sz) continue;
-        const bodyStart = i + 4 + sz.len;
-        const bodyEnd = Math.min(u8.length, bodyStart + sz.val);
-        const tracks = parseTrackEntries(u8, bodyStart, bodyEnd);
-        if (tracks.length) return tracks;
-      }
+    const headTracks = findTracksInBuffer(headBuf);
+    if (headTracks.length) return headTracks;
+
+    // אם קובץ ה-MKV שומר את טבלת הרצועות בסופו — סורק גם את 2MB האחרונים (ללא קריאת הווידאו ל-RAM)
+    if (file.size > headLen) {
+      const tailStart = Math.max(headLen, file.size - 2097152);
+      const tailBuf = new Uint8Array(await file.slice(tailStart, file.size).arrayBuffer());
+      return findTracksInBuffer(tailBuf);
     }
     return [];
   } catch {
