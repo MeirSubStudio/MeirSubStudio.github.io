@@ -56,7 +56,17 @@
               <button type="button" id="btnHeroSubs" class="btn btn-accent">📝 בחר קובץ כתוביות</button>
               <button type="button" id="btnCreateBlankSub" class="btn btn-glass">➕ התחל כתוביות מאפס</button>
             </div>
-            <div id="mkvCodecHint" class="codec-note">💡 טיפ: כל עריכה נשמרת אוטומטית בדפדפן. לחץ על הכתובית בזמן צפייה כדי לעצור, לערוך ולהמשיך מיד.</div>
+            <div id="reconnectVideoBanner" class="reconnect-banner hidden">
+              <div class="reconnect-info">
+                <strong>🔄 זוהה הסרטון האחרון שעבדת עליו:</strong>
+                <span id="reconnectVideoName" class="small-note"></span>
+              </div>
+              <div class="btn-row">
+                <button type="button" id="btnReconnectVideo" class="btn btn-sm btn-accent">▶️ חבר מחדש והמשך צפייה</button>
+                <button type="button" id="btnForgetVideoHandle" class="btn btn-xs btn-danger" title="נתק קישור לסרטון זה בלבד">✕ נתק</button>
+              </div>
+            </div>
+            <div id="mkvCodecHint" class="codec-note">🔒 זיכרון מקומי קבוע פעיל — הכתוביות, הסגנונות ומילון ה-AI נשמרים במחשב גם אחרי כיבוי ונמחקים רק בלחיצה שלך.</div>
           </div>
         </div>
 
@@ -502,11 +512,27 @@
         </div>
 
         <div class="panel-section">
-          <h4>🧹 ניהול פרויקט</h4>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h4>💾 זיכרון מקומי קבוע ופרויקטים שמורים</h4>
+            <span id="storagePersistBadge" class="badge badge-ok">🔒 שמירה קבועה</span>
+          </div>
+          <p class="muted small-note">כל שינוי נשמר מיידית במסד הנתונים המקומי (IndexedDB) ושורד כיבוי מחשב. דבר לא נמחק עד שתבחר למחוק פריט ספציפי.</p>
+
           <div class="btn-row">
-            <button type="button" id="btnExportProjectJson" class="btn btn-sm btn-glass">📦 גיבוי פרויקט (JSON)</button>
-            <button type="button" id="btnImportProjectJson" class="btn btn-sm btn-glass">📥 טען גיבוי פרויקט</button>
-            <button type="button" id="btnClearProject" class="btn btn-sm btn-danger">🗑️ נקה כתוביות נוכחיות</button>
+            <button type="button" id="btnSaveArchiveNow" class="btn btn-sm btn-primary">💾 שמור עותק לארכיון המקומי</button>
+            <button type="button" id="btnExportProjectJson" class="btn btn-sm btn-glass">📦 ייצוא גיבוי (JSON)</button>
+            <button type="button" id="btnImportProjectJson" class="btn btn-sm btn-glass">📥 ייבוא גיבוי</button>
+          </div>
+
+          <div id="savedProjectsList" class="saved-projects-list"></div>
+
+          <div class="granular-delete-box">
+            <span class="small-note muted">מחיקה ספציפית בלבד (לפי בחירה):</span>
+            <div class="btn-row">
+              <button type="button" id="btnClearProject" class="btn btn-xs btn-danger">🗑️ מחק רק כתוביות בפרויקט הפתוח</button>
+              <button type="button" id="btnClearVideoLink" class="btn btn-xs btn-danger">🗑️ נתק רק קישור וידאו</button>
+              <button type="button" id="btnClearAiGlossary" class="btn btn-xs btn-danger">🗑️ מחק רק הקשר ומילון AI</button>
+            </div>
           </div>
         </div>
       </div>
