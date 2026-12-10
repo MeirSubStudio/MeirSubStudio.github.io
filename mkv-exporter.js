@@ -89,41 +89,36 @@ export async function muxMkvInBrowser({
   const args = ["-i", inVidName];
   subFiles.forEach((sf) => args.push("-i", sf.file));
 
-  // העתקת וידאו ושמע ללא קידוד מחדש; המרת mov_text בלבד אם המקור הוא MP4
-  args.push("-map", "0");
+  // מיפוי מפורש ובטוח: וידאו + שמע + הכתוביות החדשות ראשונות (אינדקס 0,1...) + כתוביות קיימות
+  args.push("-map", "0:v", "-map", "0:a?");
   subFiles.forEach((_, idx) => args.push("-map", String(idx + 1)));
+  args.push("-map", "0:s?");
+
   args.push("-c:v", "copy", "-c:a", "copy");
   if (vExt === "mp4" || vExt === "m4v" || vExt === "mov") {
     args.push("-c:s", "subrip");
-    const existingSubCnt = existingTracks.filter((t) => t.type === 17).length;
     subFiles.forEach((sf, idx) => {
-      args.push(`-c:s:${existingSubCnt + idx}`, sf.file.endsWith(".ass") ? "ass" : "subrip");
+      args.push(`-c:s:${idx}`, sf.file.endsWith(".ass") ? "ass" : "subrip");
     });
   } else {
     args.push("-c:s", "copy");
   }
 
-  const existingSubCount = existingTracks.filter((t) => t.type === 17).length;
-  const totalSubCount = existingSubCount + subFiles.length;
-
-  // איפוס דגל ברירת מחדל לכל רצועות הכתוביות והגדרת השפה שנבחרה כברירת מחדל
-  for (let s = 0; s < totalSubCount; s++) {
-    args.push(`-disposition:s:${s}`, "0");
-  }
+  // איפוס גלובלי של דגל ברירת מחדל לכל רצועות הכתוביות והגדרה מדויקת של השפה שנבחרה
+  args.push("-disposition:s", "0");
 
   subFiles.forEach((sf, idx) => {
-    const outSubIdx = existingSubCount + idx;
-    args.push(`-metadata:s:s:${outSubIdx}`, `language=${sf.lang}`);
-    args.push(`-metadata:s:s:${outSubIdx}`, `title=${sf.title}`);
+    args.push(`-metadata:s:s:${idx}`, `language=${sf.lang}`);
+    args.push(`-metadata:s:s:${idx}`, `title=${sf.title}`);
     if (defaultSubChoice === sf.id) {
-      args.push(`-disposition:s:${outSubIdx}`, "default");
+      args.push(`-disposition:s:${idx}`, "default");
     }
   });
 
   if (defaultSubChoice.startsWith("existing_sub_")) {
     const exIdx = Number(defaultSubChoice.replace("existing_sub_", ""));
     if (Number.isFinite(exIdx) && exIdx >= 0) {
-      args.push(`-disposition:s:${exIdx}`, "default");
+      args.push(`-disposition:s:${subFiles.length + exIdx}`, "default");
     }
   }
 
@@ -198,29 +193,28 @@ export function exportUnlimitedMkvMuxBundle({
   const vExt = (videoFileName.split(".").pop() || "mkv").toLowerCase();
   const isMp4Like = vExt === "mp4" || vExt === "m4v" || vExt === "mov";
 
-  // בניית פקודת FFmpeg (Lossless -c:v copy -c:a copy + תמיכה בטוחה ב-MP4->MKV)
+  // בניית פקודת FFmpeg (מיפוי מפורש 0:v + 0:a? + כתוביות חדשות ראשונות + 0:s?)
   const ffInputs = [`-i "${videoFileName}"`, ...allAddedSubs.map((s) => `-i "${s.file}"`)].join(" ");
-  const ffMaps = ["-map 0", ...allAddedSubs.map((_, i) => `-map ${i + 1}`)].join(" ");
+  const ffMaps = ["-map 0:v -map 0:a?", ...allAddedSubs.map((_, i) => `-map ${i + 1}`), "-map 0:s?"].join(" ");
   const ffCodecs = ["-c:v copy -c:a copy"];
   if (isMp4Like) {
     ffCodecs.push("-c:s subrip");
-    allAddedSubs.forEach((s, i) => ffCodecs.push(`-c:s:${existingSubCount + i} ${s.file.endsWith(".ass") ? "ass" : "subrip"}`));
+    allAddedSubs.forEach((s, i) => ffCodecs.push(`-c:s:${i} ${s.file.endsWith(".ass") ? "ass" : "subrip"}`));
   } else {
     ffCodecs.push("-c:s copy");
   }
 
-  const ffMeta = [];
-  for (let s = 0; s < existingSubCount + allAddedSubs.length; s++) {
-    ffMeta.push(`-disposition:s:${s} 0`);
-  }
+  const ffMeta = ["-disposition:s 0"];
   allAddedSubs.forEach((s, i) => {
-    const idx = existingSubCount + i;
-    ffMeta.push(`-metadata:s:s:${idx} language=${s.lang}`);
-    ffMeta.push(`-metadata:s:s:${idx} title="${s.title}"`);
-    if (defaultSubChoice === s.id) ffMeta.push(`-disposition:s:${idx} default`);
+    ffMeta.push(`-metadata:s:s:${i} language=${s.lang}`);
+    ffMeta.push(`-metadata:s:s:${i} title="${s.title}"`);
+    if (defaultSubChoice === s.id) ffMeta.push(`-disposition:s:${i} default`);
   });
   if (defaultSubChoice.startsWith("existing_sub_")) {
-    ffMeta.push(`-disposition:s:${defaultSubChoice.replace("existing_sub_", "")} default`);
+    const exIdx = Number(defaultSubChoice.replace("existing_sub_", ""));
+    if (Number.isFinite(exIdx) && exIdx >= 0) {
+      ffMeta.push(`-disposition:s:${allAddedSubs.length + exIdx} default`);
+    }
   }
   if (defaultAudioChoice.startsWith("existing_audio_") && existingAudios.length) {
     const targetA = Number(defaultAudioChoice.replace("existing_audio_", ""));
@@ -290,11 +284,12 @@ export function exportUnlimitedMkvMuxBundle({
 
     setTimeout(() => triggerBlobDownload(bat, `Mux_${safeBase}.bat`, "application/x-bat"), 950);
   } else {
+    const escSh = (str) => String(str).replace(/([$`"\\])/g, "\\$1");
     const sh = [
       "#!/usr/bin/env bash",
       "set -e",
-      `VIDEO="${videoFileName}"`,
-      `OUT="${outMkvFile}"`,
+      `VIDEO="${escSh(videoFileName)}"`,
+      `OUT="${escSh(outMkvFile)}"`,
       'if [ ! -f "$VIDEO" ]; then echo "Put this script in the same folder as $VIDEO"; exit 1; fi',
       "if command -v ffmpeg >/dev/null 2>&1; then",
       `  ffmpeg -y ${ffInputs} ${ffMaps} ${ffCodecs.join(" ")} ${ffMeta.join(" ")} "$OUT"`,
