@@ -31,7 +31,9 @@ const state = {
   extraSubTracks: [],
   activeCueId: null,
   editingCueId: null,
+  editingCueSnapshot: null,
   wasPlayingBeforeEdit: false,
+  isMuxing: false,
   drawerOpen: false, // חלון הצד סגור כברירת מחדל!
   autoFollow: true,
   subVisible: true,
@@ -370,7 +372,9 @@ function renderActiveSubtitleOnVideo() {
     box.style.transform = st.rotate ? `rotate(${-Number(st.rotate)}deg)` : "";
     box.style.textShadow = `0 2px 6px ${outCol}, -1.5px -1.5px 0 ${outCol}, 1.5px -1.5px 0 ${outCol}, -1.5px 1.5px 0 ${outCol}, 1.5px 1.5px 0 ${outCol}`;
     box.classList.toggle("has-bg", Boolean(gs.bgBox));
-    box.textContent = cue.text || cue.original || "";
+    const displayTxt = cue.text || cue.original || "";
+    box.dir = /[\u0590-\u05FF]/.test(displayTxt) ? "rtl" : "ltr";
+    box.textContent = displayTxt;
   }
 
   if (prevActive !== state.activeCueId && state.drawerOpen) {
@@ -394,6 +398,7 @@ function openOnVideoEditor(cueId = null) {
   if (!video.paused) video.pause();
 
   state.editingCueId = cue.id;
+  state.editingCueSnapshot = JSON.parse(JSON.stringify(cue));
   const idx = state.cues.findIndex((c) => c.id === cue.id);
   const st = cue.style || { bold: false, italic: false, underline: false, color: "", rotate: 0, align: 2 };
   cue.style = st;
@@ -432,9 +437,26 @@ function updateOveCps(cue) {
   badge.className = `badge ${Number(cps) > 22 ? "badge-warn" : "badge-ok"}`;
 }
 
-function closeOnVideoEditor(resumePlayback = false) {
+function closeOnVideoEditor(resumePlayback = false, revert = false) {
+  if (revert && state.editingCueId && state.editingCueSnapshot) {
+    const idx = state.cues.findIndex((c) => c.id === state.editingCueId);
+    if (idx !== -1) state.cues[idx] = JSON.parse(JSON.stringify(state.editingCueSnapshot));
+    persistAutosave(true);
+  } else if (!revert && state.editingCueId && state.editingCueSnapshot) {
+    const cur = state.cues.find((c) => c.id === state.editingCueId);
+    if (cur && JSON.stringify(cur) !== JSON.stringify(state.editingCueSnapshot)) {
+      const prevCues = state.cues.map((c) => (c.id === cur.id ? state.editingCueSnapshot : c));
+      state.undoStack.push(JSON.stringify(prevCues));
+      if (state.undoStack.length > 40) state.undoStack.shift();
+      state.redoStack = [];
+      updateUndoButtons();
+      state.cues.sort((a, b) => a.start - b.start);
+      persistAutosave(true);
+    }
+  }
   $("onVideoEditor").classList.add("hidden");
   state.editingCueId = null;
+  state.editingCueSnapshot = null;
   renderActiveSubtitleOnVideo();
   if (state.drawerOpen) renderDrawerList();
   if (resumePlayback && state.wasPlayingBeforeEdit && state.videoFile) {
@@ -527,74 +549,39 @@ function renderDrawerList() {
             <button type="button" class="btn btn-xs btn-glass" data-open-ove="${c.id}" title="ערוך על הווידאו ועצב סגנון">🎨 ערוך/עצב</button>
             <button type="button" class="btn btn-xs btn-primary" data-ai-single="${c.id}" title="תרגם/שפר שורה זו עם AI">✨ AI</button>
             <button type="button" class="btn btn-xs btn-glass" data-split-cue="${c.id}" title="פצל לשתי שורות">✂️</button>
+            <button type="button" class="btn btn-xs btn-glass" data-merge-cue="${c.id}" title="אחד עם השורה הבאה">🔗</button>
           </div>
           <button type="button" class="btn btn-xs btn-danger" data-del-cue="${c.id}" title="מחק שורה">🗑️</button>
         </div>
       </div>
     `;
   }).join("");
+}
 
-  listEl.querySelectorAll("[data-jump-cue]").forEach((b) => {
-    b.onclick = () => {
-      const c = state.cues.find((x) => x.id === b.dataset.jumpCue);
-      if (c) {
-        $("videoPlayer").currentTime = c.start + 0.02;
-        renderActiveSubtitleOnVideo();
-      }
-    };
-  });
+function bindDrawerDelegation() {
+  const listEl = $("drawerCueList");
+  if (!listEl || listEl.dataset.delegated) return;
+  listEl.dataset.delegated = "1";
 
-  listEl.querySelectorAll("[data-edit-text]").forEach((ta) => {
-    ta.onfocus = () => { ta.dataset.before = ta.value; };
-    ta.oninput = () => {
-      const c = state.cues.find((x) => x.id === ta.dataset.editText);
-      if (c) {
-        c.text = ta.value;
-        persistAutosave();
-        if (c.id === state.activeCueId) renderActiveSubtitleOnVideo();
-      }
-    };
-    ta.onblur = () => {
-      if (ta.dataset.before !== undefined && ta.dataset.before !== ta.value) {
-        state.undoStack.push(JSON.stringify(state.cues.map((x) => x.id === ta.dataset.editText ? { ...x, text: ta.dataset.before } : x)));
-        updateUndoButtons();
-      }
-    };
-  });
+  listEl.addEventListener("click", (e) => {
+    const jump = e.target.closest("[data-jump-cue]");
+    if (jump) {
+      const c = state.cues.find((x) => x.id === jump.dataset.jumpCue);
+      if (c) { $("videoPlayer").currentTime = c.start + 0.02; renderActiveSubtitleOnVideo(); }
+      return;
+    }
+    const ove = e.target.closest("[data-open-ove]");
+    if (ove) {
+      const c = state.cues.find((x) => x.id === ove.dataset.openOve);
+      if (c) { $("videoPlayer").currentTime = c.start + 0.05; openOnVideoEditor(c.id); }
+      return;
+    }
+    const aiBtn = e.target.closest("[data-ai-single]");
+    if (aiBtn) { translateSingleCueById(aiBtn.dataset.aiSingle, aiBtn); return; }
 
-  listEl.querySelectorAll("[data-time-start], [data-time-end]").forEach((inp) => {
-    inp.onchange = () => {
-      const isStart = Boolean(inp.dataset.timeStart);
-      const id = inp.dataset.timeStart || inp.dataset.timeEnd;
-      const c = state.cues.find((x) => x.id === id);
-      if (!c) return;
-      pushUndo();
-      const sec = parseTimeToSec(inp.value);
-      if (isStart) c.start = Math.max(0, Math.min(sec, c.end - 0.1));
-      else c.end = Math.max(c.start + 0.1, sec);
-      state.cues.sort((a, b) => a.start - b.start);
-      persistAutosave();
-      refreshAllViews();
-    };
-  });
-
-  listEl.querySelectorAll("[data-open-ove]").forEach((b) => {
-    b.onclick = () => {
-      const c = state.cues.find((x) => x.id === b.dataset.openOve);
-      if (c) {
-        $("videoPlayer").currentTime = c.start + 0.05;
-        openOnVideoEditor(c.id);
-      }
-    };
-  });
-
-  listEl.querySelectorAll("[data-ai-single]").forEach((b) => {
-    b.onclick = () => translateSingleCueById(b.dataset.aiSingle, b);
-  });
-
-  listEl.querySelectorAll("[data-split-cue]").forEach((b) => {
-    b.onclick = () => {
-      const idx = state.cues.findIndex((x) => x.id === b.dataset.splitCue);
+    const splitBtn = e.target.closest("[data-split-cue]");
+    if (splitBtn) {
+      const idx = state.cues.findIndex((x) => x.id === splitBtn.dataset.splitCue);
       if (idx === -1) return;
       pushUndo();
       const c = state.cues[idx];
@@ -603,23 +590,83 @@ function renderDrawerList() {
       const firstTxt = lines.length > 1 ? lines[0] : c.text;
       const secondTxt = lines.length > 1 ? lines.slice(1).join("\n") : "";
       const copy = { ...JSON.parse(JSON.stringify(c)), id: uid("cue"), start: mid, text: secondTxt };
-      c.end = mid;
-      c.text = firstTxt;
+      c.end = mid; c.text = firstTxt;
       state.cues.splice(idx + 1, 0, copy);
-      persistAutosave();
-      refreshAllViews();
+      persistAutosave(); refreshAllViews();
       showToast("✂️ השורה פוצלה לשתיים", "info");
-    };
+      return;
+    }
+
+    const mergeBtn = e.target.closest("[data-merge-cue]");
+    if (mergeBtn) {
+      const idx = state.cues.findIndex((x) => x.id === mergeBtn.dataset.mergeCue);
+      if (idx === -1 || idx >= state.cues.length - 1) return showToast("אין שורה נוספת לאיחוד", "info");
+      pushUndo();
+      const cur = state.cues[idx];
+      const nxt = state.cues[idx + 1];
+      cur.end = Math.max(cur.end, nxt.end);
+      cur.text = [cur.text, nxt.text].filter(Boolean).join("\n");
+      if (cur.original || nxt.original) cur.original = [cur.original, nxt.original].filter(Boolean).join("\n");
+      state.cues.splice(idx + 1, 1);
+      persistAutosave(); refreshAllViews();
+      showToast("🔗 השורות אוחדו בהצלחה", "info");
+      return;
+    }
+
+    const delBtn = e.target.closest("[data-del-cue]");
+    if (delBtn) {
+      pushUndo();
+      state.cues = state.cues.filter((x) => x.id !== delBtn.dataset.delCue);
+      persistAutosave(); refreshAllViews();
+      showToast("🗑️ השורה נמחקה", "info");
+    }
   });
 
-  listEl.querySelectorAll("[data-del-cue]").forEach((b) => {
-    b.onclick = () => {
-      pushUndo();
-      state.cues = state.cues.filter((x) => x.id !== b.dataset.delCue);
-      persistAutosave();
-      refreshAllViews();
-      showToast("🗑️ השורה נמחקה", "info");
-    };
+  listEl.addEventListener("focusin", (e) => {
+    const ta = e.target.closest("[data-edit-text]");
+    if (ta) ta.dataset.before = ta.value;
+  });
+
+  listEl.addEventListener("input", (e) => {
+    const ta = e.target.closest("[data-edit-text]");
+    if (!ta) return;
+    const c = state.cues.find((x) => x.id === ta.dataset.editText);
+    if (!c) return;
+    c.text = ta.value;
+    const card = ta.closest(".cue-card");
+    const cpsEl = card?.querySelector(".cue-card-head .badge");
+    if (cpsEl) {
+      const cps = ((c.text || "").replace(/\n/g, "").length / Math.max(0.01, c.end - c.start)).toFixed(1);
+      cpsEl.textContent = `${cps} CPS`;
+      cpsEl.classList.toggle("badge-warn", Number(cps) > 22);
+    }
+    persistAutosave();
+    if (c.id === state.activeCueId) renderActiveSubtitleOnVideo();
+  });
+
+  listEl.addEventListener("focusout", (e) => {
+    const ta = e.target.closest("[data-edit-text]");
+    if (!ta || ta.dataset.before === undefined || ta.dataset.before === ta.value) return;
+    const prevVal = ta.dataset.before;
+    const id = ta.dataset.editText;
+    state.undoStack.push(JSON.stringify(state.cues.map((x) => (x.id === id ? { ...x, text: prevVal } : x))));
+    state.redoStack = [];
+    updateUndoButtons();
+  });
+
+  listEl.addEventListener("change", (e) => {
+    const inp = e.target.closest("[data-time-start], [data-time-end]");
+    if (!inp) return;
+    const isStart = Boolean(inp.dataset.timeStart);
+    const id = inp.dataset.timeStart || inp.dataset.timeEnd;
+    const c = state.cues.find((x) => x.id === id);
+    if (!c) return;
+    pushUndo();
+    const sec = parseTimeToSec(inp.value);
+    if (isStart) c.start = Math.max(0, Math.min(sec, c.end - 0.1));
+    else c.end = Math.max(c.start + 0.1, sec);
+    state.cues.sort((a, b) => a.start - b.start);
+    persistAutosave(); refreshAllViews();
   });
 }
 
@@ -730,8 +777,9 @@ async function runBatchAiTranslation() {
 
       const prevCtx = state.cues.slice(Math.max(0, firstIdx - 4), firstIdx).map((c) => c.text || c.original);
       const nextCtx = state.cues.slice(lastIdx + 1, lastIdx + 4).map((c) => c.original || c.text);
-      const items = slice.map(({ c, idx }) => ({
-        i: idx,
+      // אינדקס יחסי 0..N-1 בתוך כל אצווה — מבטיח שה-AI לעולם לא יתבלבל במספרים גדולים
+      const items = slice.map(({ c }, localIdx) => ({
+        i: localIdx,
         en: c.original || c.text,
         dur: Number((c.end - c.start).toFixed(2))
       }));
@@ -751,15 +799,15 @@ async function runBatchAiTranslation() {
       }
 
       if (Array.isArray(translated)) {
-        translated.forEach((row) => {
-          const targetCue = state.cues[row.i];
+        translated.forEach((row, pos) => {
+          const entry = slice[row.i] || slice[pos];
+          const targetCue = entry ? state.cues[entry.idx] : null;
           if (targetCue && row.he) {
             if (!targetCue.original) targetCue.original = targetCue.text;
             targetCue.text = row.he;
           }
         });
       }
-
       doneCount += slice.length;
       const pct = Math.round((doneCount / targets.length) * 100);
       $("aiProgressPct").textContent = `${pct}%`;
@@ -945,17 +993,33 @@ function bindEvents() {
   $("fileInputVideo").onchange = (e) => { if (e.target.files?.[0]) loadVideoFile(e.target.files[0]); e.target.value = ""; };
   $("fileInputSubs").onchange = (e) => { if (e.target.files?.[0]) loadSubtitleFile(e.target.files[0]); e.target.value = ""; };
   $("btnAddExtraSubTrack").onclick = () => $("fileInputExtraSub").click();
-  $("fileInputExtraSub").onchange = async (e) => {
+ $("fileInputExtraSub").onchange = async (e) => {
     const f = e.target.files?.[0];
     if (!f) return;
     const content = await readSubtitleFileSmart(f);
-    const lang = prompt("קוד שפה בן 3 אותיות (למשל eng / heb / jpn / spa / rus):", "eng") || "und";
-    state.extraSubTracks.push({ id: uid("ext"), name: f.name, title: `${lang.toUpperCase()} (${f.name})`, lang: lang.trim().toLowerCase(), ext: (f.name.split(".").pop() || "srt").toLowerCase(), content });
-    persistAutosave(true);
-    renderExportModalState();
     e.target.value = "";
+    $("utilModalTitle").textContent = "🌍 שפת רצועת הכתוביות הנוספת";
+    $("utilModalBody").innerHTML = `
+      <div class="form-group">
+        <label for="utilExtraLang">קוד שפה (3 אותיות ISO-639-2: eng / heb / jpn / rus / ara / spa)</label>
+        <input type="text" id="utilExtraLang" class="input-glass" dir="ltr" value="eng" maxlength="5" />
+      </div>
+      <div class="form-group">
+        <label for="utilExtraTitle">שם הרצועה בנגן</label>
+        <input type="text" id="utilExtraTitle" class="input-glass" value="${escapeHtml(f.name.replace(/\.[^.]+$/, ""))}" />
+      </div>
+    `;
+    $("btnUtilApply").onclick = () => {
+      const lang = ($("utilExtraLang").value || "und").trim().toLowerCase();
+      const title = ($("utilExtraTitle").value || f.name).trim();
+      state.extraSubTracks.push({ id: uid("ext"), name: f.name, title, lang, ext: (f.name.split(".").pop() || "srt").toLowerCase(), content });
+      persistAutosave(true);
+      renderExportModalState();
+      $("utilityModal").classList.add("hidden");
+      showToast(`🌍 נוספה רצועת כתוביות (${lang.toUpperCase()})`, "success");
+    };
+    $("utilityModal").classList.remove("hidden");
   };
-
   // Drag & Drop גלובלי
   let dragDepth = 0;
   document.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; $("dragOverlay").classList.remove("hidden"); });
@@ -1023,6 +1087,7 @@ function bindEvents() {
   $("btnToggleSubVisible").onclick = (e) => {
     state.subVisible = !state.subVisible;
     e.currentTarget.classList.toggle("active-soft", state.subVisible);
+    persistAutosave(false);
     renderActiveSubtitleOnVideo();
   };
 
@@ -1156,9 +1221,9 @@ function bindEvents() {
     refreshAllViews();
     showToast("🗑️ הכתובית נמחקה", "info");
   };
-  $("btnOveCancel").onclick = () => closeOnVideoEditor(false);
-  $("btnOveSaveResume").onclick = () => { persistAutosave(); closeOnVideoEditor(true); };
-
+  $("btnOveCancel").onclick = () => closeOnVideoEditor(false, true);
+  $("btnOveSaveResume").onclick = () => closeOnVideoEditor(true, false);
+  
   // סגנון גלובלי מהיר
   const syncGlobalStyle = () => {
     state.globalStyle = {
@@ -1192,7 +1257,11 @@ function bindEvents() {
   $("btnDrawerAutoFollow").onclick = (e) => {
     state.autoFollow = !state.autoFollow;
     e.currentTarget.classList.toggle("active-soft", state.autoFollow);
+    persistAutosave(false);
   };
+  $("aiProviderQuick")?.addEventListener("change", (e) => {
+    saveAiSettings({ provider: e.target.value });
+  });
 
   // סנכרון זמן גלובלי + חיפוש והחלפה
   $("btnDrawerShiftTime").onclick = () => {
@@ -1326,6 +1395,7 @@ function bindEvents() {
 
   $("btnMuxBrowserMkv").onclick = async () => {
     if (!state.cues.length || !state.videoFile) return showToast("יש לטעון גם וידאו וגם כתוביות", "error");
+    state.isMuxing = true;
     $("mkvMuxProgressBox").classList.remove("hidden");
     $("btnMuxBrowserMkv").disabled = true;
     setBusy(true);
@@ -1342,6 +1412,7 @@ function bindEvents() {
     } catch (err) {
       showToast(`⚠️ ${err.message}`, "error");
     } finally {
+      state.isMuxing = false;
       $("btnMuxBrowserMkv").disabled = false;
       setBusy(false);
     }
@@ -1420,18 +1491,24 @@ function bindEvents() {
     $("settingsModal").classList.remove("hidden");
   };
 
-  $("btnSaveArchiveNow").onclick = async () => {
+  $("btnSaveArchiveNow").onclick = () => {
     if (!state.cues.length) return showToast("אין כרגע כתוביות לשמירה בארכיון", "error");
-    const name = prompt("שם לשמירה בארכיון המקומי:", state.subFileName || state.videoFile?.name || "פרויקט כתוביות");
-    if (!name) return;
-    await saveProjectArchive({
-      id: uid("proj"),
-      name: name.trim(),
-      cueCount: state.cues.length,
-      snapshot: buildSessionSnapshot()
-    });
-    await renderSavedProjectsList();
-    showToast(`💾 הפרויקט "${name.trim()}" נשמר בארכיון המקומי!`, "success");
+    const defName = state.subFileName || state.videoFile?.name || "פרויקט כתוביות";
+    $("utilModalTitle").textContent = "💾 שמירת פרויקט בארכיון המקומי";
+    $("utilModalBody").innerHTML = `
+      <div class="form-group">
+        <label for="utilArchiveName">שם הפרויקט בארכיון</label>
+        <input type="text" id="utilArchiveName" class="input-glass" value="${escapeHtml(defName)}" />
+      </div>
+    `;
+    $("btnUtilApply").onclick = async () => {
+      const name = ($("utilArchiveName").value || defName).trim();
+      await saveProjectArchive({ id: uid("proj"), name, cueCount: state.cues.length, snapshot: buildSessionSnapshot() });
+      $("utilityModal").classList.add("hidden");
+      await renderSavedProjectsList();
+      showToast(`💾 הפרויקט "${name}" נשמר בארכיון המקומי!`, "success");
+    };
+    $("utilityModal").classList.remove("hidden");
   };
 
   $("btnClearVideoLink").onclick = async () => {
@@ -1473,10 +1550,11 @@ function bindEvents() {
     }
   };
 
-  // גיבוי וטעינת פרויקט JSON
+  // גיבוי וטעינת פרויקט JSON מלא (כולל מילון AI, סגנונות ורצועות נוספות)
   $("btnExportProjectJson").onclick = () => {
-    triggerBlobDownload(JSON.stringify({ app: "Meir SubStudio", version: 1, subFileName: state.subFileName, globalStyle: state.globalStyle, cues: state.cues }, null, 2), `${$("expBaseName").value || "project"}_substudio.json`, "application/json");
-    showToast("📦 קובץ הפרויקט הורד", "success");
+    const fullSnap = { app: "Meir SubStudio", version: 2, ...buildSessionSnapshot() };
+    triggerBlobDownload(JSON.stringify(fullSnap, null, 2), `${$("expBaseName").value || "project"}_substudio.json`, "application/json");
+    showToast("📦 קובץ הפרויקט המלא הורד", "success");
   };
   $("btnImportProjectJson").onclick = () => $("fileInputProjectJson").click();
   $("fileInputProjectJson").onchange = async (e) => {
@@ -1487,12 +1565,19 @@ function bindEvents() {
       pushUndo();
       state.cues = parsed.cues;
       state.subFileName = parsed.subFileName || f.name;
+      if (parsed.expBaseName && $("expBaseName")) $("expBaseName").value = parsed.expBaseName;
       if (parsed.globalStyle) state.globalStyle = { ...state.globalStyle, ...parsed.globalStyle };
+      if (Array.isArray(parsed.extraSubTracks)) state.extraSubTracks = parsed.extraSubTracks;
+      if (parsed.aiContext) {
+        if ($("aiContextTitle")) $("aiContextTitle").value = parsed.aiContext.title || "";
+        if ($("aiContextGenre")) $("aiContextGenre").value = parsed.aiContext.genre || "natural";
+        if ($("aiGlossaryInput")) $("aiGlossaryInput").value = parsed.aiContext.glossary || "";
+      }
       applyGlobalStyleToInputs();
-      persistAutosave();
+      persistAutosave(true);
       refreshAllViews();
       $("settingsModal").classList.add("hidden");
-      showToast(`📥 נטען פרויקט (${state.cues.length} שורות)`, "success");
+      showToast(`📥 נטען פרויקט מלא (${state.cues.length} שורות)`, "success");
     } catch (err) { showToast(`❌ ${err.message}`, "error"); }
     finally { e.target.value = ""; }
   };
@@ -1524,7 +1609,7 @@ function bindEvents() {
       return;
     }
     if (e.key === "Escape") {
-      if (!$("onVideoEditor").classList.contains("hidden")) { closeOnVideoEditor(false); return; }
+      if (!$("onVideoEditor").classList.contains("hidden")) { closeOnVideoEditor(false, true); return; }
       document.querySelectorAll(".modal-overlay:not(.hidden)").forEach((m) => m.classList.add("hidden"));
       return;
     }
@@ -1559,6 +1644,32 @@ function applyGlobalStyleToInputs() {
 
 (async function boot() {
   bindEvents();
+  bindDrawerDelegation();
+  if ($("aiProviderQuick")) $("aiProviderQuick").value = loadAiSettings().provider;
+
+  // הגנת יציאה מדף בזמן תרגום AI או איחוד MKV פעיל
+  window.addEventListener("beforeunload", (e) => {
+    if (state.aiAbortCtrl || state.isMuxing) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+
+  // סגירת חלונות/מגירה בלחיצת כפתור "חזור" במובייל
+  let backArmed = false;
+  const armBack = () => {
+    if (backArmed) return;
+    backArmed = true;
+    try { history.pushState({ subStudioGuard: true }, "", location.href); } catch {}
+  };
+  window.addEventListener("pointerdown", armBack, { passive: true });
+  window.addEventListener("popstate", () => {
+    if (!$("onVideoEditor").classList.contains("hidden")) { closeOnVideoEditor(false, true); backArmed = false; armBack(); return; }
+    const openModal = Array.from(document.querySelectorAll(".modal-overlay:not(.hidden)")).pop();
+    if (openModal) { openModal.classList.add("hidden"); backArmed = false; armBack(); return; }
+    if (state.drawerOpen) { setDrawerOpen(false); backArmed = false; armBack(); }
+  });
+
   const isPersisted = await requestPersistentStorage();
   const badge = $("storagePersistBadge");
   if (badge) {
