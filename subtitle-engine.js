@@ -352,7 +352,7 @@ export function exportToVtt(cues, { useOriginal = false } = {}) {
 }
 
 // ייצוא ל-ASS (משמר 100% צבעים, זוויות/הטיה, נטוי, מודגש, גופן ומיקום 9 נקודות)
-export function exportToAss(cues, globalStyle = {}, { useOriginal = false } = {}) {
+export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRtlMarks = true } = {}) {
   const font = globalStyle.fontFamily || "Heebo";
   const fontSize = Math.round((Number(globalStyle.fontSize) || 28) * 2.15);
   const primaryCol = hexToAssColor(globalStyle.color || "#ffffff", "00");
@@ -401,7 +401,8 @@ export function exportToAss(cues, globalStyle = {}, { useOriginal = false } = {}
         }
       }
       const prefix = tags.length ? `{${tags.join("")}}` : "";
-      const assText = String(raw || "").replace(/\r?\n/g, "\\N");
+      const bidiText = (!useOriginal && fixRtlMarks) ? applyRtlBidiMarks(raw || "") : String(raw || "");
+      const assText = bidiText.replace(/\r?\n/g, "\\N");
       return `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},Default,,0,0,0,,${prefix}${assText}`;
     });
 
