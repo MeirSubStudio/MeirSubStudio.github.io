@@ -89,10 +89,19 @@ export async function muxMkvInBrowser({
   const args = ["-i", inVidName];
   subFiles.forEach((sf) => args.push("-i", sf.file));
 
-  // העתקת כל הרצועות מהווידאו המקורי + כל הכתוביות החדשות ללא קידוד מחדש!
+  // העתקת וידאו ושמע ללא קידוד מחדש; המרת mov_text בלבד אם המקור הוא MP4
   args.push("-map", "0");
   subFiles.forEach((_, idx) => args.push("-map", String(idx + 1)));
-  args.push("-c", "copy");
+  args.push("-c:v", "copy", "-c:a", "copy");
+  if (vExt === "mp4" || vExt === "m4v" || vExt === "mov") {
+    args.push("-c:s", "subrip");
+    const existingSubCnt = existingTracks.filter((t) => t.type === 17).length;
+    subFiles.forEach((sf, idx) => {
+      args.push(`-c:s:${existingSubCnt + idx}`, sf.file.endsWith(".ass") ? "ass" : "subrip");
+    });
+  } else {
+    args.push("-c:s", "copy");
+  }
 
   const existingSubCount = existingTracks.filter((t) => t.type === 17).length;
   const totalSubCount = existingSubCount + subFiles.length;
@@ -183,12 +192,23 @@ export function exportUnlimitedMkvMuxBundle({
   });
 
   const allAddedSubs = [{ id: "new_he", file: mainSubFile, lang: "heb", title: "עברית (Meir SubStudio)" }, ...extraFiles];
-  const existingSubCount = existingTracks.filter((t) => t.type === 17).length;
+  const existingSubs = existingTracks.filter((t) => t.type === 17);
+  const existingSubCount = existingSubs.length;
   const existingAudios = existingTracks.filter((t) => t.type === 2);
+  const vExt = (videoFileName.split(".").pop() || "mkv").toLowerCase();
+  const isMp4Like = vExt === "mp4" || vExt === "m4v" || vExt === "mov";
 
-  // בניית פקודת FFmpeg (עם -c copy ללא קידוד מחדש ובחירת שפות ברירת מחדל)
+  // בניית פקודת FFmpeg (Lossless -c:v copy -c:a copy + תמיכה בטוחה ב-MP4->MKV)
   const ffInputs = [`-i "${videoFileName}"`, ...allAddedSubs.map((s) => `-i "${s.file}"`)].join(" ");
   const ffMaps = ["-map 0", ...allAddedSubs.map((_, i) => `-map ${i + 1}`)].join(" ");
+  const ffCodecs = ["-c:v copy -c:a copy"];
+  if (isMp4Like) {
+    ffCodecs.push("-c:s subrip");
+    allAddedSubs.forEach((s, i) => ffCodecs.push(`-c:s:${existingSubCount + i} ${s.file.endsWith(".ass") ? "ass" : "subrip"}`));
+  } else {
+    ffCodecs.push("-c:s copy");
+  }
+
   const ffMeta = [];
   for (let s = 0; s < existingSubCount + allAddedSubs.length; s++) {
     ffMeta.push(`-disposition:s:${s} 0`);
@@ -207,11 +227,27 @@ export function exportUnlimitedMkvMuxBundle({
     existingAudios.forEach((_, aIdx) => ffMeta.push(`-disposition:a:${aIdx} ${aIdx === targetA ? "default" : "0"}`));
   }
 
-  // בניית פקודת mkvmerge (MKVToolNix — מהיר במיוחד לקבצי ענק!)
+  // בניית פקודת mkvmerge (כולל איפוס דגל ברירת מחדל מרצועות קיימות ובחירת שפת שמע)
+  const mkvExistingFlags = [];
+  existingSubs.forEach((s, i) => {
+    const tid = Math.max(0, (s.number || i + 1) - 1);
+    const isDef = defaultSubChoice === `existing_sub_${i}` ? "yes" : "no";
+    mkvExistingFlags.push(`--default-track-flag ${tid}:${isDef}`);
+  });
+  if (defaultAudioChoice.startsWith("existing_audio_") && existingAudios.length) {
+    const targetA = Number(defaultAudioChoice.replace("existing_audio_", ""));
+    existingAudios.forEach((a, i) => {
+      const tid = Math.max(0, (a.number || i + 1) - 1);
+      mkvExistingFlags.push(`--default-track-flag ${tid}:${i === targetA ? "yes" : "no"}`);
+    });
+  }
   const mkvSubFlags = allAddedSubs.map((s) => {
     const isDef = defaultSubChoice === s.id ? "yes" : "no";
     return `--language 0:${s.lang} --track-name "0:${s.title}" --default-track-flag 0:${isDef} "${s.file}"`;
   }).join(" ");
+  const mkvCmdArgs = `-o "${outMkvFile}" ${mkvExistingFlags.join(" ")} "${videoFileName}" ${mkvSubFlags}`;
+
+  const escBat = (str) => String(str).replace(/%/g, "%%");
 
   if (platform === "win") {
     const bat = [
@@ -220,27 +256,27 @@ export function exportUnlimitedMkvMuxBundle({
       "echo ============================================================",
       "echo   Meir SubStudio — Fast Lossless MKV Soft-Subtitle Muxer",
       "echo ============================================================",
-      `echo Place this script + subtitle files in the SAME folder as: "${videoFileName}"`,
+      `echo Place this script + subtitle files in the SAME folder as: "${escBat(videoFileName)}"`,
       "echo.",
-      `if not exist "${videoFileName}" (`,
-      `  echo [ERROR] Video file "${videoFileName}" not found in this folder!`,
+      `if not exist "${escBat(videoFileName)}" (`,
+      `  echo [ERROR] Video file "${escBat(videoFileName)}" not found in this folder!`,
       "  pause",
       "  exit /b 1",
       ")",
       "where ffmpeg >nul 2>nul",
       "if %errorlevel%==0 (",
       "  echo [OK] Running FFmpeg lossless copy...",
-      `  ffmpeg -y ${ffInputs} ${ffMaps} -c copy ${ffMeta.join(" ")} "${outMkvFile}"`,
+      `  ffmpeg -y ${escBat(ffInputs)} ${ffMaps} ${ffCodecs.join(" ")} ${escBat(ffMeta.join(" "))} "${escBat(outMkvFile)}"`,
       "  goto :done",
       ")",
       "where mkvmerge >nul 2>nul",
       "if %errorlevel%==0 (",
       "  echo [OK] Running MKVToolNix mkvmerge...",
-      `  mkvmerge -o "${outMkvFile}" "${videoFileName}" ${mkvSubFlags}`,
+      `  mkvmerge ${escBat(mkvCmdArgs)}`,
       "  goto :done",
       ")",
       'if exist "C:\\Program Files\\MKVToolNix\\mkvmerge.exe" (',
-      `  "C:\\Program Files\\MKVToolNix\\mkvmerge.exe" -o "${outMkvFile}" "${videoFileName}" ${mkvSubFlags}`,
+      `  "C:\\Program Files\\MKVToolNix\\mkvmerge.exe" ${escBat(mkvCmdArgs)}`,
       "  goto :done",
       ")",
       "echo [INFO] Please install FFmpeg (winget install Gyan.FFmpeg) or MKVToolNix (winget install MoritzBunkus.MKVToolNix) once.",
@@ -261,9 +297,9 @@ export function exportUnlimitedMkvMuxBundle({
       `OUT="${outMkvFile}"`,
       'if [ ! -f "$VIDEO" ]; then echo "Put this script in the same folder as $VIDEO"; exit 1; fi',
       "if command -v ffmpeg >/dev/null 2>&1; then",
-      `  ffmpeg -y ${ffInputs} ${ffMaps} -c copy ${ffMeta.join(" ")} "$OUT"`,
+      `  ffmpeg -y ${ffInputs} ${ffMaps} ${ffCodecs.join(" ")} ${ffMeta.join(" ")} "$OUT"`,
       "elif command -v mkvmerge >/dev/null 2>&1; then",
-      `  mkvmerge -o "$OUT" "$VIDEO" ${mkvSubFlags}`,
+      `  mkvmerge ${mkvCmdArgs}`,
       "else",
       '  echo "Install ffmpeg (brew install ffmpeg / sudo apt install ffmpeg) or mkvtoolnix once."; exit 1',
       "fi",
