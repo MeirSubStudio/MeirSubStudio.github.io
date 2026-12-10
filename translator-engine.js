@@ -59,6 +59,14 @@ function buildSystemPrompt(opts = {}) {
 
 function extractJsonArray(rawText) {
   const clean = String(rawText || "").replace(/```json|```/gi, "").trim();
+  try {
+    const direct = JSON.parse(clean);
+    if (Array.isArray(direct)) return direct;
+    if (direct && typeof direct === "object") {
+      const firstArr = Object.values(direct).find((v) => Array.isArray(v));
+      if (firstArr) return firstArr;
+    }
+  } catch {}
   const s = clean.indexOf("[");
   const e = clean.lastIndexOf("]");
   if (s === -1 || e === -1 || e <= s) throw new Error("תגובת ה-AI לא הכילה מערך JSON תקין");
@@ -116,15 +124,40 @@ async function callOpenAiCompat(url, apiKey, model, systemPrompt, userPrompt, ex
   return text;
 }
 
+async function callFreeSingle(text, signal) {
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=iw&dt=t&q=${encodeURIComponent(text)}`;
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error(`Free translate HTTP ${res.status}`);
+  const data = await res.json();
+  return Array.isArray(data?.[0]) ? data[0].map((seg) => seg?.[0] || "").join("").trim() : text;
+}
+
 async function callFreeBatchFallback(items, signal) {
   const out = [];
-  for (const item of items) {
-    const url = `[https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=iw&dt=t&q=$](https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=iw&dt=t&q=$){encodeURIComponent(item.en)}`;
-    const res = await fetch(url, { signal });
-    if (!res.ok) throw new Error(`Free translate HTTP ${res.status}`);
-    const data = await res.json();
-    const he = Array.isArray(data?.[0]) ? data[0].map((seg) => seg?.[0] || "").join("").trim() : item.en;
-    out.push({ i: item.i, he });
+  const chunkSize = 12;
+  const sep = "\n###SUBSEP###\n";
+
+  for (let start = 0; start < items.length; start += chunkSize) {
+    const chunk = items.slice(start, start + chunkSize);
+    const joined = chunk.map((it) => String(it.en || "").replace(/\n/g, " ⏎ ")).join(sep);
+
+    if (joined.length <= 1600) {
+      try {
+        const translatedBlock = await callFreeSingle(joined, signal);
+        const parts = translatedBlock.split(/\s*###\s*SUBSEP\s*###\s*/i);
+        if (parts.length === chunk.length) {
+          chunk.forEach((it, idx) => {
+            out.push({ i: it.i, he: parts[idx].replace(/\s*⏎\s*/g, "\n").trim() });
+          });
+          continue;
+        }
+      } catch {}
+    }
+
+    for (const item of chunk) {
+      const he = await callFreeSingle(item.en, signal);
+      out.push({ i: item.i, he });
+    }
   }
   return out;
 }
