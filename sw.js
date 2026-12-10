@@ -1,9 +1,10 @@
-const CACHE_NAME = "MeirSubStudio-v1.0";
+const CACHE_NAME = "MeirSubStudio-v1.1";
 const ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
+  "./storage-db.js",
   "./subtitle-engine.js",
   "./translator-engine.js",
   "./mkv-exporter.js",
