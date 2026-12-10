@@ -284,7 +284,14 @@ async function loadVideoFile(file, handle = null, isAutoRestore = false) {
   $("videoTrackSummary").textContent = summaryParts.join(" • ");
 
   persistAutosave(true);
-  if (!isAutoRestore) showToast(`🎥 הווידאו נטען ונשמר בזיכרון המקומי (${sizeLabel})`, "success");
+  if (!isAutoRestore) {
+    const hasNonWebAudio = audios.length > 0 && audios.every((a) => /A_AC3|A_EAC3|A_DTS|A_TRUEHD/i.test(a.codec || ""));
+    if (hasNonWebAudio) {
+      showToast("ℹ️ קובץ ה-MKV משתמש באודיו AC3/DTS שדפדפנים עשויים להשתיק — השמע יישמר ב-100% בקובץ ה-MKV שתוריד!", "info");
+    } else {
+      showToast(`🎥 הווידאו נטען ונשמר בזיכרון המקומי (${sizeLabel})`, "success");
+    }
+  }
 }
 
 async function loadSubtitleFile(file) {
@@ -942,7 +949,7 @@ function renderExportModalState() {
 
 function getMainSubExportPayload(ext) {
   const rtl = $("expFixRtlMarks")?.checked !== false;
-  if (ext === "ass") return exportToAss(state.cues, state.globalStyle);
+  if (ext === "ass") return exportToAss(state.cues, state.globalStyle, { fixRtlMarks: rtl });
   if (ext === "vtt") return exportToVtt(state.cues);
   return exportToSrt(state.cues, { fixRtlMarks: rtl });
 }
@@ -1076,6 +1083,14 @@ function bindEvents() {
     if (video.duration) video.currentTime = (Number(e.target.value) / 1000) * video.duration;
   };
   $("btnPlayPause").onclick = () => { if (!state.videoFile) return; video.paused ? video.play().catch(() => {}) : video.pause(); };
+  video.addEventListener("click", () => {
+    if (!$("onVideoEditor").classList.contains("hidden")) return;
+    $("btnPlayPause").click();
+  });
+  video.addEventListener("dblclick", () => {
+    if (!$("onVideoEditor").classList.contains("hidden")) return;
+    $("btnFullscreen").click();
+  });
   $("btnSeekBack").onclick = () => { video.currentTime = Math.max(0, video.currentTime - 3); };
   $("btnSeekFwd").onclick = () => { video.currentTime = Math.min(video.duration || 99999, video.currentTime + 3); };
   $("playbackRateSel").onchange = (e) => { video.playbackRate = Number(e.target.value) || 1; };
@@ -1118,38 +1133,44 @@ function bindEvents() {
     renderActiveSubtitleOnVideo();
   };
 
+  const syncOveStyleControls = (st) => {
+    document.querySelectorAll("[data-ove-toggle]").forEach((b) => {
+      b.classList.toggle("active", Boolean(st[b.dataset.oveToggle]));
+    });
+    $("oveColorInput").value = st.color || state.globalStyle.color || "#ffffff";
+    $("oveRotateRange").value = Number(st.rotate) || 0;
+    $("oveRotateVal").textContent = `${Number(st.rotate) || 0}°`;
+    $("oveAlignSelect").value = String(st.align || 2);
+  };
+
   document.querySelectorAll("[data-ove-toggle]").forEach((btn) => {
     btn.onclick = () => {
       const cue = getEditingCue();
       if (!cue) return;
-      pushUndo();
       const prop = btn.dataset.oveToggle;
       cue.style[prop] = !cue.style[prop];
       btn.classList.toggle("active", cue.style[prop]);
       renderActiveSubtitleOnVideo();
-      persistAutosave();
     };
   });
 
   $("btnOveQuotes").onclick = () => {
     const cue = getEditingCue();
     if (!cue) return;
-    pushUndo();
     const t = ($("oveTextInput").value || "").trim().replace(/^["״']|["״']$/g, "");
     cue.text = `״${t}״`;
     $("oveTextInput").value = cue.text;
+    updateOveCps(cue);
     renderActiveSubtitleOnVideo();
-    persistAutosave();
   };
 
   $("btnOveRtlFix").onclick = () => {
     const cue = getEditingCue();
     if (!cue) return;
-    pushUndo();
     cue.text = fixHebrewTypography($("oveTextInput").value);
     $("oveTextInput").value = cue.text;
+    updateOveCps(cue);
     renderActiveSubtitleOnVideo();
-    persistAutosave();
   };
 
   $("oveColorInput").oninput = (e) => {
@@ -1157,7 +1178,6 @@ function bindEvents() {
     if (!cue) return;
     cue.style.color = e.target.value;
     renderActiveSubtitleOnVideo();
-    persistAutosave();
   };
 
   $("oveRotateRange").oninput = (e) => {
@@ -1166,7 +1186,6 @@ function bindEvents() {
     cue.style.rotate = Number(e.target.value) || 0;
     $("oveRotateVal").textContent = `${cue.style.rotate}°`;
     renderActiveSubtitleOnVideo();
-    persistAutosave();
   };
 
   $("oveAlignSelect").onchange = (e) => {
@@ -1174,18 +1193,34 @@ function bindEvents() {
     if (!cue) return;
     cue.style.align = Number(e.target.value) || 2;
     renderActiveSubtitleOnVideo();
-    persistAutosave();
   };
 
   $("btnOveResetStyle").onclick = () => {
     const cue = getEditingCue();
     if (!cue) return;
-    pushUndo();
     cue.style = { bold: false, italic: false, underline: false, color: "", rotate: 0, align: 2 };
-    openOnVideoEditor(cue.id);
-    persistAutosave();
+    syncOveStyleControls(cue.style);
+    renderActiveSubtitleOnVideo();
   };
 
+  const stepOnVideoEditor = (delta) => {
+    const curIdx = state.cues.findIndex((c) => c.id === state.editingCueId);
+    if (curIdx === -1) return;
+    const nextIdx = curIdx + delta;
+    if (nextIdx < 0 || nextIdx >= state.cues.length) {
+      return showToast(delta < 0 ? "זו השורה הראשונה" : "זו השורה האחרונה", "info");
+    }
+    const preservePlay = state.wasPlayingBeforeEdit;
+    const targetId = state.cues[nextIdx].id;
+    closeOnVideoEditor(false, false);
+    const targetCue = state.cues.find((c) => c.id === targetId);
+    if (!targetCue) return;
+    video.currentTime = targetCue.start + 0.03;
+    openOnVideoEditor(targetCue.id);
+    state.wasPlayingBeforeEdit = preservePlay;
+  };
+  $("btnOvePrevCue").onclick = () => stepOnVideoEditor(-1);
+  $("btnOveNextCue").onclick = () => stepOnVideoEditor(1);
   document.querySelectorAll("[data-nudge-start], [data-nudge-end]").forEach((btn) => {
     btn.onclick = () => {
       const cue = getEditingCue();
@@ -1204,20 +1239,20 @@ function bindEvents() {
   $("btnOveSwapOrig").onclick = () => {
     const cue = getEditingCue();
     if (!cue || !cue.original) return showToast("אין טקסט מקור נפרד לשורה זו", "info");
-    pushUndo();
     const tmp = cue.text;
     cue.text = cue.original;
     cue.original = tmp;
     $("oveTextInput").value = cue.text;
+    updateOveCps(cue);
     renderActiveSubtitleOnVideo();
-    persistAutosave();
   };
   $("btnOveDeleteCue").onclick = () => {
     if (!state.editingCueId) return;
     pushUndo();
     state.cues = state.cues.filter((c) => c.id !== state.editingCueId);
-    persistAutosave();
-    closeOnVideoEditor(false);
+    state.editingCueSnapshot = null;
+    persistAutosave(true);
+    closeOnVideoEditor(false, false);
     refreshAllViews();
     showToast("🗑️ הכתובית נמחקה", "info");
   };
@@ -1251,7 +1286,11 @@ function bindEvents() {
     $(id)?.addEventListener("input", () => persistAutosave(false));
     $(id)?.addEventListener("change", () => persistAutosave(false));
   });
-  $("drawerSearchInput").oninput = renderDrawerList;
+  let drawerSearchTimer = null;
+  $("drawerSearchInput").oninput = () => {
+    clearTimeout(drawerSearchTimer);
+    drawerSearchTimer = setTimeout(renderDrawerList, 120);
+  };
   $("drawerFilterSel").onchange = renderDrawerList;
   $("btnDrawerAddCue").onclick = () => addCueAtCurrentTime(true);
   $("btnDrawerAutoFollow").onclick = (e) => {
@@ -1263,15 +1302,26 @@ function bindEvents() {
     saveAiSettings({ provider: e.target.value });
   });
 
-  // סנכרון זמן גלובלי + חיפוש והחלפה
+  // סנכרון זמן גלובלי (כולל חישוב אוטומטי ממיקום הווידאו הנוכחי!) + חיפוש והחלפה
   $("btnDrawerShiftTime").onclick = () => {
-    $("utilModalTitle").textContent = "⏱️ הזזת סנכרון זמנים לכל הכתוביות";
+    const firstCue = state.cues[0];
+    const vidNow = Number((video.currentTime || 0).toFixed(2));
+    $("utilModalTitle").textContent = "⏱️ סנכרון והזזת זמנים לכל הכתוביות";
     $("utilModalBody").innerHTML = `
       <div class="form-group">
         <label for="utilShiftMs">הזזה במילישניות (חיובי = איחור, שלילי = הקדמה. למשל: 500 או -1200)</label>
         <input type="number" id="utilShiftMs" class="input-glass" dir="ltr" value="0" step="100" />
       </div>
+      ${firstCue ? `
+        <button type="button" id="btnUtilSyncFirstToNow" class="btn btn-xs btn-glass" style="align-self:flex-start;">
+          🎯 סנכרן שורה #1 (${formatSrtTime(firstCue.start)}) לרגע הנוכחי בווידאו (${formatShortClock(vidNow)})
+        </button>
+      ` : ""}
     `;
+    $("btnUtilSyncFirstToNow")?.addEventListener("click", () => {
+      const diffMs = Math.round((vidNow - firstCue.start) * 1000);
+      $("utilShiftMs").value = String(diffMs);
+    });
     $("btnUtilApply").onclick = () => {
       const ms = Number($("utilShiftMs").value || 0);
       if (!ms) return;
@@ -1281,7 +1331,7 @@ function bindEvents() {
         c.start = Math.max(0, c.start + dSec);
         c.end = Math.max(c.start + 0.2, c.end + dSec);
       });
-      persistAutosave();
+      persistAutosave(true);
       refreshAllViews();
       $("utilityModal").classList.add("hidden");
       showToast(`⏱️ כל הכתוביות הוזזו ב-${ms}ms`, "success");
@@ -1294,20 +1344,25 @@ function bindEvents() {
     $("utilModalBody").innerHTML = `
       <div class="form-group"><label for="utilFindTxt">חפש טקסט</label><input type="text" id="utilFindTxt" class="input-glass" /></div>
       <div class="form-group"><label for="utilRepTxt">החלף ב-</label><input type="text" id="utilRepTxt" class="input-glass" /></div>
+      <label class="toggle-card"><input type="checkbox" id="utilCaseInsensitive" checked /><span>התעלם מאותיות גדולות/קטנות (באנגלית)</span></label>
     `;
     $("btnUtilApply").onclick = () => {
       const find = $("utilFindTxt").value;
       const rep = $("utilRepTxt").value;
       if (!find) return;
+      const ci = Boolean($("utilCaseInsensitive")?.checked);
+      const esc = find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(esc, ci ? "gi" : "g");
       pushUndo();
       let count = 0;
       state.cues.forEach((c) => {
-        if ((c.text || "").includes(find)) {
-          c.text = c.text.split(find).join(rep);
+        if (re.test(c.text || "")) {
+          c.text = (c.text || "").replace(re, () => rep);
           count++;
         }
+        re.lastIndex = 0;
       });
-      persistAutosave();
+      persistAutosave(true);
       refreshAllViews();
       $("utilityModal").classList.add("hidden");
       showToast(`🔁 הוחלף ב-${count} שורות`, "success");
