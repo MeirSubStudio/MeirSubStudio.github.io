@@ -3,9 +3,10 @@ import {
   readSubtitleFileSmart, parseSubtitleText, createEmptyCue,
   fixHebrewTypography, smartWrapHebrew,
   exportToSrt, exportToAss, exportToVtt,
-  analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isIntentionalOverlap
+  analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit,
+  looksUntranslatedEnglish, looksLikeRomaji, planOverlapFixes
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, translateCueBatch, testAiConnection, AI_MODELS, aiModelLabel, aiSelectionNotice, resolveAiConfig } from "./translator-engine.js";
+import { loadAiSettings, saveAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, MANUAL_PAID_MODELS, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, fetchProviderModels } from "./translator-engine.js";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -55,7 +56,16 @@ const state = {
     fontSize: 28,
     color: "#ffffff",
     outlineColor: "#000000",
-    bgBox: true
+    bgBox: true,
+    bold: false,
+    italic: false,
+    underline: false,
+    align: 2,
+    outline: null,
+    shadow: null,
+    marginL: null,
+    marginR: null,
+    marginV: null
   },
   undoStack: [],
   redoStack: [],
@@ -160,6 +170,7 @@ function buildSessionSnapshot() {
       nikud: Boolean($("aiCheckNikud")?.checked),
       onlyUntranslated: $("aiCheckOnlyUntranslated")?.checked !== false,
       autoRtl: $("aiCheckAutoRtl")?.checked !== false,
+      romajiSkip: ["top", "all", "off"].includes($("aiRomajiSkip")?.value) ? $("aiRomajiSkip").value : "top",
       batchSize: $("aiBatchSize")?.value || "35"
     }
   };
@@ -223,6 +234,9 @@ async function loadAutosave() {
       if ($("aiCheckNikud")) $("aiCheckNikud").checked = Boolean(snap.aiContext.nikud);
       if ($("aiCheckOnlyUntranslated")) $("aiCheckOnlyUntranslated").checked = snap.aiContext.onlyUntranslated !== false;
       if ($("aiCheckAutoRtl")) $("aiCheckAutoRtl").checked = snap.aiContext.autoRtl !== false;
+      if ($("aiRomajiSkip") && ["top", "all", "off"].includes(snap.aiContext.romajiSkip)) $("aiRomajiSkip").value = snap.aiContext.romajiSkip;
+      // שים לב: הגדרות המעבר האוטומטי ובפרט שיתוף הכתוביות עם ספקים נוספים (crossProvider)
+      // נטענות רק מהגדרות ה-AI השמורות — לעולם לא מקובץ גיבוי.
       if ($("aiBatchSize")) $("aiBatchSize").value = String(snap.aiContext.batchSize || "35");
     }
   }
@@ -473,7 +487,7 @@ function updateAssPreview() {
   const newDocument = state.assDoc !== previewSource;
   previewSource = state.assDoc;
   if (state.assDoc && state.cues.length && state.videoFile && video.videoWidth) {
-    assContent = exportAssDocument(state.assDoc, state.cues, state.globalStyle);
+    assContent = exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: true });
   } else assContent = null;
   assReady = assPreview.update(assContent, state.assFonts, state.subVisible && !state.editingCueId, newDocument);
 }
@@ -512,7 +526,10 @@ function renderActiveSubtitleOnVideo(tick = false) {
     lastFallback = key;
     const groups = new Map();
     for (const cue of active) {
-      const st = cue.style || {}, align = Math.min(9, Math.max(1, Number(st.align) || 2));
+      const st = cue.style || {};
+      // יישור 2 הוא ברירת המחדל: שורה שלא הוגדר לה מיקום מפורש עוקבת אחרי היישור הגלובלי
+      const explicitAlign = Number(st.align) && Number(st.align) !== 2 ? Number(st.align) : 0;
+      const align = Math.min(9, Math.max(1, explicitAlign || Number(gs.align) || 2));
       let group = groups.get(align);
       if (!group) {
         group = document.createElement("div");
@@ -525,14 +542,19 @@ function renderActiveSubtitleOnVideo(tick = false) {
       node.className = "sub-live-box";
       node.classList.toggle("has-bg", Boolean(gs.bgBox));
       node.title = "לחץ לעריכת השורה";
-      node.textContent = cue.text ?? cue.original ?? "";
-      node.dir = "auto";
+      const paragraph = cue.text ?? cue.original ?? "";
+      paragraph.split("\n").forEach((line) => {
+        const row = document.createElement("span");
+        row.dir = cueDisplayDirection(line, paragraph);
+        row.textContent = line || "\u00a0";
+        node.append(row);
+      });
       node.style.fontFamily = `"${String(st.fontFamily || gs.fontFamily || "Heebo").replace(/["\\]/g, "")}", sans-serif`;
       node.style.fontSize = `${Number(gs.fontSize) || 28}px`;
       node.style.color = st.color || gs.color || "#ffffff";
-      node.style.fontWeight = st.bold ? "800" : "600";
-      node.style.fontStyle = st.italic ? "italic" : "normal";
-      node.style.textDecoration = st.underline ? "underline" : "none";
+      node.style.fontWeight = (st.bold || gs.bold) ? "800" : "600";
+      node.style.fontStyle = (st.italic || gs.italic) ? "italic" : "normal";
+      node.style.textDecoration = (st.underline || gs.underline) ? "underline" : "none";
       node.style.transform = st.rotate ? `rotate(${-Number(st.rotate)}deg)` : "";
       const outline = st.outlineColor || gs.outlineColor || "#000000";
       node.style.textShadow = `0 2px 6px ${outline}, -1.5px -1.5px 0 ${outline}, 1.5px -1.5px 0 ${outline}, -1.5px 1.5px 0 ${outline}, 1.5px 1.5px 0 ${outline}`;
@@ -603,12 +625,19 @@ function openOnVideoEditor(cueId = null) {
   setTimeout(() => $("oveTextInput").focus(), 30);
 }
 
+function getQaOptions() {
+  return { genre: $("aiContextGenre")?.value || "natural", romajiSkip: $("aiRomajiSkip")?.value || "top" };
+}
+function readingForCue(cue) {
+  const qa = getQaOptions();
+  const metrics = cueReadingMetrics(cue.text, cue.end - cue.start, qa.genre);
+  return { ...metrics, fast: !isPreservedRomaji(cue, qa.romajiSkip) && metrics.cps > metrics.maxCps };
+}
 function updateOveCps(cue) {
-  const dur = Math.max(0.1, cue.end - cue.start);
-  const cps = ((cue.text || "").replace(/\n/g, "").length / dur).toFixed(1);
+  const { cps, fast } = readingForCue(cue);
   const badge = $("oveCpsBadge");
-  badge.textContent = `${cps} CPS`;
-  badge.className = `badge ${Number(cps) > 22 ? "badge-warn" : "badge-ok"}`;
+  badge.textContent = `${cps.toFixed(1)} CPS`;
+  badge.className = `badge ${fast ? "badge-warn" : "badge-ok"}`;
 }
 
 function closeOnVideoEditor(resumePlayback = false, revert = false, keepDraft = false, forcePlay = false) {
@@ -677,19 +706,16 @@ function renderDrawerList() {
   const listEl = $("drawerCueList");
   const q = ($("drawerSearchInput")?.value || "").trim().toLowerCase();
   const filter = $("drawerFilterSel")?.value || "all";
+  const qa = getQaOptions();
+  const flagged = filter === "qa" ? new Set(analyzeSubtitlesQa(state.cues, qa).issues.map((issue) => issue.cueId)) : null;
 
   const filtered = state.cues
     .map((c, idx) => ({ c, idx }))
     .filter(({ c, idx }) => {
       if (q && !(c.text + " " + c.original).toLowerCase().includes(q)) return false;
-      if (filter === "untranslated") return !/[\u0590-\u05FF]/.test(c.text || "");
+      if (filter === "untranslated") return isAiTranslationTarget(c, { ...qa, onlyUntranslated: true });
       if (filter === "styled") return Boolean(c.style?.italic || c.style?.bold || c.style?.rotate || c.style?.color || (c.style?.align && c.style.align !== 2));
-      if (filter === "qa") {
-        const dur = Math.max(0.01, c.end - c.start);
-        const cps = (c.text || "").length / dur;
-        const ov = idx > 0 && c.start < state.cues[idx - 1].end - 0.01 && !isIntentionalOverlap(state.cues[idx - 1], c);
-        return cps > 22 || dur < 0.7 || ov || (c.text || "").split("\n").some((l) => l.length > 44);
-      }
+      if (filter === "qa") return flagged.has(c.id);
       return true;
     });
 
@@ -699,8 +725,7 @@ function renderDrawerList() {
   }
 
   listEl.innerHTML = filtered.map(({ c, idx }) => {
-    const dur = Math.max(0.01, c.end - c.start);
-    const cps = ((c.text || "").replace(/\n/g, "").length / dur).toFixed(1);
+    const { cps, fast } = readingForCue(c);
     const styleBadges = [
       c.style?.bold ? "B" : "",
       c.style?.italic ? "I" : "",
@@ -714,7 +739,7 @@ function renderDrawerList() {
         <div class="cue-card-head">
           <div style="display:flex;align-items:center;gap:5px;">
             <button type="button" class="btn btn-xs btn-glass" data-jump-cue="${safeId}" title="קפוץ לנקודת הזמן בסרטון">▶ #${idx + 1}</button>
-            <span class="badge ${Number(cps) > 22 ? "badge-warn" : ""}">${cps} CPS</span>
+            <span class="badge ${fast ? "badge-warn" : ""}">${cps.toFixed(1)} CPS</span>
             ${styleBadges ? `<span class="badge badge-accent">${escapeHtml(styleBadges)}</span>` : ""}
           </div>
           <div class="cue-time-inputs">
@@ -817,9 +842,9 @@ function bindDrawerDelegation() {
     const card = ta.closest(".cue-card");
     const cpsEl = card?.querySelector(".cue-card-head .badge");
     if (cpsEl) {
-      const cps = ((c.text || "").replace(/\n/g, "").length / Math.max(0.01, c.end - c.start)).toFixed(1);
-      cpsEl.textContent = `${cps} CPS`;
-      cpsEl.classList.toggle("badge-warn", Number(cps) > 22);
+      const { cps, fast } = readingForCue(c);
+      cpsEl.textContent = `${cps.toFixed(1)} CPS`;
+      cpsEl.classList.toggle("badge-warn", fast);
     }
     persistAutosave();
     if (c.id === state.activeCueId) renderActiveSubtitleOnVideo();
@@ -873,22 +898,50 @@ function refreshAllViews() {
 // =========================================================================
 // ✨ תרגום AI (שורה בודדת + תרגום מלא באצוות עם חלון הקשר)
 // =========================================================================
-const QUICK_MODEL = { row: "aiQuickModelRow", select: "aiModelQuick", custom: "aiModelCustom", customLabel: "aiModelCustomLabel", notice: "aiQuickNotice" };
-const SETTINGS_MODEL = { row: "setAiModelRow", select: "setAiModel", custom: "setAiCustomModel", customLabel: "setAiCustomLabel", notice: "setAiNotice" };
+const QUICK_MODEL = { row: "aiQuickModelRow", select: "aiModelQuick", custom: "aiModelCustom", customLabel: "aiModelCustomLabel", notice: "aiQuickNotice", search: "aiModelSearch" };
+const SETTINGS_MODEL = { row: "setAiModelRow", select: "setAiModel", custom: "setAiCustomModel", customLabel: "setAiCustomLabel", notice: "setAiNotice", search: "setModelSearch" };
 const CUSTOM_MODEL = "__custom__";
+
+// קטלוג מודלים חי מהספקים, ל-10 דקות. בחירה מקטלוג אינה מוסיפה מודל לגיבוי האוטומטי.
+const modelCatalog = {};
+const CATALOG_TTL = 10 * 60 * 1000;
+const catalogFor = (provider) => {
+  const entry = modelCatalog[provider];
+  return entry && Date.now() - entry.fetchedAt < CATALOG_TTL ? entry : null;
+};
 
 function readModelPicker(picker, provider) {
   const value = $(picker.select).value;
   return provider === "free" ? "" : value === CUSTOM_MODEL ? $(picker.custom).value.trim() : value;
 }
 
-function redrawModelPicker(picker, provider, model) {
+function modelOptionLabel(provider, entry) {
+  const id = typeof entry === "string" ? entry : entry.id;
+  let suffix = "";
+  if (provider === "openrouter" && MANUAL_PAID_MODELS.has(id)) suffix = " — בתשלום, להשוואה ידנית";
+  else if ((AI_MODELS[provider] || []).includes(id)) suffix = " ⭐";
+  else if (entry.free === true) suffix = " — 🆓 חינמי לפי הקטלוג";
+  else if (entry.free === false) suffix = " — בתשלום לפי הקטלוג";
+  return `${id}${suffix}`;
+}
+
+function redrawModelPicker(picker, provider, model, filter = "") {
   const select = $(picker.select), custom = $(picker.custom);
-  const models = AI_MODELS[provider];
-  $(picker.row).classList.toggle("hidden", !models.length);
-  select.replaceChildren(...models.map((id) => new Option(id, id)), new Option("מודל מותאם אישית…", CUSTOM_MODEL));
-  select.value = models.includes(model) ? model : (model ? CUSTOM_MODEL : models[0] || CUSTOM_MODEL);
-  custom.value = model && !models.includes(model) ? model : "";
+  const catalog = catalogFor(provider);
+  const source = catalog ? catalog.models : (AI_MODELS[provider] || []).map((id) => ({ id, free: null }));
+  const query = String(filter || "").trim().toLowerCase();
+  const shown = query ? source.filter((m) => m.id.toLowerCase().includes(query) || String(m.label || "").toLowerCase().includes(query)) : source.slice();
+  // סינון החיפוש לעולם לא מעלים את הבחירה הנוכחית
+  if (model && source.some((m) => m.id === model) && !shown.some((m) => m.id === model)) {
+    shown.unshift(source.find((m) => m.id === model));
+  }
+  $(picker.row).classList.toggle("hidden", provider === "free");
+  const options = shown.map((m) => new Option(modelOptionLabel(provider, m), m.id));
+  options.push(new Option("מזהה מותאם אישית (למתקדמים)…", CUSTOM_MODEL));
+  select.replaceChildren(...options);
+  const ids = source.map((m) => m.id);
+  select.value = shown.some((m) => m.id === model) ? model : (model && !ids.includes(model) ? CUSTOM_MODEL : (shown[0]?.id ?? CUSTOM_MODEL));
+  custom.value = model && !ids.includes(model) ? model : "";
   updateModelNotice(picker, provider);
 }
 
@@ -897,7 +950,65 @@ function updateModelNotice(picker, provider) {
   $(picker.custom).classList.toggle("hidden", !isCustom);
   $(picker.customLabel).classList.toggle("hidden", !isCustom);
   const model = readModelPicker(picker, provider).replace(/^models\//, "");
-  $(picker.notice).textContent = aiSelectionNotice({ provider, model }) || (isCustom && !model ? "הזן את מזהה המודל כפי שהוא מופיע אצל הספק." : "");
+  const catalog = catalogFor(provider);
+  const catalogEntry = catalog?.models.find((m) => m.id === model || m.id === readModelPicker(picker, provider));
+  const eligibility = catalogEntry
+    ? (catalogEntry.free === true ? "מסומן כחינמי בקטלוג הספק. " : catalogEntry.free === false ? "מסומן כבתשלום בקטלוג הספק — בחירה בו היא שלך, והגיבוי האוטומטי לעולם לא יעבור אליו. " : "מהקטלוג הרשמי; זכאות ומכסה נבדקות בפועל בבדיקת המודל. ")
+    : "";
+  $(picker.notice).textContent = aiSelectionNotice({ provider, model })
+    || `${eligibility}${MODEL_NOTES[model] || ""}`.trim()
+    || (isCustom && !model ? "הזן את מזהה המודל כפי שהוא מופיע אצל הספק." : "");
+}
+
+// טעינת קטלוג המודלים הרשמי של הספק. כשל משאיר את הרשימה המובנית ומציג סיבה קצרה ומוגבלת.
+async function loadModelCatalog(provider, { force = false } = {}) {
+  const statuses = [$("aiCatalogStatus"), $("setCatalogStatus")].filter(Boolean);
+  const say = (msg) => statuses.forEach((el) => { el.textContent = msg; });
+  if (!force && catalogFor(provider)) {
+    say("הרשימה מהקטלוג הרשמי כבר נטענה. הופעה ברשימה אינה מבטיחה גישה או מסלול חינמי — הבדיקה מאמתת.");
+    return;
+  }
+  const settings = loadAiSettings();
+  const keyFromInputs = provider === "gemini" ? ($("setGeminiKey")?.value || settings.geminiKey)
+    : provider === "groq" ? ($("setGroqKey")?.value || settings.groqKey)
+    : "";
+  say("⏳ טוען את רשימת המודלים מהספק...");
+  try {
+    const result = await fetchProviderModels(provider, keyFromInputs);
+    modelCatalog[provider] = result;
+    say(`נטענו ${result.models.length} מודלים מהקטלוג הרשמי של ${provider === "gemini" ? "Google" : provider}. הופעה ברשימה אינה מבטיחה גישה או מסלול חינמי — בדיקת המודל מאמתת.`);
+  } catch (err) {
+    say(`לא ניתן לטעון את הקטלוג: ${err.message} נשארה הרשימה המובנית, ואפשר גם להזין מזהה ידנית.`);
+  }
+  const quickProvider = $("aiProviderQuick")?.value;
+  if (quickProvider === provider) redrawModelPicker(QUICK_MODEL, provider, readModelPicker(QUICK_MODEL, provider), $(QUICK_MODEL.search)?.value);
+  if ($("setAiProvider")?.value === provider && !$("settingsModal")?.classList.contains("hidden")) {
+    redrawModelPicker(SETTINGS_MODEL, provider, readModelPicker(SETTINGS_MODEL, provider), $(SETTINGS_MODEL.search)?.value);
+  }
+}
+
+// תצוגת סדר הניסיון האוטומטי — שקיפות מלאה לפני ההרצה, כולל מה שידולג ולמה
+function renderChainPreview() {
+  const box = $("aiChainPreview");
+  if (!box) return;
+  const provider = $("aiProviderQuick")?.value || loadAiSettings().provider;
+  const settings = loadAiSettings();
+  let model = settings[`${provider}Model`];
+  try { model = readModelPicker(QUICK_MODEL, provider) || model; } catch {}
+  const steps = buildTranslationPlan(settings, {
+    provider, model,
+    autoFallback: $("aiCheckAutoFallback")?.checked === true,
+    crossProvider: $("aiCheckCrossProvider")?.checked === true,
+    freeLast: $("aiCheckFreeLast")?.checked !== false
+  });
+  const approvalNote = provider !== "free" && steps.length === 1 && !$("aiCheckAutoFallback")?.checked
+    ? `<div class="small-note muted">המעבר האוטומטי כבוי. אם המודל ייכשל, התרגום יעצור עם הסבר — לא יתבצע מעבר שעלול לחייב בלי אישור מפורש.</div>`
+    : "";
+  box.innerHTML = `<div class="chain-title">סדר ניסיון מתוכנן (הראשון הוא הבחירה שלך):</div><ol class="chain-list">${steps.map((s) => `
+    <li class="${s.skipped ? "chain-skip" : ""}">
+      <span class="chain-name">${escapeHtml(s.label)}</span>
+      <span class="chain-note">${escapeHtml(s.skipped ? `ידולג — ${s.skipped}` : s.note)}</span>
+    </li>`).join("")}</ol>${approvalNote}`;
 }
 
 function configFromPicker(picker, provider, settings = loadAiSettings()) {
@@ -910,20 +1021,120 @@ function syncQuickAi(settings = loadAiSettings()) {
   $("aiProviderQuick").value = settings.provider;
   redrawModelPicker(QUICK_MODEL, settings.provider, settings[`${settings.provider}Model`]);
   $("aiQuickResult").textContent = "";
+  if ($("aiCheckAutoFallback")) $("aiCheckAutoFallback").checked = settings.autoFallback === true;
+  if ($("aiCheckCrossProvider")) $("aiCheckCrossProvider").checked = settings.crossProvider === true;
+  if ($("aiCheckFreeLast")) $("aiCheckFreeLast").checked = settings.freeLast !== false;
+  renderChainPreview();
 }
 
 function getCurrentAiTranslateOpts() {
   return {
     provider: $("aiProviderQuick")?.value || loadAiSettings().provider,
-    title: $("aiContextTitle")?.value.trim() || state.videoFile?.name || "",
+    title: $("aiContextTitle")?.value.trim() || "",
     genre: $("aiContextGenre")?.value || "natural",
     glossary: $("aiGlossaryInput")?.value.trim() || "",
     criticPass: $("aiCheckCriticPass")?.checked !== false,
     nikud: Boolean($("aiCheckNikud")?.checked),
     onlyUntranslated: $("aiCheckOnlyUntranslated")?.checked !== false,
     autoRtl: $("aiCheckAutoRtl")?.checked !== false,
+    autoFallback: $("aiCheckAutoFallback")?.checked === true,
+    crossProvider: $("aiCheckCrossProvider")?.checked === true,
+    freeLast: $("aiCheckFreeLast")?.checked !== false,
+    romajiSkip: $("aiRomajiSkip")?.value || "top",
     batchSize: Number($("aiBatchSize")?.value || 35)
   };
+}
+
+function isPreservedRomaji(cue, mode) {
+  return mode !== "off" && (mode === "all" || Number(cue.style?.align || 2) >= 7)
+    && looksLikeRomaji(cue.original || cue.text || "");
+}
+function isAiTranslationTarget(cue, opts) {
+  const source = (cue.original || cue.text || "").trim();
+  return looksUntranslatedEnglish(source) && !isPreservedRomaji(cue, opts.romajiSkip)
+    && (!opts.onlyUntranslated || !isHebrewDialogue(cue.text));
+}
+
+let comparison = null;
+let comparisonController = null;
+function renderQualityComparison() {
+  const panel = $("aiComparePanel");
+  if (!panel) return;
+  if (!comparison) { panel.classList.add("hidden"); return; }
+  panel.classList.remove("hidden");
+  $("aiCompareCaption").textContent = `${comparison.scene.items.length} כתוביות לדוגמה. ${comparison.scene.context.length} שורות סמוכות יצורפו להקשר בלבד, לצד שם ומילון אם מילאת אותם.`;
+  $("aiCompareChosen").textContent = aiModelLabel(comparison.configA);
+  $("aiCompareRows").innerHTML = comparison.scene.items.map((cue) => {
+    const columns = comparison.results.map((result) => {
+      const line = result?.find((entry) => entry.i === cue.i)?.he;
+      if (!line) return '<div class="muted" aria-label="אין תוצאה">…</div>';
+      const { cps, maxCps, maxLine, lines } = cueReadingMetrics(line, cue.dur, comparison.opts.genre);
+      return `<div><p class="compare-dialogue" dir="${cueDisplayDirection(line)}">${escapeHtml(line)}</p><span class="badge ${cps > maxCps || maxLine > 42 || lines > 2 ? "badge-warn" : "badge-ok"}" dir="ltr">${cps.toFixed(1)} CPS</span></div>`;
+    });
+    return `<article class="compare-row"><p class="compare-source" dir="auto">${escapeHtml(cue.en)} <small dir="ltr">${cue.dur.toFixed(1)}s</small></p><div class="compare-columns">${columns.join("")}</div></article>`;
+  }).join("");
+}
+function prepareQualityComparison() {
+  if (comparisonController) return;
+  comparison = null;
+  renderQualityComparison();
+  const opts = getCurrentAiTranslateOpts();
+  try {
+    const configA = configFromPicker(QUICK_MODEL, opts.provider);
+    if (configA.provider === "free") throw new Error("בחר מודל AI להשוואה. תרגום המכונה הבסיסי אינו משתמש בהקשר.");
+    validateAiConfig(configA);
+    const cues = committedCues();
+    const now = $("videoPlayer").currentTime || 0;
+    const candidates = cues.map((c, idx) => ({ c, idx })).filter(({ c }) => isAiTranslationTarget(c, { ...opts, onlyUntranslated: false }));
+    const first = candidates.findIndex(({ c }) => c.end > now);
+    if (first < 0) throw new Error("אין כתוביות מקור באנגלית מנקודת הצפייה. בחר קטע מוקדם יותר או טען כתוביות מקור.");
+    const selected = candidates.slice(first, first + 6).filter(({ c }) => c.start <= candidates[first].c.start + 20);
+    const scene = prepareTranslationScene(cues, selected.map(({ idx }) => idx), { genre: opts.genre });
+    comparison = { scene, opts, configA, results: [null, null] };
+    $("aiQuickResult").textContent = "";
+    $("aiCompareStatus").textContent = "";
+    $("aiCompareSecond").textContent = "מודל ב׳";
+    renderQualityComparison();
+  } catch (err) { $("aiQuickResult").textContent = err.message; }
+}
+async function runQualityComparison() {
+  if (comparisonController || !comparison) return;
+  if (state.aiAbortCtrl) { $("aiCompareStatus").textContent = "עצור את התרגום הפעיל או המתן שיסתיים."; return; }
+  const job = comparison, providerB = $("aiCompareProvider").value;
+  const modelB = $("aiCompareModel").value.trim();
+  let configB;
+  try {
+    if (!modelB) throw new Error("בחר מזהה מודל ב׳.");
+    configB = resolveAiConfig({ ...loadAiSettings(), [`${providerB}Model`]: modelB }, providerB);
+    validateAiConfig(configB);
+    if (aiModelLabel(configB) === aiModelLabel(job.configA)) throw new Error("בחר שני מודלים שונים.");
+  } catch (err) { $("aiCompareStatus").textContent = err.message; return; }
+  job.results = [null, null];
+  $("aiCompareSecond").textContent = aiModelLabel(configB);
+  const controller = comparisonController = new AbortController();
+  $("aiCompareProvider").disabled = true;
+  $("aiCompareModel").disabled = true;
+  $("btnRunAiCompare").disabled = true;
+  $("btnPrepareAiCompare").disabled = true;
+  $("btnStopAiCompare").classList.remove("hidden");
+  $("aiCompareStatus").textContent = "משווה את אותו הקטע בשני המודלים…";
+  renderQualityComparison();
+  try {
+    const outcomes = await Promise.allSettled([job.configA, configB].map(async (config, i) => {
+      const rows = await translateCueBatch({ ...job.scene, opts: job.opts, config, signal: controller.signal, singleRoute: true });
+      if (!controller.signal.aborted) { job.results[i] = rows; renderQualityComparison(); }
+    }));
+    if (controller.signal.aborted) { $("aiCompareStatus").textContent = "ההשוואה נעצרה. לא שונו כתוביות."; return; }
+    const failed = outcomes.flatMap((result, i) => result.status === "rejected" ? [`${i ? "ב׳" : "א׳"}: ${result.reason.message}`] : []);
+    $("aiCompareStatus").textContent = failed.length ? `${failed.join(" | ")} לא הופעל מודל חלופי.` : "ההשוואה הושלמה. בדוק משמעות, מגדר וטבעיות מול המקור. לא שונו כתוביות.";
+  } finally {
+    comparisonController = null;
+    $("aiCompareProvider").disabled = false;
+    $("aiCompareModel").disabled = false;
+    $("btnRunAiCompare").disabled = false;
+    $("btnPrepareAiCompare").disabled = false;
+    $("btnStopAiCompare").classList.add("hidden");
+  }
 }
 
 async function translateSingleCueById(cueId, btnEl = null) {
@@ -931,26 +1142,27 @@ async function translateSingleCueById(cueId, btnEl = null) {
   if (idx === -1) return;
   const cue = state.cues[idx];
   const srcText = cue.original || cue.text;
-  if (!srcText.trim()) return showToast("אין טקסט לתרגום בשורה זו", "error");
+  const opts = getCurrentAiTranslateOpts();
+  if (state.aiAbortCtrl || comparisonController) return showToast("יש כבר פעולת תרגום או השוואה פעילה.", "info");
+  if (isPreservedRomaji(cue, opts.romajiSkip)) return showToast("שורת רומאג׳י נשמרת לפי הגדרות התרגום.", "info");
+  if (!looksUntranslatedEnglish(srcText)) return showToast("אין מקור אנגלי לתרגום בשורה זו.", "info");
 
   const origLabel = btnEl?.textContent;
   const editorSnapshot = state.editingCueId === cueId ? state.editingCueSnapshot : null;
   const srcRevision = cue.text;
+  const originalRevision = cue.original;
+  const startRevision = cue.start, endRevision = cue.end;
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = "⏳"; }
   setBusy(true);
 
   try {
-    const prevCtx = state.cues.slice(Math.max(0, idx - 3), idx).map((c) => c.text || c.original);
-    const nextCtx = state.cues.slice(idx + 1, idx + 4).map((c) => c.original || c.text);
     const res = await translateCueBatch({
-      items: [{ i: idx, en: srcText, dur: Number((cue.end - cue.start).toFixed(2)) }],
-      prevContext: prevCtx,
-      nextContext: nextCtx,
-      opts: getCurrentAiTranslateOpts(),
+      ...prepareTranslationScene(state.cues, [idx], { genre: opts.genre }),
+      opts,
       config: configFromPicker(QUICK_MODEL, $("aiProviderQuick").value)
     });
     if (res?.[0]?.he) {
-      if (!state.cues.includes(cue) || cue.text !== srcRevision || (editorSnapshot && editorSnapshot !== state.editingCueSnapshot)) {
+      if (!state.cues.includes(cue) || cue.text !== srcRevision || cue.original !== originalRevision || cue.start !== startRevision || cue.end !== endRevision || (editorSnapshot && editorSnapshot !== state.editingCueSnapshot)) {
         return showToast("השורה השתנתה לפני קבלת התרגום, ולכן התרגום לא החליף את העריכה שלך.", "info");
       }
       if (!editorSnapshot) pushUndo();
@@ -972,65 +1184,178 @@ async function translateSingleCueById(cueId, btnEl = null) {
   }
 }
 
+// סיבה קצרה וברורה לכשל של מנוע, לתצוגה בדיווח המעברים
+function shortFailReason(err) {
+  switch (err?.kind) {
+    case "auth": return "המפתח נדחה או שאין הרשאה";
+    case "billing": return "נדרש חיוב או יתרה אצל הספק — המודל לא יישלם אוטומטית";
+    case "quota": return "המכסה נגמרה";
+    case "ratelimit": return "חריגה מקצב הבקשות";
+    case "model_gone": return "המודל לא זמין או הוצא משימוש";
+    case "server": return "הספק לא זמין כרגע";
+    case "timeout": return "זמן ההמתנה לספק הסתיים";
+    case "network": return "אין חיבור לספק";
+    case "bad_response": return "התקבלה תגובה לא תקינה מהמודל";
+    default: return err?.message || "שגיאה לא ידועה";
+  }
+}
+
+function renderFallbackEvents(events) {
+  const box = $("aiFallbackList");
+  if (!box) return;
+  box.classList.toggle("hidden", !events.length);
+  box.innerHTML = events.map((ev) => `<li>${escapeHtml(ev)}</li>`).join("");
+}
+
+// מחווני תרגום ברקע: צ'יפ צף מחוץ לנגן + פסיק פינתי בתוך במת הווידאו (נראה גם במסך מלא, בלי לכסות את הצפייה)
+let aiPillTimer = null;
+function updateAiRunIndicators({ running, pct = 0, modelLabel = "", summary = "" }) {
+  const chip = $("aiBgStatus"), pill = $("aiVideoStatus");
+  if (running) {
+    clearTimeout(aiPillTimer);
+    chip?.classList.remove("hidden");
+    if ($("aiBgStatusText")) $("aiBgStatusText").textContent = `✨ מתרגם ברקע: ${pct}%${modelLabel ? ` · ${modelLabel}` : ""}`;
+    if (pill) {
+      pill.textContent = `✨ מתרגם ${pct}%`;
+      pill.classList.remove("hidden", "is-done");
+    }
+    return;
+  }
+  if (pill) {
+    clearTimeout(aiPillTimer);
+    if (summary) {
+      pill.textContent = summary;
+      pill.classList.remove("hidden");
+      pill.classList.add("is-done");
+      aiPillTimer = setTimeout(() => pill.classList.add("hidden"), 9000);
+    } else {
+      pill.classList.add("hidden");
+    }
+  }
+  if (chip) {
+    if (summary && $("aiBgStatusText")) {
+      // הסיכום נשאר גלוי עד שהמשתמש סוגר — כדי שאפשר יהיה לראות שהתרגום הסתיים גם אחרי צפייה
+      $("aiBgStatusText").textContent = summary;
+      $("aiBgStatusStop")?.classList.add("hidden");
+    } else {
+      chip.classList.add("hidden");
+    }
+  }
+}
+
+function waitForAiRetry(ms, signal) {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
 async function runBatchAiTranslation() {
   if (!state.cues.length) return showToast("טען קודם קובץ כתוביות", "error");
   if (state.aiAbortCtrl) return;
+  if (comparisonController) { $("aiQuickResult").textContent = "המתן לסיום השוואת המודלים או עצור אותה."; return; }
   const opts = getCurrentAiTranslateOpts();
-  let config;
-  try { config = configFromPicker(QUICK_MODEL, opts.provider); }
+  const settings = loadAiSettings();
+  let startModel;
+  try { startModel = configFromPicker(QUICK_MODEL, opts.provider, settings).model; }
   catch (err) { $("aiQuickResult").textContent = err.message; return; }
-  const targets = state.cues
-    .map((c, idx) => ({ c, idx }))
-    .filter(({ c }) => {
-      if (!(c.original || c.text || "").trim()) return false;
-      if (!opts.onlyUntranslated) return true;
-      return !/[\u0590-\u05FF]/.test(c.text || "");
-    });
 
-  if (!targets.length) return showToast("אין שורות עם טקסט שממתינות לתרגום.", "info");
+  // התכנית שקופה: הבחירה הידנית ראשונה, אחריה רק מודלים שתועדו כחינמיים אצל אותו ספק,
+  // ומעבר לספק אחר רק אם סומן אישור נוסף. עלויות אפשריות תלויות בחשבון הספק.
+  const plan = buildTranslationPlan(settings, {
+    provider: opts.provider, model: startModel,
+    autoFallback: opts.autoFallback, crossProvider: opts.crossProvider, freeLast: opts.freeLast
+  });
+  const runnable = plan.filter((s) => !s.skipped);
+  if (!runnable.length) {
+    $("aiQuickResult").textContent = "אין מנוע זמין: חסר מפתח API. הוסף מפתח בהגדרות, בטל מעבר בין ספקים או בחר תרגום חינמי.";
+    return;
+  }
+
+  const romajiSkipped = state.cues.filter((c) => isPreservedRomaji(c, opts.romajiSkip)).length;
+  const targets = state.cues.map((c, idx) => ({ c, idx })).filter(({ c }) => isAiTranslationTarget(c, opts));
+
+  if (!targets.length) return showToast(romajiSkipped ? `אין שורות שממתינות לתרגום. דולגו ${romajiSkipped} שורות רומאג'י.` : "אין שורות עם טקסט שממתינות לתרגום.", "info");
 
   pushUndo();
   state.aiAbortCtrl = new AbortController();
+  const switchEvents = [];
   $("aiQuickResult").textContent = "";
   $("aiProgressBox").classList.remove("hidden");
   $("aiProgressPct").textContent = "0%";
   $("aiProgressFill").style.width = "0%";
-  $("aiProgressLog").textContent = `מודל: ${aiModelLabel(config)}`;
+  renderFallbackEvents(switchEvents);
+  const skippedNote = plan.filter((s) => s.skipped).map((s) => `${s.label} (${s.skipped})`);
+  $("aiProgressLog").textContent = `תכנית התרגום: ${runnable.map((s) => s.label).join(" ← ")}${skippedNote.length ? ` · דולגו: ${skippedNote.join(", ")}` : ""}`;
   $("btnAiStartRun").disabled = true;
   $("btnAiCancelRun").classList.remove("hidden");
+  $("aiBgStatusStop")?.classList.remove("hidden");
   setBusy(true);
 
-  const batchSize = Math.min(50, Math.max(1, Number(opts.batchSize) || 35));
+  const batchSize = Math.min(50, Math.max(1, Math.trunc(Number(opts.batchSize)) || 35));
   let doneCount = 0, skippedCount = 0;
+  let stepIdx = 0;
+  let config = resolveAiConfig({ ...settings, [`${runnable[0].provider}Model`]: runnable[0].model }, runnable[0].provider);
+  updateAiRunIndicators({ running: true, modelLabel: aiModelLabel(config) });
+
+  const noteSwitch = (fromLabel, reason, toLabel) => {
+    const stamp = new Date().toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
+    const msg = toLabel
+      ? `${stamp} — ${fromLabel}: ${reason}. עובר אל ${toLabel}.`
+      : `${stamp} — ${fromLabel}: ${reason}. לא נותרו מנועי גיבוי בתכנית.`;
+    switchEvents.push(msg);
+    renderFallbackEvents(switchEvents);
+    $("aiProgressLog").textContent = msg;
+    if (toLabel) showToast(`⤵️ ${reason} — ממשיך עם ${toLabel}`, "info");
+  };
 
   try {
     for (let start = 0; start < targets.length; start += batchSize) {
       if (state.aiAbortCtrl.signal.aborted) break;
       const slice = targets.slice(start, start + batchSize);
-      const firstIdx = slice[0].idx;
-      const lastIdx = slice[slice.length - 1].idx;
-
-      const prevCtx = state.cues.slice(Math.max(0, firstIdx - 4), firstIdx).map((c) => c.text || c.original);
-      const nextCtx = state.cues.slice(lastIdx + 1, lastIdx + 4).map((c) => c.original || c.text);
-      // אינדקס יחסי 0..N-1 בתוך כל אצווה — מבטיח שה-AI לעולם לא יתבלבל במספרים גדולים
-      const startedText = slice.map(({ c }) => c.text);
-      const items = slice.map(({ c }, localIdx) => ({
-        i: localIdx,
-        en: c.original || c.text,
-        dur: Number((c.end - c.start).toFixed(2))
-      }));
+      // Read a fresh scene from the same project; never use a replaced project's lines as context.
+      if (!slice.every(({ c, idx }) => state.cues[idx] === c)) throw new Error("סדר הכתוביות השתנה. הפעל שוב כדי לשלוח את ההקשר הנכון.");
+      const revisions = slice.map(({ c }) => [c.text, c.original, c.start, c.end]);
+      const scene = prepareTranslationScene(state.cues, slice.map(({ idx }) => idx), { genre: opts.genre });
 
       $("aiProgressLabel").textContent = `מתרגם ${start + 1}–${Math.min(targets.length, start + batchSize)} מתוך ${targets.length} · ${aiModelLabel(config)}`;
 
       let translated = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
+      let attemptsOnStep = 0;
+      while (!translated) {
+        if (state.aiAbortCtrl.signal.aborted) break;
         try {
-          translated = await translateCueBatch({ items, prevContext: prevCtx, nextContext: nextCtx, opts, config, signal: state.aiAbortCtrl.signal });
-          break;
+          translated = await translateCueBatch({ ...scene, opts, config, signal: state.aiAbortCtrl.signal });
         } catch (err) {
-          if (state.aiAbortCtrl.signal.aborted || err.retryable !== true || attempt === 2) throw err;
-          $("aiProgressLog").textContent = `⏳ מנסה שוב בעוד ${(attempt + 1) * 2} שניות (${err.message})...`;
-          await new Promise((r) => setTimeout(r, (attempt + 1) * 2000));
+          if (state.aiAbortCtrl.signal.aborted) break;
+          if (err?.kind === "config") throw err; // תקלה בהגדרות — עוצרים כדי שהמשתמש יתקן, לא מדלגים על הבחירה שלו
+          // ניסיון חוזר מוגבל על אותו מודל רק בכשלים זמניים (קצב בקשות / שרת / תגובה שבורה)
+          const maxAttempts = err?.kind === "ratelimit" ? 1 : 0;
+          if (err?.retryable && attemptsOnStep < maxAttempts) {
+            attemptsOnStep++;
+            const waitMs = Math.min(30000, Math.max(1200, err.retryAfterMs || attemptsOnStep * 2500));
+            $("aiProgressLog").textContent = `⏳ ${shortFailReason(err)} — מנסה שוב בעוד ${Math.round(waitMs / 1000)} שניות...`;
+            await waitForAiRetry(waitMs, state.aiAbortCtrl.signal);
+            continue;
+          }
+          // מעבר לשלב הבא בתכנית — כל מנוע מנוסה פעם אחת בלבד, בלי לולאות
+          const reason = shortFailReason(err);
+          const failedLabel = aiModelLabel(config);
+          stepIdx++;
+          attemptsOnStep = 0;
+          if (stepIdx >= runnable.length) {
+            noteSwitch(failedLabel, reason, "");
+            throw new Error(`${failedLabel}: ${reason}. ${opts.onlyUntranslated ? "הרצה חוזרת תדלג על השורות שכבר תורגמו." : "כדי להמשיך בלי לתרגם שוב, סמן דילוג על שורות שכבר תורגמו."}${err?.kind === "quota" ? " אפשר לחכות לחידוש המכסה או לבחור מודל או ספק אחר בעצמך." : ""}`);
+          }
+          config = resolveAiConfig({ ...settings, [`${runnable[stepIdx].provider}Model`]: runnable[stepIdx].model }, runnable[stepIdx].provider);
+          noteSwitch(failedLabel, reason, aiModelLabel(config));
+          $("aiProgressLabel").textContent = `מתרגם ${start + 1}–${Math.min(targets.length, start + batchSize)} מתוך ${targets.length} · ${aiModelLabel(config)}`;
         }
       }
 
@@ -1039,7 +1364,7 @@ async function runBatchAiTranslation() {
         translated.forEach((row) => {
           const entry = slice[row.i];
           const targetCue = entry && state.cues.includes(entry.c) ? entry.c : null;
-          if (targetCue && row.he && targetCue.id !== state.editingCueId && targetCue.text === startedText[row.i]) {
+          if (targetCue && row.he && targetCue.id !== state.editingCueId && revisions[row.i].every((v, i) => v === [targetCue.text, targetCue.original, targetCue.start, targetCue.end][i])) {
             if (!targetCue.original) targetCue.original = targetCue.text;
             targetCue.text = row.he;
             doneCount++;
@@ -1050,33 +1375,43 @@ async function runBatchAiTranslation() {
       $("aiProgressPct").textContent = `${pct}%`;
       $("aiProgressFill").style.width = `${pct}%`;
       $("aiProgressLog").textContent = `✅ הושלמו ${doneCount} מתוך ${targets.length} שורות`;
-      persistAutosave();
+      updateAiRunIndicators({ running: true, pct, modelLabel: aiModelLabel(config) });
+      persistAutosave(true);
       refreshAllViews();
     }
 
     if (!state.aiAbortCtrl.signal.aborted) {
-      showToast(`🎉 תורגמו ${doneCount} שורות${skippedCount ? `. ${skippedCount} שורות שהשתנו לא הוחלפו` : ""}.`, "success");
+      const summary = `🎉 תורגמו ${doneCount} שורות${skippedCount ? `. ${skippedCount} שורות שהשתנו או שנערכו לא הוחלפו` : ""}${romajiSkipped ? `. דולגו ${romajiSkipped} שורות רומאג'י` : ""}.`;
+      showToast(summary, "success");
+      $("aiProgressLog").textContent = summary;
+      updateAiRunIndicators({ running: false, summary: `✅ התרגום הושלם — ${doneCount} שורות` });
     }
   } catch (err) {
     if (!state.aiAbortCtrl?.signal.aborted) {
-      const error = `❌ התרגום נעצר: ${err.message} ${doneCount ? `נשמרו ${doneCount} שורות מאצוות שהושלמו.` : "לא נשמרו שורות מההרצה."}`;
+      const error = `❌ התרגום נעצר: ${err.message} ${doneCount ? `נשמרו ${doneCount} שורות מאצוות שהושלמו.` : "לא נשמרו שורות מההרצה."}${opts.autoFallback ? "" : " המעבר האוטומטי כבוי, ולכן לא בוצע מעבר שעלול לחייב — אפשר לאשר אותו במפורש בסימון בחלון התרגום."}`;
       $("aiProgressLog").textContent = error;
       showToast(error, "error");
+      updateAiRunIndicators({ running: false, summary: `❌ התרגום נעצר — ${doneCount} שורות נשמרו` });
     }
   } finally {
-    if (state.aiAbortCtrl.signal.aborted) $("aiProgressLog").textContent = `התרגום בוטל. נשמרו ${doneCount} שורות מאצוות שהושלמו.`;
+    if (state.aiAbortCtrl.signal.aborted) {
+      const msg = `התרגום בוטל. נשמרו ${doneCount} שורות מאצוות שהושלמו.`;
+      $("aiProgressLog").textContent = msg;
+      updateAiRunIndicators({ running: false, summary: `⏹ התרגום הופסק — ${doneCount} שורות נשמרו` });
+    }
     state.aiAbortCtrl = null;
     $("btnAiStartRun").disabled = false;
     $("btnAiCancelRun").classList.add("hidden");
     setBusy(false);
   }
 }
-
 // =========================================================================
 // 🔍 בקרת איכות QA + מודאל ייצוא ו-MKV
 // =========================================================================
 function openQaModal() {
-  const report = analyzeSubtitlesQa(state.cues);
+  const qa = getQaOptions();
+  const report = analyzeSubtitlesQa(state.cues, qa);
+  $("qaTarget").textContent = `יעדי קריאה: עד ${subtitleReadingLimit(qa.genre)} תווים לשנייה, 42 תווים בשורה, שתי שורות לכתובית. הבדיקה אינה מאשרת דיוק של תרגום.`;
   $("qaStatsBar").innerHTML = `
     <div class="qa-stat"><strong>${report.total}</strong><span>סה״כ שורות</span></div>
     <div class="qa-stat"><strong>${report.untranslated}</strong><span>טרם תורגמו</span></div>
@@ -1087,16 +1422,17 @@ function openQaModal() {
 
   const list = $("qaIssueList");
   if (!report.issues.length) {
-    list.innerHTML = `<div class="info-callout">✅ מעולה! לא נמצאו שום שגיאות תזמון, חפיפות או חריגות קריאה — הכתוביות מאושרות!</div>`;
+    list.innerHTML = `<div class="info-callout">✅ לא נמצאו הערות בבדיקות המקומיות. עדיין מומלץ לצפות ולבדוק משמעות, מגדר וסגנון מול המקור.</div>`;
   } else {
     list.innerHTML = report.issues.slice(0, 120).map((iss) => `
-      <div class="qa-row" data-qa-jump="${escapeHtml(iss.cueId)}">
-        <div>
+      <button type="button" class="qa-row" data-qa-jump="${escapeHtml(iss.cueId)}">
+        <span class="qa-copy">
           <strong>#${iss.index + 1} (${formatSrtTime(iss.start)})</strong>
-          <div class="small-note">${escapeHtml(iss.text.slice(0, 70))}</div>
-        </div>
+          <span class="small-note qa-text" dir="${cueDisplayDirection(iss.text)}">${escapeHtml(iss.text.slice(0, 140))}</span>
+          ${iss.original && iss.original !== iss.text ? `<span class="small-note muted qa-text" dir="auto">${escapeHtml(iss.original.slice(0, 140))}</span>` : ""}
+        </span>
         <span class="badge badge-warn">${escapeHtml(iss.reasons.join(" • "))}</span>
-      </div>
+      </button>
     `).join("");
 
     list.querySelectorAll("[data-qa-jump]").forEach((row) => {
@@ -1189,7 +1525,7 @@ function renderExportModalState() {
 function getMainSubExportPayload(ext) {
   const rtl = $("expFixRtlMarks")?.checked !== false;
   if (ext === "ass") return state.assDoc ? exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: rtl }) : exportToAss(state.cues, state.globalStyle, { fixRtlMarks: rtl });
-  if (ext === "vtt") return exportToVtt(state.cues);
+  if (ext === "vtt") return exportToVtt(state.cues, { fixRtlMarks: rtl });
   return exportToSrt(state.cues, { fixRtlMarks: rtl });
 }
 
@@ -1529,22 +1865,43 @@ function bindEvents() {
     if (state.editorDrafts.has(cueId)) showToast("השינוי נשאר בטיוטה בכרטיסייה זו. פתח שוב את השורה כדי לשמור.", "info");
   }, true);
   
-  // סגנון גלובלי מהיר
+  // סגנון גלובלי מהיר + עיצוב ASS מתקדם (מודגש/נטוי/קו תחתון, מתאר, צל, יישור ושוליים)
   const syncGlobalStyle = () => {
+    const numOrNull = (id) => { const v = Number($(id)?.value); return Number.isFinite(v) ? v : null; };
     state.globalStyle = {
       fontFamily: $("globalFontSel").value,
       fontSize: Number($("globalFontSize").value) || 28,
       color: $("globalTextColor").value,
       outlineColor: $("globalOutlineColor").value,
-      bgBox: $("globalBgBoxCheck").checked
+      bgBox: $("globalBgBoxCheck").checked,
+      bold: $("globalBoldCheck")?.checked === true,
+      italic: $("globalItalicCheck")?.checked === true,
+      underline: $("globalUnderlineCheck")?.checked === true,
+      align: Math.min(9, Math.max(1, Number($("globalAlignSel")?.value) || 2)),
+      outline: numOrNull("globalOutlineSize"),
+      shadow: numOrNull("globalShadowSize"),
+      marginL: numOrNull("globalMarginL"),
+      marginR: numOrNull("globalMarginR"),
+      marginV: numOrNull("globalMarginV")
     };
     $("globalFontSizeVal").textContent = `${state.globalStyle.fontSize}px`;
+    if ($("globalOutlineSizeVal")) $("globalOutlineSizeVal").textContent = String(state.globalStyle.outline ?? "");
+    if ($("globalShadowSizeVal")) $("globalShadowSizeVal").textContent = String(state.globalStyle.shadow ?? "");
     persistAutosave();
     renderActiveSubtitleOnVideo();
   };
-  ["globalFontSel", "globalFontSize", "globalTextColor", "globalOutlineColor", "globalBgBoxCheck"].forEach((id) => {
-    $(id).addEventListener("input", syncGlobalStyle);
-    $(id).addEventListener("change", syncGlobalStyle);
+  ["globalFontSel", "globalFontSize", "globalTextColor", "globalOutlineColor", "globalBgBoxCheck",
+    "globalBoldCheck", "globalItalicCheck", "globalUnderlineCheck", "globalAlignSel",
+    "globalOutlineSize", "globalShadowSize", "globalMarginL", "globalMarginR", "globalMarginV"].forEach((id) => {
+    $(id)?.addEventListener("input", syncGlobalStyle);
+    $(id)?.addEventListener("change", syncGlobalStyle);
+  });
+  // תיבת רקע משנה את ברירות המתאר/הצל: מצביעי הסליידרים עוברים לערכי ברירת המחדל של המצב החדש
+  $("globalBgBoxCheck")?.addEventListener("change", () => {
+    const boxed = $("globalBgBoxCheck").checked;
+    if ($("globalOutlineSize")) $("globalOutlineSize").value = boxed ? 8 : 2.8;
+    if ($("globalShadowSize")) $("globalShadowSize").value = boxed ? 0 : 1.5;
+    syncGlobalStyle();
   });
 
   // חלון צד מתקפל
@@ -1598,9 +1955,40 @@ function bindEvents() {
     updateModelNotice(QUICK_MODEL, provider);
     const model = readModelPicker(QUICK_MODEL, provider);
     if (provider !== "free" && model) saveAiSettings({ provider, [`${provider}Model`]: model });
+    renderChainPreview();
   };
   $("aiModelQuick").onchange = saveQuickModel;
   $("aiModelCustom").oninput = saveQuickModel;
+  $("aiModelSearch")?.addEventListener("input", () => redrawModelPicker(QUICK_MODEL, $("aiProviderQuick").value, readModelPicker(QUICK_MODEL, $("aiProviderQuick").value), $("aiModelSearch").value));
+  $("setModelSearch")?.addEventListener("input", () => redrawModelPicker(SETTINGS_MODEL, $("setAiProvider").value, readModelPicker(SETTINGS_MODEL, $("setAiProvider").value), $("setModelSearch").value));
+  $("btnLoadModelsQuick")?.addEventListener("click", () => loadModelCatalog($("aiProviderQuick").value, { force: true }));
+  $("btnLoadModelsSettings")?.addEventListener("click", () => loadModelCatalog($("setAiProvider").value, { force: true }));
+  // הגדרות מעבר אוטומטי — נשמרות מיד בהגדרות ה-AI ומשתקפות בתצוגת הסדר
+  $("aiCheckAutoFallback")?.addEventListener("change", (e) => { saveAiSettings({ fallbackApprovedV2: e.target.checked }); persistAutosave(false); renderChainPreview(); });
+  $("aiCheckCrossProvider")?.addEventListener("change", (e) => { saveAiSettings({ crossProvider: e.target.checked }); persistAutosave(false); renderChainPreview(); });
+  $("aiCheckFreeLast")?.addEventListener("change", (e) => { saveAiSettings({ freeLast: e.target.checked }); persistAutosave(false); renderChainPreview(); });
+  // צ'יפ התרגום ברקע
+  $("aiBgStatusOpen")?.addEventListener("click", () => { syncQuickAi(); $("aiTranslateModal").classList.remove("hidden"); });
+  $("aiBgStatusStop")?.addEventListener("click", () => { state.aiAbortCtrl?.abort(); });
+  $("aiBgStatusDismiss")?.addEventListener("click", () => { $("aiBgStatus").classList.add("hidden"); $("aiBgStatusStop")?.classList.remove("hidden"); });
+  // שחזור שורות רומאג'י שכבר תורגמו בטעות — רק כשיש טקסט מקור שמור
+  $("btnRestoreRomaji")?.addEventListener("click", () => {
+    const mode = $("aiRomajiSkip")?.value || "top";
+    const restorable = state.cues.filter((c) => {
+      if (!c.original || !looksLikeRomaji(c.original)) return false;
+      const align = Number(c.style?.align) || 2;
+      if (mode !== "all" && align < 7) return false;
+      return String(c.text || "").trim() !== String(c.original).trim();
+    });
+    if (!restorable.length) return showToast("לא נמצאו שורות רומאג'י ששונו ושיש להן מקור שמור לשחזור.", "info");
+    pushUndo();
+    restorable.forEach((c) => { c.text = c.original; });
+    persistAutosave(true);
+    refreshAllViews();
+    showToast(`↩️ שוחזרו ${restorable.length} שורות רומאג'י למקור הלטיני. אפשר לבטל עם כפתור הביטול.`, "success");
+  });
+  $("aiRomajiSkip")?.addEventListener("change", () => { persistAutosave(false); renderDrawerList(); });
+  $("aiContextGenre")?.addEventListener("change", renderDrawerList);
   $("btnQuickAiTest").onclick = (e) => runAiTest(e.currentTarget, $("aiQuickResult"), () => configFromPicker(QUICK_MODEL, $("aiProviderQuick").value));
 
   // סנכרון זמן גלובלי (כולל חישוב אוטומטי ממיקום הווידאו הנוכחי!) + חיפוש והחלפה
@@ -1684,22 +2072,61 @@ function bindEvents() {
     $("aiTranslateModal").classList.add("hidden");
     openSettingsModal();
   };
+  $("btnPrepareAiCompare").onclick = prepareQualityComparison;
+  $("btnRunAiCompare").onclick = runQualityComparison;
+  $("btnStopAiCompare").onclick = () => comparisonController?.abort();
+  const fillComparisonModels = () => {
+    const provider = $("aiCompareProvider").value;
+    $("aiCompareModelsList").replaceChildren(...(AI_MODELS[provider] || []).map((id) => new Option(id, id)));
+    $("aiCompareModel").value = "";
+  };
+  $("aiCompareProvider").onchange = fillComparisonModels;
+  fillComparisonModels();
   $("btnAiStartRun").onclick = runBatchAiTranslation;
   $("btnAiCancelRun").onclick = () => { state.aiAbortCtrl?.abort(); showToast("⏹ התרגום נעצר", "info"); };
 
   $("btnOpenQaModal").onclick = openQaModal;
+  // תיקון חפיפות קצרות בלבד (עד 0.12 שנ׳) ורק אחרי תצוגה מקדימה ואישור מפורש.
+  // הסריקה בודקת את כל הזוגות, מתחשבת במיקום על המסך ומשאירה חפיפות ארוכות לבדיקה ידנית.
   $("btnQaFixOverlaps").onclick = () => {
-    pushUndo();
-    let fixed = 0;
-    for (let i = 1; i < state.cues.length; i++) {
-      const prev = state.cues[i - 1], cur = state.cues[i];
-      if (cur.start < prev.end && cur.start > prev.start + 0.2 && !isIntentionalOverlap(prev, cur)) {
-        prev.end = cur.start;
-        fixed++;
-      }
+    const preview = $("qaFixPreview");
+    const { fixes, preserved } = planOverlapFixes(committedCues());
+    if (!fixes.length) {
+      preview.classList.add("hidden");
+      showToast(preserved.length
+        ? `נמצאו ${preserved.length} חפיפות ארוכות מ-0.12 שנ׳ — הן לא מתוקנות אוטומטית כדי לא למחוק תוכן מכוון. עבור עליהן ידנית.`
+        : "לא נמצאו חפיפות זמן באותו מיקום.", preserved.length ? "info" : "success");
+      return;
     }
-    persistAutosave(); refreshAllViews(); openQaModal();
-    showToast(`🛠️ תוקנו ${fixed} חפיפות זמן`, "success");
+    $("qaFixList").innerHTML = fixes.slice(0, 60).map((f) => `
+      <div class="qa-fix-row">
+        <span><strong>#${f.index + 1}</strong> ${escapeHtml(f.text)}</span>
+        <span class="mono-tag" dir="ltr">${formatSrtTime(f.oldEnd)} ← ${formatSrtTime(f.newEnd)}</span>
+      </div>`).join("")
+      + (fixes.length > 60 ? `<div class="small-note muted">ועוד ${fixes.length - 60} תיקונים נוספים…</div>` : "");
+    $("qaFixPreservedNote").textContent = preserved.length
+      ? `נשארו ${preserved.length} חפיפות ארוכות מ-0.12 שנ׳ לבדיקה ידנית — הן לא ישתנו.`
+      : "";
+    $("btnQaApplyFixes").textContent = `✔ אשר והחל ${fixes.length} תיקונים`;
+    preview.classList.remove("hidden");
+    preview.dataset.pending = "yes";
+
+    $("btnQaApplyFixes").onclick = () => {
+      pushUndo();
+      let applied = 0;
+      for (const f of fixes) {
+        const cue = state.cues.find((c) => c.id === f.cueId);
+        // הגנה מעריכה בזמן התצוגה המקדימה: מחילים רק אם הסיום עדיין כפי שחושב
+        if (cue && Math.abs(cue.end - f.oldEnd) < 0.005 && f.newEnd > cue.start + 0.1) {
+          cue.end = f.newEnd;
+          applied++;
+        }
+      }
+      preview.classList.add("hidden");
+      persistAutosave(); refreshAllViews(); openQaModal();
+      showToast(`🛠️ תוקנו ${applied} חפיפות קצרות.${preserved.length ? ` נשארו ${preserved.length} חפיפות ארוכות לבדיקה ידנית.` : ""} אפשר לבטל עם ↩️`, preserved.length ? "info" : "success");
+    };
+    $("btnQaCancelFixes").onclick = () => preview.classList.add("hidden");
   };
   $("btnQaFixPunct").onclick = () => {
     pushUndo();
@@ -1709,7 +2136,7 @@ function bindEvents() {
   };
   $("btnQaWrapLines").onclick = () => {
     pushUndo();
-    state.cues.forEach((c) => { c.text = smartWrapHebrew(c.text, 42); });
+    state.cues.forEach((c) => { if (isHebrewDialogue(c.text)) c.text = smartWrapHebrew(c.text, 42); });
     persistAutosave(); refreshAllViews(); openQaModal();
     showToast("↩️ שורות ארוכות פוצלו בצורה מאוזנת!", "success");
   };
@@ -1948,6 +2375,7 @@ function bindEvents() {
       state.editorDrafts.clear();
       restoreAssSource(parsed);
       state.subFileName = parsed.subFileName || f.name;
+      $("projectStatusSub").textContent = `${state.videoFile ? state.videoFile.name + " • " : ""}${state.subFileName} (${state.cues.length} שורות)`;
       $("expBaseName").value = parsed.expBaseName;
       state.globalStyle = parsed.globalStyle;
       state.extraSubTracks = parsed.extraSubTracks;
@@ -1958,12 +2386,13 @@ function bindEvents() {
       $("aiCheckNikud").checked = parsed.aiContext.nikud;
       $("aiCheckOnlyUntranslated").checked = parsed.aiContext.onlyUntranslated;
       $("aiCheckAutoRtl").checked = parsed.aiContext.autoRtl;
+      if ($("aiRomajiSkip")) $("aiRomajiSkip").value = parsed.aiContext.romajiSkip || "top";
       $("aiBatchSize").value = parsed.aiContext.batchSize;
       applyGlobalStyleToInputs();
       persistAutosave(true);
       refreshAllViews();
       $("settingsModal").classList.add("hidden");
-      showToast(`נטען גיבוי (${state.cues.length} שורות${state.assFonts.length ? `, ${state.assFonts.length} גופנים` : ""}).`, "success");
+      showToast(`נטען גיבוי${parsed.version === 2 ? " מהגרסה הישנה של האתר (v2)" : ""} (${state.cues.length} שורות${state.assFonts.length ? `, ${state.assFonts.length} גופנים` : ""}).`, "success");
     } catch (err) { showToast(`❌ ${err.message}`, "error"); }
     finally { e.target.value = ""; }
   };
@@ -2022,12 +2451,25 @@ function bindEvents() {
 }
 
 function applyGlobalStyleToInputs() {
-  $("globalFontSel").value = state.globalStyle.fontFamily || "Heebo";
-  $("globalFontSize").value = state.globalStyle.fontSize || 28;
-  $("globalFontSizeVal").textContent = `${state.globalStyle.fontSize || 28}px`;
-  $("globalTextColor").value = state.globalStyle.color || "#ffffff";
-  $("globalOutlineColor").value = state.globalStyle.outlineColor || "#000000";
-  $("globalBgBoxCheck").checked = state.globalStyle.bgBox !== false;
+  const gs = state.globalStyle;
+  $("globalFontSel").value = gs.fontFamily || "Heebo";
+  $("globalFontSize").value = gs.fontSize || 28;
+  $("globalFontSizeVal").textContent = `${gs.fontSize || 28}px`;
+  $("globalTextColor").value = gs.color || "#ffffff";
+  $("globalOutlineColor").value = gs.outlineColor || "#000000";
+  $("globalBgBoxCheck").checked = gs.bgBox !== false;
+  if ($("globalBoldCheck")) $("globalBoldCheck").checked = gs.bold === true;
+  if ($("globalItalicCheck")) $("globalItalicCheck").checked = gs.italic === true;
+  if ($("globalUnderlineCheck")) $("globalUnderlineCheck").checked = gs.underline === true;
+  if ($("globalAlignSel")) $("globalAlignSel").value = String(gs.align || 2);
+  const boxed = gs.bgBox !== false;
+  if ($("globalOutlineSize")) $("globalOutlineSize").value = gs.outline ?? (boxed ? 8 : 2.8);
+  if ($("globalShadowSize")) $("globalShadowSize").value = gs.shadow ?? (boxed ? 0 : 1.5);
+  if ($("globalOutlineSizeVal")) $("globalOutlineSizeVal").textContent = String(gs.outline ?? (boxed ? 8 : 2.8));
+  if ($("globalShadowSizeVal")) $("globalShadowSizeVal").textContent = String(gs.shadow ?? (boxed ? 0 : 1.5));
+  if ($("globalMarginL")) $("globalMarginL").value = gs.marginL ?? 60;
+  if ($("globalMarginR")) $("globalMarginR").value = gs.marginR ?? 60;
+  if ($("globalMarginV")) $("globalMarginV").value = gs.marginV ?? 55;
 }
 
 (async function boot() {

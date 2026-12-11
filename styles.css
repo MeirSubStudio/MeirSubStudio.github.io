@@ -441,3 +441,59 @@ kbd {
 #durTimeLbl { text-align: right; }
 .ai-result { unicode-bidi: plaintext; overflow-wrap: anywhere; }
 #aiQuickNotice:empty { display: none; }
+
+/* עיצוב ASS מתקדם */
+.subtitle-advanced-settings { margin-inline-start: 8px; }
+.subtitle-advanced-settings > summary { cursor: pointer; font-size: 0.82rem; opacity: 0.9; }
+.subtitle-advanced-grid { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 8px 0; }
+.style-inline-ctrl { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; }
+.mini-num { width: 62px; background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; color: inherit; padding: 3px 6px; font-size: 0.8rem; }
+
+/* בחירת מודל עם חיפוש וקטלוג */
+.catalog-row { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+.catalog-row input[type="search"] { flex: 1; }
+
+/* תצוגת סדר הניסיון האוטומטי */
+.chain-preview { margin: 10px 0; padding: 10px 12px; border: 1px solid rgba(255,255,255,0.12); border-radius: 12px; background: rgba(255,255,255,0.04); font-size: 0.82rem; }
+.chain-title { font-weight: 700; margin-bottom: 6px; }
+.chain-list { margin: 0; padding-inline-start: 20px; display: grid; gap: 4px; }
+.chain-list .chain-name { font-weight: 600; margin-inline-end: 8px; }
+.chain-list .chain-note { opacity: 0.75; font-size: 0.78rem; }
+.chain-list .chain-skip { opacity: 0.55; }
+
+/* דיווח מעברים בין מודלים */
+.fallback-list { margin: 8px 0 0; padding-inline-start: 18px; display: grid; gap: 4px; font-size: 0.8rem; color: #fcd34d; }
+
+/* תצוגה מקדימה לתיקוני חפיפות */
+.qa-fix-preview { border: 1px solid rgba(251,191,36,0.35); border-radius: 12px; padding: 10px 12px; margin-bottom: 12px; background: rgba(251,191,36,0.06); }
+.qa-fix-preview h4 { margin: 0 0 8px; font-size: 0.9rem; }
+.qa-fix-list { display: grid; gap: 4px; max-height: 220px; overflow: auto; margin-bottom: 8px; }
+.qa-fix-row { display: flex; justify-content: space-between; gap: 10px; font-size: 0.8rem; border-bottom: 1px dashed rgba(255,255,255,0.1); padding-bottom: 3px; }
+
+/* צ'יפ תרגום ברקע */
+.ai-bg-status { position: fixed; bottom: 14px; inset-inline-start: 14px; z-index: 1200; display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 14px; font-size: 0.85rem; max-width: min(480px, 92vw); box-shadow: 0 8px 30px rgba(0,0,0,0.45); }
+.ai-bg-actions { display: flex; align-items: center; gap: 6px; }
+
+/* מחוון פינתי על הווידאו (נראה גם במסך מלא) */
+.ai-video-status { position: absolute; top: 10px; inset-inline-start: 10px; z-index: 60; pointer-events: none; background: rgba(5,8,16,0.66); color: #e5e7eb; border-radius: 999px; padding: 4px 12px; font-size: 0.78rem; backdrop-filter: blur(6px); }
+.ai-video-status.is-done { background: rgba(6,78,59,0.75); color: #d1fae5; }
+
+/* Subtitle direction is determined for each displayed line, not for the whole cue. */
+.sub-live-box > span { display: block; unicode-bidi: isolate; }
+.qa-row { width: 100%; color: inherit; text-align: start; font: inherit; }
+.qa-copy { min-width: 0; }
+.qa-text { display: block; white-space: pre-line; overflow-wrap: anywhere; }
+.compare-panel { align-items: stretch; }
+.compare-panel > button { align-self: start; }
+#aiComparePanel:not(.hidden) { display: grid; gap: 10px; }
+#aiCompareRows { display: grid; gap: 6px; max-height: 330px; overflow: auto; }
+.compare-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.compare-labels > b { font-size: .77rem; overflow-wrap: anywhere; text-align: center; }
+.compare-row { padding: 9px; border: 1px solid var(--border); border-radius: 8px; }
+.compare-source, .compare-dialogue { white-space: pre-line; overflow-wrap: anywhere; margin: 0 0 4px; }
+.compare-source { color: #cbd5e1; font-size: .86rem; }
+.compare-source small { color: #fbbf24; white-space: nowrap; }
+
+.api-key-header { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; }
+.api-key-link { color: #c4b5fd; font-size: .81rem; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.api-key-link:hover, .api-key-link:focus-visible { color: #fde68a; }

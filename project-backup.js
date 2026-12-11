@@ -84,7 +84,9 @@ export function encodeBackupFonts(fonts) {
 }
 
 export function readProjectBackup(p) {
-  if (!isRecord(p) || p.app !== "Meir SubStudio" || ![3, 4].includes(p.version)) reject("סוג או גרסת קובץ");
+  // גרסה 2 היא פורמט הגיבוי של האפליקציה המקורית: אותם שדות מאומתים, ללא assDoc וללא גופנים.
+  // האימות לא הולך ונחלש: כל שדה עובר את אותן בדיקות בדיוק, ורק השדות שלא היו קיימים אז מקבלים ברירת מחדל.
+  if (!isRecord(p) || p.app !== "Meir SubStudio" || ![2, 3, 4].includes(p.version)) reject("סוג או גרסת קובץ");
   if (!Array.isArray(p.cues) || p.cues.length > CUE_MAX) reject("רשימת כתוביות");
   const ids = new Set();
   const cues = p.cues.map((c) => {
@@ -114,13 +116,24 @@ export function readProjectBackup(p) {
     return { id: tr.id, lang: /^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/i.test(lang) ? lang : "und", ext: SUB_TYPES.has(tr.ext) ? tr.ext : "srt",
       title: text(tr.title, 255, "כותרת רצועה"), name: text(tr.name, 255, "שם רצועה"), content: text(tr.content, 16 * 1024 * 1024, "תוכן רצועה") };
   });
+  const globalStyle = { fontFamily: text(global.fontFamily, 128, "שם גופן", "Heebo"), fontSize: Number.isFinite(global.fontSize) ? Math.max(10, Math.min(120, global.fontSize)) : 28,
+    color: hex(global.color, "#ffffff"), outlineColor: hex(global.outlineColor, "#000000"), bgBox: bool(global.bgBox, true),
+    bold: bool(global.bold), italic: bool(global.italic), underline: bool(global.underline) };
+  const numField = (v, lo, hi) => Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : undefined;
+  for (const [key, lo, hi] of [["outline", 0, 10], ["shadow", 0, 10], ["marginL", 0, 500], ["marginR", 0, 500], ["marginV", 0, 500]]) {
+    const v = numField(global[key], lo, hi);
+    if (v !== undefined) globalStyle[key] = v;
+  }
+  if (Number.isInteger(global.align) && global.align >= 1 && global.align <= 9) globalStyle.align = global.align;
   return {
+    version: p.version,
     cues, assDoc, assFonts: p.version === 4 ? decodeFonts(p.assFontsBase64) : [], extraSubTracks,
     subFileName: text(p.subFileName, 512, "שם כתוביות"), expBaseName: text(p.expBaseName, 255, "שם ייצוא", "subtitles_he"),
-    globalStyle: { fontFamily: text(global.fontFamily, 128, "שם גופן", "Heebo"), fontSize: Number.isFinite(global.fontSize) ? Math.max(10, Math.min(120, global.fontSize)) : 28,
-      color: hex(global.color, "#ffffff"), outlineColor: hex(global.outlineColor, "#000000"), bgBox: bool(global.bgBox, true) },
+    globalStyle,
     aiContext: { title: text(ai.title, 2000, "שם סרט"), glossary: text(ai.glossary, 100000, "מילון תרגום"), genre: GENRES.has(ai.genre) ? ai.genre : "natural",
       criticPass: bool(ai.criticPass, true), nikud: bool(ai.nikud), onlyUntranslated: bool(ai.onlyUntranslated, true), autoRtl: bool(ai.autoRtl, true),
+      autoFallback: bool(ai.autoFallback, true), crossProvider: bool(ai.crossProvider), freeLast: bool(ai.freeLast, true),
+      romajiSkip: ["top", "all", "off"].includes(ai.romajiSkip) ? ai.romajiSkip : "top",
       batchSize: ["20", "35", "50"].includes(String(ai.batchSize)) ? String(ai.batchSize) : "35" }
   };
 }

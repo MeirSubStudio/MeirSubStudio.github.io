@@ -154,7 +154,7 @@ function parseSrtOrVtt(text) {
     const stripped = rawBody
       .replace(/\{\\[^}]+\}/g, "")
       .replace(/<\/?(?:i|b|u|font|c)[^>]*>/gi, "")
-      .replace(/[\u202A-\u202E\u200E\u200F]/g, "")
+      .replace(RTL_FORMATTING, "")
       .trim();
 
     if (!stripped) continue;
@@ -182,7 +182,7 @@ function parseSbv(text) {
     if (!tm) continue;
     const start = parseTimeToSec(tm[1]);
     const end = Math.max(start + 0.2, parseTimeToSec(tm[2]));
-    const body = lines.slice(1).join("\n").trim();
+    const body = lines.slice(1).join("\n").replace(RTL_FORMATTING, "").trim();
     if (!body) continue;
     cues.push(createEmptyCue(start, end, body, isHebrewText(body) ? "" : body));
   }
@@ -282,7 +282,7 @@ export function parseAssDocument(text) {
         return "";
       }
       return drawing ? "" : part;
-    }).join("").replace(/\\N|\\n/g, "\n").replace(/\\h/g, " ").trim();
+    }).join("").replace(/\\N|\\n/g, "\n").replace(/\\h/g, " ").replace(RTL_FORMATTING, "").trim();
     cues.push({
       id: uid("cue"), start, end, original: isHebrewText(stripped) ? "" : stripped, text: stripped, style,
       ass: { raw: rawBody, plain: stripped, style: { ...style }, columns: [...eventCols], fields, order: cues.length,
@@ -338,6 +338,8 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
       const lead = body.match(/^(?:\{[^}]*\})+/)?.[0] || "";
       const stable = lead.replace(/\\(?:kf|ko|kt|k)\s*\d+/gi, "").replace(/\\p\d+/gi, "").replace(/\{\s*\}/g, "");
       body = stable + assPlainText(fixRtlMarks ? applyRtlBidiMarks(currentText) : currentText);
+    } else if (fixRtlMarks) {
+      body = markAssDialogue(body);
     }
     if (tags.length) {
       const overrides = `{${tags.join("")}}`;
@@ -358,37 +360,166 @@ export function isIntentionalOverlap(a, b) {
     || /\\(?:pos|move|p[1-9]|k[oft]?\d)/i.test(`${a.ass.raw} ${b.ass.raw}`);
 }
 
-// תיקון פיסוק וטיפוגרפיה עברית תקנית
-export function fixHebrewTypography(text = "") {
-  return String(text || "")
-    .split("\n")
-    .map((line) => {
-      let l = line.trim();
-      l = l.replace(/\s+([,.;:?!])/g, "$1");
-      l = l.replace(/([,.;:?!])([^\s"״'.?!,)\]])/g, (m, p1, p2, offset, full) => {
-        const prev = offset > 0 ? full[offset - 1] : "";
-        if ((p1 === "." || p1 === "," || p1 === ":") && /\d/.test(prev) && /\d/.test(p2)) {
-          return `${p1}${p2}`;
-        }
-        return `${p1} ${p2}`;
-      });
-      l = l.replace(/\.{4,}/g, "...");
-      l = l.replace(/^-([^\s-])/, "- $1");
-      l = l.replace(/\s{2,}/g, " ");
-      return l;
-    })
-    .join("\n")
-    .trim();
+// קבוצת מיקום ויזואלית לזיהוי חפיפות אמיתיות: תחתון / אמצע / עליון לפי יישור ASS (1-9).
+// כתוביות שמוצגות באזורים שונים של המסך (למשל שורה עליונה מול שורה תחתונה) אינן מתנגשות.
+export function subtitlePositionGroup(cue) {
+  const align = Math.min(9, Math.max(1, Number(cue?.style?.align) || 2));
+  return align <= 3 ? "bottom" : align <= 6 ? "middle" : "top";
 }
 
-// הוספת סימני כיוון RTL בטוחים לנגנים חיצוניים (VLC / טלוויזיות)
+const MUSIC_OR_SYMBOLS_ONLY = /^[\s♪♫#~*‿⁀.,:;!?\"'״׳\-–—()»«\d]+$/;
+// Short replies and bracketed sound descriptions can carry meaning. Ignore only empty/symbolic
+// cues, numeric/time-only text, and standalone acronyms that need no translation.
+export function looksUntranslatedEnglish(text) {
+  const t = String(text || "").replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "").trim();
+  return !isHebrewDialogue(t) && !MUSIC_OR_SYMBOLS_ONLY.test(t) && /[A-Za-z]/.test(t)
+    && !/^(?:FBI|CIA|NASA|NATO|UNESCO|NBA|NFL|GPS|USB|Wi-Fi|HDMI|DVD|TV|BBC|CNN|USA|UK)$/.test(t);
+}
+
+// זיהוי שמרני של רומאג'י (הגיית יפנית באותיות לטיניות, למשל שורת ההגייה מעל תרגום השיר).
+// מיקום עליון לבדו אינו מספיק — אנגלית אמיתית יכולה להופיע למעלה. לכן נדרש גם:
+// 3+ מילים לטיניות, בלי מילות יסוד אנגליות, לפחות 80% מילים במבנה הברות יפני (עיצור+תנועה),
+// וסמן יפני מפורש (חלקיק/סיומת) או מספיק מילים קצרות טיפוסיות.
+const ROMAJI_TOKEN = /^(?:(?:[bcdfghjkmnprstvwyz]{1,2})?[aiueo]{1,2}n?)+$/i;
+const ROMAJI_MARKERS = new Set(["no", "wa", "ga", "ni", "de", "mo", "ka", "ne", "yo", "na", "ze", "zo", "sa", "desu", "masu", "da", "nai", "janai", "tai", "koto", "mono", "kimi", "anata", "boku", "ore", "watashi", "atashi", "minna", "mina", "sore", "kore", "are", "doko", "nani", "nan", "naze", "dou", "sono", "kono", "ano", "yoku", "sugoi", "chotto", "motto", "zutto", "kitto", "mou", "mada", "demo", "dakara", "soshite", "ja", "jaa", "mata", "onegai", "arigatou", "gomen", "suman", "daijoubu", "yabai", "suki", "kirai", "hayaku", "osoi", "atsui", "samui", "ookii", "chiisai", "ii", "dame", "hontou", "tabun", "kawaii", "kakkoii", "senpai", "sensei", "chan", "kun", "san", "sama"]);
+const ENGLISH_STOPWORDS = new Set(["the", "a", "an", "and", "or", "but", "if", "of", "at", "by", "for", "with", "about", "into", "through", "during", "before", "after", "above", "below", "to", "from", "up", "down", "in", "out", "on", "off", "over", "under", "again", "then", "once", "here", "there", "when", "where", "why", "how", "all", "any", "both", "each", "few", "more", "most", "other", "some", "such", "nor", "not", "only", "own", "same", "than", "too", "very", "can", "will", "just", "should", "now", "my", "our", "your", "him", "his", "her", "its", "them", "their", "what", "which", "who", "this", "that", "these", "those", "am", "is", "are", "was", "were", "be", "been", "have", "has", "had", "do", "does", "did", "would", "could", "shall", "may", "might", "must", "let", "get", "got", "make", "made", "take", "took", "know", "think", "see", "look", "want", "give", "going", "come", "came", "said", "tell", "told", "well", "like", "right", "wait", "stop", "please", "thanks", "thank", "sorry", "never", "ever", "still", "even", "really", "thing", "things", "way", "back", "much", "many", "first", "last", "good", "bad", "new", "old", "big", "little", "long", "great", "own", "same", "man", "men", "woman", "women", "day", "night", "time", "life", "world", "house", "home", "school", "work", "place", "name", "friend", "friends", "love", "war", "death", "kill", "dead", "die", "blood", "fight", "power", "king", "lord", "god", "girl", "boy", "girls", "boys"]);
+
+export function looksLikeRomaji(text) {
+  const t = String(text || "").trim();
+  if (!t || isHebrewText(t)) return false;
+  const tokens = (t.match(/[A-Za-z]{2,}/g) || []).map((w) => w.toLowerCase());
+  if (tokens.length < 3) return false;
+  if (tokens.some((w) => ENGLISH_STOPWORDS.has(w))) return false;
+  const romajiish = tokens.filter((w) => ROMAJI_TOKEN.test(w));
+  if (romajiish.length / tokens.length < 0.8) return false;
+  const markers = tokens.filter((w) => ROMAJI_MARKERS.has(w)).length;
+  const avgLen = tokens.reduce((s, w) => s + w.length, 0) / tokens.length;
+  return markers >= 1 || (tokens.length >= 5 && avgLen <= 4.5);
+}
+
+const normForCompare = (s) => String(s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
+
+// שורה שה"תורגמה" אבל נשארה זהה למקור האנגלי — סימן שהתרגום לא הוחל בפועל.
+export function isUnchangedTranslation(cue) {
+  const orig = normForCompare(cue?.original);
+  const curr = normForCompare(cue?.text);
+  return Boolean(orig && curr && orig === curr && looksUntranslatedEnglish(cue?.text));
+}
+
+// תכנון תיקוני חפיפה קצרים בלבד (ברירת מחדל: עד 0.12 שנ׳), מבלי לשנות את המערך.
+// סורק את כל הזוגות (לא רק שורות סמוכות) ומתחשב במיקום על המסך ובחפיפות ASS מכוונות.
+// חפיפות ארוכות נשמרות לבדיקה ידנית — הן עלולות להיות דיאלוג או כתובית מכוונת.
+export function planOverlapFixes(cues, { maxAutoOverlap = 0.12 } = {}) {
+  const sorted = (Array.isArray(cues) ? cues : []).slice().sort((a, b) => a.start - b.start);
+  const ends = sorted.map((c) => c.end);
+  const fixes = [];
+  const preserved = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const a = sorted[i];
+    for (let j = i + 1; j < sorted.length && sorted[j].start < ends[i] - 0.01; j++) {
+      const b = sorted[j];
+      if (subtitlePositionGroup(a) !== subtitlePositionGroup(b) || isIntentionalOverlap(a, b)) continue;
+      const overlap = ends[i] - b.start;
+      if (overlap > 0 && overlap <= maxAutoOverlap + 1e-9) {
+        const newEnd = Math.max(a.start + 0.2, b.start - 0.04);
+        if (newEnd < ends[i] - 0.005) {
+          fixes.push({ cueId: a.id, index: i, withId: b.id, withIndex: j, oldEnd: ends[i], newEnd, text: String(a.text || a.original || "").slice(0, 60) });
+          ends[i] = newEnd;
+        }
+      } else if (overlap > maxAutoOverlap + 1e-9) {
+        preserved.push({ cueId: a.id, index: i, withId: b.id, withIndex: j, overlap: Number(overlap.toFixed(2)) });
+      }
+    }
+  }
+  return { fixes, preserved };
+}
+
+// Store Hebrew in logical order. Presentation-only marks never go into edited text.
+const RTL_FORMATTING = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+const HEBREW_WORDS = /[\u05D0-\u05EA\u05EF-\u05F2\uFB1D-\uFB4F]+/g;
+const firstLetter = (value) => value.match(/\p{L}/u)?.[0] || "";
+const isHebrewLetter = (s) => /[\u05D0-\u05EA\u05EF-\u05F2\uFB1D-\uFB4F]/.test(s);
+export function isHebrewDialogue(text) {
+  const s = String(text || "");
+  const words = s.normalize("NFC").replace(/[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]/g, "").match(HEBREW_WORDS) || [];
+  // Allow Hebrew dialogue to begin with a number or a short Latin name/acronym.
+  // Do not force an English paragraph containing one Hebrew word into RTL.
+  if (!words.length) return false;
+  if (isHebrewLetter(firstLetter(s))) return true;
+  const latin = s.match(/[A-Za-z]+/g) || [];
+  if (words.length === 1 && latin.length === 1 && /^[A-Z]{2,8}$/.test(latin[0])) return true;
+  return words.length >= 2 && latin.length <= words.length;
+}
+
+export function cueDisplayDirection(line, paragraph = line) {
+  return isHebrewDialogue(line) || (!firstLetter(line) && isHebrewDialogue(paragraph)) ? "rtl" : "auto";
+}
+
+export function fixHebrewTypography(text = "") {
+  return String(text || "").replace(/\r\n?/g, "\n").split("\n").map((line) => {
+    if (!isHebrewDialogue(line) || /\{\\[^}]*\}|<\/?[a-z][^>]*>/i.test(line)) return line;
+    let l = line.replace(RTL_FORMATTING, "").trim();
+    // Only fix an unambiguous leading sentence end placed before Hebrew text.
+    // Leave leading ellipsis (interrupted speech), standalone symbols, and already punctuated lines alone.
+    l = l.replace(/^(-\s+)?(\.(?!\.)|[!?]{1,3})[ \t]*([\u05D0-\u05EA][\s\S]*?)(["״'»”\])}]+)?$/u,
+      (all, speaker = "", mark, body, closing = "") => /[.!?…]$/.test(body.trimEnd()) ? all : `${speaker}${body.trimEnd()}${mark}${closing}`);
+    // Do not alter decimal points, timestamps, URLs, email addresses or Latin acronyms/versions.
+    l = l.replace(/(?:https?:\/\/|www\.)[^\s<>]+|[^\s<>@]+@[^\s<>@]+|[ \t]+([,.;:?!])|([,.;:?!])(?=[\u05D0-\u05EA])/gi,
+      (match, before, after) => before || (after ? `${after} ` : match));
+    l = l.replace(/^-([^\s\d-])/, "- $1");
+    return l;
+  }).join("\n");
+}
+
+const applyDirection = (line, plain, paragraph) => {
+  if (cueDisplayDirection(plain, paragraph) !== "rtl") return line;
+  // libass may ignore an initial RLM when picking the base direction of Latin-first text.
+  // Set an explicit RTL embedding, anchor neutral punctuation at each end, and close the embedding.
+  // This is presentation only, with no visual reversal of Hebrew, numbers or Latin tokens.
+  return `\u202B\u200F${line.replace(RTL_FORMATTING, "")}\u200F\u202C`;
+};
 export function applyRtlBidiMarks(text = "") {
-  const RLE = "\u202B";
-  const PDF = "\u202C";
-  return String(text || "")
-    .split("\n")
-    .map((line) => (isHebrewText(line) ? `${RLE}${line}${PDF}` : line))
-    .join("\n");
+  const source = String(text || "");
+  return source.split(/\r?\n/).map((line) => line.trim() ? applyDirection(line, line, source) : line).join("\n");
+}
+
+function markAssDialogue(raw) {
+  // Keep vector instructions out of the bidi transform. Some renderers treat even invisible
+  // Unicode controls as drawing tokens, so leave uncommon mixed drawing/text events untouched.
+  if (/\{[^}]*\\p[1-9]\d*[^}]*\}/i.test(raw)) return raw;
+  const lines = raw.split(/(\\[Nn])/g);
+  const visible = lines.map((line, i) => i % 2 ? "\n" : line.replace(/\{[^}]*\}/g, "").replace(/\\h/g, " "));
+  const paragraph = visible.join("");
+  let needsWholeLayout = false;
+  const marked = lines.map((line, i) => {
+    if (i % 2 || !visible[i].trim() || cueDisplayDirection(visible[i], paragraph) !== "rtl") return line;
+    const lead = line.match(/^(?:\{[^}]*\})+/)?.[0] || "";
+    const body = line.slice(lead.length);
+    needsWholeLayout ||= /\{[^}]*\\[^}]+\}/.test(body);
+    return lead + applyDirection(body, visible[i], paragraph);
+  }).join("");
+  if (!needsWholeLayout) return marked;
+  // In libass, conventional encodings apply bidi separately at style boundaries.
+  // -1 selects whole-text bidi so a styled Latin token doesn't detach from its Hebrew sentence.
+  // Limit this override to styled RTL events; keep placement, timing and the original style tags.
+  const encoding = "\\fe-1";
+  const updated = marked.replace(/\{[^}]*\}/g, (block) => {
+    if (!/\\(?:r|fe\s*-?\d+)/i.test(block) || /\\fe-1\s*\}$/.test(block)) return block;
+    return block.slice(0, -1) + encoding + "}";
+  });
+  return updated.startsWith(`{${encoding}}`) ? updated : `{${encoding}}${updated}`;
+}
+
+export function subtitleReadingLimit(genre) { return genre === "kids" ? 13 : 17; }
+export function countSubtitleChars(value) {
+  return [...String(value || "").replace(/\{\\[^}]*\}|<\/?(?:i|b|u|font|c)[^>]*>/gi, "")
+    .replace(RTL_FORMATTING, "").replace(/[\p{M}\r\n]/gu, "")].length;
+}
+export function cueReadingMetrics(text, duration, genre) {
+  const lines = String(text || "").trim().split(/\r?\n/).map((line) => countSubtitleChars(line.trim()));
+  const figures = lines.reduce((sum, n) => sum + n, 0);
+  const cps = figures / Math.max(0.01, duration);
+  return { cps, maxCps: subtitleReadingLimit(genre), lines: lines.length, maxLine: Math.max(...lines) };
 }
 
 // שבירת שורות חכמה ומאוזנת (עד ~42 תווים בשורה)
@@ -437,12 +568,13 @@ export function exportToSrt(cues, { useOriginal = false, fixRtlMarks = true } = 
 }
 
 // ייצוא ל-VTT
-export function exportToVtt(cues, { useOriginal = false } = {}) {
+export function exportToVtt(cues, { useOriginal = false, fixRtlMarks = true } = {}) {
   const body = cues
     .slice()
     .sort((a, b) => a.start - b.start)
     .map((cue) => {
       let text = useOriginal ? (cue.original || cue.text) : (cue.text || cue.original);
+      if (!useOriginal && fixRtlMarks) text = applyRtlBidiMarks(text);
       if (!useOriginal && cue.style?.italic) text = `<i>${text}</i>`;
       if (!useOriginal && cue.style?.bold) text = `<b>${text}</b>`;
       return `${formatVttTime(cue.start)} --> ${formatVttTime(cue.end)}\n${text}\n`;
@@ -461,8 +593,16 @@ export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRt
   const outlineCol = hasBox ? "&H66000000" : hexToAssColor(globalStyle.outlineColor || "#000000", "00");
   const backCol = "&H80000000";
   const borderStyle = hasBox ? 3 : 1;
-  const outlineSize = hasBox ? 8 : 2.8;
-  const shadowSize = hasBox ? 0 : 1.5;
+  const clampNum = (v, lo, hi, fallback) => Number.isFinite(Number(v)) ? Math.max(lo, Math.min(hi, Number(v))) : fallback;
+  const outlineSize = clampNum(globalStyle.outline, 0, 10, hasBox ? 8 : 2.8);
+  const shadowSize = clampNum(globalStyle.shadow, 0, 10, hasBox ? 0 : 1.5);
+  const gBold = globalStyle.bold ? 1 : 0;
+  const gItalic = globalStyle.italic ? 1 : 0;
+  const gUnderline = globalStyle.underline ? 1 : 0;
+  const gAlign = Math.min(9, Math.max(1, Math.round(Number(globalStyle.align) || 2)));
+  const marginL = clampNum(globalStyle.marginL, 0, 500, 60);
+  const marginR = clampNum(globalStyle.marginR, 0, 500, 60);
+  const marginV = clampNum(globalStyle.marginV, 0, 500, 55);
 
   const header = [
     "[Script Info]",
@@ -475,7 +615,7 @@ export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRt
     "",
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    `Style: Default,${font},${fontSize},${primaryCol},&H000000FF,${outlineCol},${backCol},0,0,0,0,100,100,0,0,${borderStyle},${outlineSize},${shadowSize},2,60,60,55,177`,
+    `Style: Default,${font},${fontSize},${primaryCol},&H000000FF,${outlineCol},${backCol},${gBold},${gItalic},${gUnderline},0,100,100,0,0,${borderStyle},${outlineSize},${shadowSize},${gAlign},${marginL},${marginR},${marginV},177`,
     "",
     "[Events]",
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
@@ -489,10 +629,11 @@ export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRt
       const st = cue.style || {};
       const tags = [];
       if (!useOriginal) {
-        if (st.align && Number(st.align) !== 2) tags.push(`\\an${st.align}`);
-        if (st.bold) tags.push("\\b1");
-        if (st.italic) tags.push("\\i1");
-        if (st.underline) tags.push("\\u1");
+        // יישור 2 הוא ברירת המחדל של האפליקציה, ולכן רק שורה שהועברה במפורש נועצת תג מיקום משלה
+        if (st.align && Number(st.align) !== 2 && Number(st.align) !== gAlign) tags.push(`\\an${st.align}`);
+        if (st.bold && !gBold) tags.push("\\b1");
+        if (st.italic && !gItalic) tags.push("\\i1");
+        if (st.underline && !gUnderline) tags.push("\\u1");
         if (st.color && st.color.toLowerCase() !== (globalStyle.color || "#ffffff").toLowerCase()) {
           tags.push(`\\c${hexToAssColor(st.color, "")}&`);
         }
@@ -510,43 +651,59 @@ export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRt
 }
 
 // ניתוח בקרת איכות (מבקר כתוביות)
-export function analyzeSubtitlesQa(cues) {
+export function analyzeSubtitlesQa(cues, { genre = "natural", romajiSkip = "top" } = {}) {
   const issues = [];
   let maxCps = 0;
   let untranslated = 0;
   let overlaps = 0;
 
-  cues.forEach((cue, i) => {
+  const sorted = (Array.isArray(cues) ? cues : []).slice().sort((a, b) => a.start - b.start);
+
+  sorted.forEach((cue, i) => {
     const dur = Math.max(0.01, cue.end - cue.start);
     const txt = (cue.text || "").trim();
-    const charCount = txt.replace(/\n/g, "").length;
-    const cps = charCount / dur;
-    if (cps > maxCps) maxCps = cps;
+    const { cps, maxCps: readingLimit, lines, maxLine } = cueReadingMetrics(txt, dur, genre);
+    const keptRomaji = romajiSkip !== "off" && (romajiSkip === "all" || subtitlePositionGroup(cue) === "top") && looksLikeRomaji(txt);
+    if (!keptRomaji && cps > maxCps) maxCps = cps;
 
     const cueIssues = [];
     if (!txt) cueIssues.push("שורה ריקה");
-    else if (!isHebrewText(txt) && /[A-Za-z]{3,}/.test(txt)) {
+    else if (!keptRomaji && isUnchangedTranslation(cue)) {
+      untranslated++;
+      cueIssues.push("הטקסט עדיין זהה למקור האנגלי");
+    } else if (!keptRomaji && looksUntranslatedEnglish(txt)) {
       untranslated++;
       cueIssues.push("טרם תורגמה לעברית");
     }
-    if (cps > 22) cueIssues.push(`קצב קריאה מהיר מדי (${cps.toFixed(1)} תווים/שנ׳)`);
-    if (dur < 0.7) cueIssues.push(`משך קצר מדי (${dur.toFixed(2)} שנ׳)`);
-    if (dur > 7.5) cueIssues.push(`משך ארוך מדי (${dur.toFixed(1)} שנ׳)`);
-    const lines = txt.split("\n");
-    if (lines.length > 2) cueIssues.push(`יותר מ-2 שורות (${lines.length})`);
-    if (lines.some((l) => l.length > 44)) cueIssues.push("שורה ארוכה מ-44 תווים");
-    if (i > 0 && cue.start < cues[i - 1].end - 0.01 && !isIntentionalOverlap(cues[i - 1], cue)) {
-      overlaps++;
-      cueIssues.push(`חפיפת זמן עם שורה #${i}`);
+    if (!keptRomaji && cps > readingLimit) cueIssues.push(`קריאה מהירה (${cps.toFixed(1)} תווים לשנייה; יעד ${readingLimit})`);
+    if (!keptRomaji && dur < 0.7) cueIssues.push(`משך קצר מדי (${dur.toFixed(2)} שנ׳)`);
+    if (!keptRomaji && dur > 7.5) cueIssues.push(`משך ארוך מדי (${dur.toFixed(1)} שנ׳)`);
+    if (!keptRomaji && lines > 2) cueIssues.push(`יותר מ-2 שורות (${lines})`);
+    if (!keptRomaji && maxLine > 42) cueIssues.push("שורה ארוכה מ-42 תווים");
+    if (isHebrewDialogue(txt) && fixHebrewTypography(txt) !== txt) cueIssues.push("כדאי לבדוק רווחים או מיקום פיסוק");
+
+    // חפיפה אמיתית היא רק בין כתוביות שמוצגות באותו אזור על המסך.
+    // הסריקה אחורה מכסה גם שורות לא סמוכות (חפיפה ארוכה שמכסה כמה שורות),
+    // ומדלגת על חפיפות ASS מכוונות (שכבות, מיקומים, קריוקי).
+    for (let k = i - 1; k >= 0 && k >= i - 60; k--) {
+      const prev = sorted[k];
+      // שורה קודמת שכבר הסתיימה אינה חופפת; שורות קודמות עוד יותר עשויות להיות ארוכות, לכן ממשיכים לסרוק
+      if (prev.end > cue.start + 0.01
+        && subtitlePositionGroup(prev) === subtitlePositionGroup(cue)
+        && !isIntentionalOverlap(prev, cue)) {
+        overlaps++;
+        cueIssues.push(`חפיפת זמן באותו מיקום עם שורה #${k + 1}`);
+        break;
+      }
     }
 
     if (cueIssues.length) {
-      issues.push({ index: i, cueId: cue.id, start: cue.start, text: txt, cps: Number(cps.toFixed(1)), reasons: cueIssues });
+      issues.push({ index: i, cueId: cue.id, start: cue.start, text: txt, original: cue.original || "", cps: Number(cps.toFixed(1)), reasons: cueIssues });
     }
   });
 
   return {
-    total: cues.length,
+    total: sorted.length,
     untranslated,
     overlaps,
     maxCps: Number(maxCps.toFixed(1)),

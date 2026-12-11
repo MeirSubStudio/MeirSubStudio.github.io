@@ -1,5 +1,5 @@
 const CACHE_PREFIX = `MeirSubStudio:${self.registration.scope}:`;
-const CACHE_NAME = `${CACHE_PREFIX}v1.5`;
+const CACHE_NAME = `${CACHE_PREFIX}v1.7.1`;
 const ASSETS = [
   "./", "./index.html", "./styles.css", "./app.js", "./storage-db.js", "./subtitle-engine.js",
   "./translator-engine.js", "./mkv-exporter.js", "./ass-preview.js", "./media-controls.js", "./project-backup.js", "./manifest.json", "./icon.svg",

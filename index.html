@@ -81,6 +81,9 @@
           <div id="activeSubDisplay" class="sub-live-captions hidden"></div>
         </div>
 
+        <!-- מחוון תרגום פינתי על הווידאו: נראה גם במסך מלא, לא חוסם ולא מכסה את הצפייה -->
+        <div id="aiVideoStatus" class="ai-video-status hidden" role="status"></div>
+
         <!-- חלון עריכה צף ישירות על הסרטון כשעוצרים לערוך -->
         <div id="onVideoEditor" class="on-video-editor glass hidden" role="dialog" aria-label="עריכת כתובית חיה על הסרטון">
           <div class="ove-top-bar">
@@ -218,6 +221,9 @@
             <span class="qs-label">גופן:</span>
             <select id="globalFontSel" class="compact-select">
               <option value="Heebo" selected>Heebo</option>
+              <option value="Narkisim">Narkisim (קלאסי לכתוביות)</option>
+              <option value="David">David</option>
+              <option value="FrankRuehl">FrankRuehl</option>
               <option value="Rubik">Rubik</option>
               <option value="Assistant">Assistant</option>
               <option value="Arial">Arial</option>
@@ -234,6 +240,40 @@
             <label class="qs-check" title="תיבת רקע כהה מאחורי הכתובית">
               <input type="checkbox" id="globalBgBoxCheck" checked /> רקע כהה
             </label>
+            <details class="subtitle-advanced-settings">
+              <summary>⚙️ עיצוב מתקדם (ASS)</summary>
+              <div class="subtitle-advanced-grid">
+                <label class="qs-check" title="Bold — מודגש"><input type="checkbox" id="globalBoldCheck" /> מודגש</label>
+                <label class="qs-check" title="Italic — נטוי"><input type="checkbox" id="globalItalicCheck" /> נטוי</label>
+                <label class="qs-check" title="Underline — קו תחתון"><input type="checkbox" id="globalUnderlineCheck" /> קו תחתון</label>
+                <label class="style-inline-ctrl" title="עובי המתאר בייצוא ASS; עם רקע כהה זה הריפוד של התיבה">
+                  מתאר <input type="range" id="globalOutlineSize" min="0" max="10" step="0.1" value="8" class="mini-range" />
+                  <span id="globalOutlineSizeVal" class="mono-mini">8</span>
+                </label>
+                <label class="style-inline-ctrl" title="צל בייצוא ASS">
+                  צל <input type="range" id="globalShadowSize" min="0" max="10" step="0.5" value="0" class="mini-range" />
+                  <span id="globalShadowSizeVal" class="mono-mini">0</span>
+                </label>
+                <label class="style-inline-ctrl" title="מיקום ברירת המחדל של הכתוביות על המסך">
+                  מיקום
+                  <select id="globalAlignSel" class="compact-select">
+                    <option value="1">תחתון שמאל</option>
+                    <option value="2" selected>תחתון מרכז</option>
+                    <option value="3">תחתון ימין</option>
+                    <option value="4">אמצע שמאל</option>
+                    <option value="5">אמצע מרכז</option>
+                    <option value="6">אמצע ימין</option>
+                    <option value="7">עליון שמאל</option>
+                    <option value="8">עליון מרכז</option>
+                    <option value="9">עליון ימין</option>
+                  </select>
+                </label>
+                <label class="style-inline-ctrl" title="שוליים שמאל בייצוא ASS (0-500)">שול שמאל <input type="number" id="globalMarginL" min="0" max="500" step="1" value="60" class="mini-num" /></label>
+                <label class="style-inline-ctrl" title="שוליים ימין בייצוא ASS (0-500)">שול ימין <input type="number" id="globalMarginR" min="0" max="500" step="1" value="60" class="mini-num" /></label>
+                <label class="style-inline-ctrl" title="שוליים אנכיים בייצוא ASS (0-500)">שול אנכי <input type="number" id="globalMarginV" min="0" max="500" step="1" value="55" class="mini-num" /></label>
+              </div>
+              <p class="muted small-note">המתאר, הצל והשוליים נכתבים לסגנון ברירת המחדל בקובץ ASS המיוצא. גופנים כמו Narkisim מוצגים בתצוגה רק אם הם מותקנים במחשב; אחרת מוצג גופן חלופי, ובנגן שבו הגופן מותקן הוא יוצג כראוי. שורות שיובאו מקובץ ASS שומרות את העיצוב המקורי שלהן.</p>
+            </details>
           </div>
           <div id="videoTrackSummary" class="qs-meta muted">אין קובץ וידאו טעון</div>
         </div>
@@ -280,14 +320,14 @@
   <div id="aiTranslateModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="תרגום AI חכם">
     <div class="modal-box glass modal-lg">
       <div class="modal-header">
-        <h3>✨ מנוע תרגום AI לעברית קולנועית מושלמת</h3>
+        <h3>✨ תרגום כתוביות לעברית</h3>
         <button type="button" class="icon-btn" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-grid-2">
           <div class="form-group">
             <label for="aiContextTitle">שם הסרט / הסדרה (להבנת ההקשר והעולם)</label>
-            <input type="text" id="aiContextTitle" class="input-glass" placeholder="למשל: Breaking Bad S03E04 / Cyberpunk Edgerunners" />
+            <input type="text" id="aiContextTitle" class="input-glass" maxlength="500" placeholder="למשל: Breaking Bad S03E04 / Cyberpunk Edgerunners" />
           </div>
           <div class="form-group">
             <label for="aiContextGenre">ז'אנר וטון דיבור</label>
@@ -297,20 +337,22 @@
               <option value="drama">🎭 דרמה / מתח רציני ומוקפד</option>
               <option value="scifi">🛸 מדע בדיוני / פנטזיה / אנימה</option>
               <option value="doc">📚 תיעודי / מדעי / שפה גבוהה ונקייה</option>
-              <option value="kids">🧸 לכל המשפחה / שפה נקייה ללא גסויות</option>
+              <option value="kids">🧸 לכל המשפחה / שפה קצרה וברורה</option>
             </select>
           </div>
         </div>
 
         <div class="form-group">
-          <label for="aiGlossaryInput">מילון דמויות, מגדרים ומונחים קבועים (קריטי לזכר/נקבה בעברית!)</label>
-          <textarea id="aiGlossaryInput" rows="3" class="input-glass" placeholder="לדוגמה:&#10;Walter = וולטר (זכר)&#10;Skyler = סקיילר (נקבה)&#10;Choom = צ'ום / אחי (סלנג)&#10;Shinigami = שיניגאמי"></textarea>
+          <label for="aiGlossaryInput">מילון שמות, מגדרים ומונחים קבועים (אופציונלי)</label>
+          <textarea id="aiGlossaryInput" rows="3" maxlength="12000" class="input-glass" placeholder="לדוגמה:&#10;Walter = וולטר (זכר)&#10;Skyler = סקיילר (נקבה)&#10;Choom = צ'ום / אחי (סלנג)&#10;Shinigami = שיניגאמי"></textarea>
         </div>
+
+        <p class="small-note muted">שם היצירה והמילון נשלחים למודל יחד עם טקסט הכתוביות. אם החשבון בשכבה החינמית של Gemini, הטקסט עשוי לשמש לשיפור השירות. אל תשלח חומר פרטי או חסוי.</p>
 
         <div class="toggle-grid">
           <label class="toggle-card">
             <input type="checkbox" id="aiCheckCriticPass" checked />
-            <span>🧐 <strong>מצב מבקר כתוביות:</strong> ניסוח טבעי, סלנג מדויק, שמירה על אורך קריא (CPS ≤ 20) ופיסוק מוקפד</span>
+            <span>🧐 <strong>בדיקה באותה בקשה:</strong> בדוק שוב ניבים, מגדר, שמות ופיסוק לפני החזרת התרגום. אין קריאת תיקון נפרדת</span>
           </label>
           <label class="toggle-card">
             <input type="checkbox" id="aiCheckNikud" />
@@ -322,7 +364,7 @@
           </label>
           <label class="toggle-card">
             <input type="checkbox" id="aiCheckAutoRtl" checked />
-            <span>🔁 <strong>תיקון אוטומטי של פיסוק ודיאלוגים</strong> (מקפי דוברים ומרכאות תקניות)</span>
+            <span>🔁 <strong>תיקון פיסוק בעברית</strong> (רווחים ותיקון שמרני של סימן סוף משפט שהופיע בהתחלה)</span>
           </label>
         </div>
 
@@ -330,9 +372,9 @@
           <div class="form-group">
             <label for="aiBatchSize">גודל אצווה (שורות בבקשה)</label>
             <select id="aiBatchSize" class="input-glass">
-              <option value="20">20 שורות (דיוק מקסימלי)</option>
-              <option value="35" selected>35 שורות (מאוזן ומהיר — מומלץ)</option>
-              <option value="50">50 שורות (מהיר מאוד)</option>
+              <option value="20">20 שורות (פחות שורות לפרש בכל תשובה)</option>
+              <option value="35" selected>35 שורות (ברירת מחדל)</option>
+              <option value="50">50 שורות (פחות בקשות בפרויקט גדול)</option>
             </select>
           </div>
           <div class="form-group">
@@ -346,18 +388,80 @@
           </div>
         </div>
 
+        <div class="form-grid-2" style="margin-top:10px;">
+          <div class="form-group">
+            <label for="aiRomajiSkip">שורות הגייה יפנית (רומאג'י באותיות לטיניות)</label>
+            <select id="aiRomajiSkip" class="input-glass">
+              <option value="top" selected>דלג על רומאג'י בשורות עליונות (מומלץ)</option>
+              <option value="all">דלג על רומאג'י בכל מיקום</option>
+              <option value="off">אל תדלג — תרגם הכול</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>שחזור שורות רומאג'י שכבר תורגמו</label>
+            <button type="button" id="btnRestoreRomaji" class="btn btn-sm btn-glass">↩️ שחזר שורות רומאג'י למקור</button>
+          </div>
+        </div>
+        <p class="small-note muted">הזיהוי שמרני: מיקום עליון לבדו אינו מספיק — השורה חייבת גם להיראות כמו הגיית יפנית (הברות עיצור+תנועה וסמנים יפניים), כך שאנגלית אמיתית לא מדולגת. השורות המדולגות נשארות בדיוק כפי שהן: טקסט, עיצוב ותזמון ללא שינוי. הדילוג גם חוסך קריאות API ומכסה.</p>
+
         <div class="form-group" id="aiQuickModelRow">
           <label for="aiModelQuick">מודל לתרגום</label>
+          <div class="catalog-row">
+            <input type="search" id="aiModelSearch" class="input-glass" placeholder="🔍 חפש מודל ברשימה..." autocomplete="off" />
+            <button type="button" id="btnLoadModelsQuick" class="btn btn-xs btn-glass" title="טען את רשימת המודלים העדכנית מה-API הרשמי של הספק">🔄 טען רשימת מודלים מהספק</button>
+          </div>
           <select id="aiModelQuick" class="input-glass" dir="ltr"></select>
           <label id="aiModelCustomLabel" for="aiModelCustom" class="hidden">מזהה מודל מותאם אישית</label>
           <input id="aiModelCustom" class="input-glass hidden" dir="ltr" spellcheck="false" maxlength="160" autocomplete="off" />
+          <span id="aiCatalogStatus" class="small-note muted" role="status"></span>
         </div>
         <p id="aiQuickNotice" class="small-note muted" role="status"></p>
-        <p class="small-note muted">בדיקה ותרגום נשלחים לספק הנבחר ועשויים להיספר במכסה או לעלות כסף. לא מתבצע מעבר אוטומטי לספק או למודל אחר.</p>
+
+        <div class="toggle-grid">
+          <label class="toggle-card">
+            <input type="checkbox" id="aiCheckAutoFallback" />
+            <span>⤵️ <strong>מעבר אוטומטי כשמודל נכשל (כבוי כברירת מחדל):</strong> המעבר מנסה רק מודלים שתועדו כמתאימים לשכבה החינמית אצל אותו ספק, אבל אם החשבון שלך מחויב בתשלום, המעבר עלול לחייב אותו. סמן רק אם החשבון שלך בשכבה החינמית — או אם אתה מאשר במפורש חיוב אפשרי. בלי הסימון, כשל במודל עוצר את התרגום עם הסבר ולא עובר למודל אחר.</span>
+          </label>
+          <label class="toggle-card">
+            <input type="checkbox" id="aiCheckCrossProvider" />
+            <span>🌐 <strong>אפשר מעבר גם לספקים אחרים:</strong> לאחר שאופציות הספק הנבחר נגמרו, נסה גם ספקים אחרים שיש להם מפתח שמור אצלך. הכתוביות יישלחו גם לספקים האלה.</span>
+          </label>
+          <label class="toggle-card">
+            <input type="checkbox" id="aiCheckFreeLast" checked />
+            <span>🆓 <strong>ניסיון אחרון בתרגום מכונה חינמי:</strong> אם כל הדגמים נכשלו ואישרת מעבר בין ספקים, נסה את התרגום הבסיסי החינמי של Google (איכות נמוכה יותר, ללא מפתח).</span>
+          </label>
+        </div>
+        <div id="aiChainPreview" class="chain-preview" aria-live="polite"></div>
+        <p class="small-note muted">בדיקה ותרגום נשלחים לספק הנבחר ועשויים להיספר במכסה או לעלות כסף. המעבר האוטומטי עובר רק למודלים שתועדו כחינמיים, מדווח על כל מעבר, ואינו עובר למודל אחר בלי הסימון המפורש. התרגום ממשיך גם כשהחלון סגור — תוכל לצפות בווידאו תוך כדי, ומחוון קטן על הנגן יראה את ההתקדמות ואת הסיום.</p>
         <div class="btn-row">
           <button type="button" id="btnQuickAiTest" class="btn btn-sm btn-glass">בדוק את המודל הנבחר</button>
           <span id="aiQuickResult" class="small-note ai-result" role="status"></span>
         </div>
+
+        <section class="panel-section compare-panel">
+          <h4>השוואת מודלים על קטע קצר</h4>
+          <p class="small-note muted">השווה עד שש כתוביות מאותה נקודת צפייה, בלי לשנות את הפרויקט. אפשר לבחור מודל אחר גם אצל ספק אחר. הקטע נשלח רק בלחיצה על "שלח לשני המודלים"; כל בקשה עשויה לצרוך מכסה או לעלות כסף.</p>
+          <button type="button" id="btnPrepareAiCompare" class="btn btn-sm btn-glass">בחר דוגמה מנקודת הצפייה</button>
+          <div id="aiComparePanel" class="hidden">
+            <p id="aiCompareCaption" class="small-note muted"></p>
+            <div class="form-grid-2">
+              <div class="form-group"><label for="aiCompareProvider">ספק למודל ב׳</label>
+                <select id="aiCompareProvider" class="input-glass"><option value="gemini">Gemini</option><option value="openrouter">OpenRouter</option><option value="groq">Groq</option></select>
+              </div>
+              <div class="form-group"><label for="aiCompareModel">מזהה מודל ב׳</label>
+                <input id="aiCompareModel" class="input-glass" dir="ltr" placeholder="בחר מהרשימה או הזן מזהה" maxlength="160" list="aiCompareModelsList" autocomplete="off" />
+                <datalist id="aiCompareModelsList"></datalist>
+              </div>
+            </div>
+            <div class="compare-columns compare-labels"><b id="aiCompareChosen" dir="ltr"></b><b id="aiCompareSecond" dir="ltr"></b></div>
+            <div id="aiCompareRows"></div>
+            <div class="btn-row">
+              <button type="button" id="btnRunAiCompare" class="btn btn-sm btn-primary">שלח לשני המודלים</button>
+              <button type="button" id="btnStopAiCompare" class="btn btn-sm btn-glass hidden">עצור השוואה</button>
+            </div>
+            <p id="aiCompareStatus" class="small-note" role="status"></p>
+          </div>
+        </section>
 
         <!-- סרגל התקדמות תרגום -->
         <div id="aiProgressBox" class="progress-panel hidden">
@@ -367,6 +471,7 @@
           </div>
           <div class="progress-track"><div id="aiProgressFill" class="progress-fill"></div></div>
           <div id="aiProgressLog" class="muted small-note"></div>
+          <ul id="aiFallbackList" class="fallback-list hidden"></ul>
         </div>
       </div>
       <div class="modal-footer">
@@ -387,11 +492,21 @@
         <button type="button" class="icon-btn" data-close-modal="qaModal">✕</button>
       </div>
       <div class="modal-body">
+        <p id="qaTarget" class="small-note muted"></p>
         <div id="qaStatsBar" class="qa-stats-grid"></div>
         <div class="btn-row" style="margin:12px 0;">
           <button type="button" id="btnQaFixOverlaps" class="btn btn-sm btn-primary">🛠️ תקן אוטומטית חפיפות זמנים</button>
-          <button type="button" id="btnQaFixPunct" class="btn btn-sm btn-accent">🛠️ תקן פיסוק, רווחים ומרכאות בכל הקובץ</button>
+          <button type="button" id="btnQaFixPunct" class="btn btn-sm btn-accent">🛠️ תקן פיסוק ורווחים בשורות עברית</button>
           <button type="button" id="btnQaWrapLines" class="btn btn-sm btn-glass">↩️ פצל שורות ארוכות (עד 42 תווים)</button>
+        </div>
+        <div id="qaFixPreview" class="qa-fix-preview hidden">
+          <h4>🛠️ הצעות תיקון לחפיפות קצרות (עד 0.12 שנ׳) — שום דבר לא משתנה לפני שמאשרים</h4>
+          <div id="qaFixList" class="qa-fix-list"></div>
+          <p id="qaFixPreservedNote" class="small-note muted"></p>
+          <div class="btn-row">
+            <button type="button" id="btnQaApplyFixes" class="btn btn-sm btn-primary">✔ אשר והחל</button>
+            <button type="button" id="btnQaCancelFixes" class="btn btn-sm btn-glass">בטל</button>
+          </div>
         </div>
         <div id="qaIssueList" class="qa-list"></div>
       </div>
@@ -420,13 +535,13 @@
             <div class="form-group">
               <label class="toggle-card compact-toggle">
                 <input type="checkbox" id="expFixRtlMarks" checked />
-                <span>תיקון סימני פיסוק RTL ל-VLC וטלוויזיות (מומלץ ל-SRT)</span>
+                <span>הוסף סימני כיוון RTL לכתוביות בעברית (מומלץ; אפשר לכבות לפי הנגן)</span>
               </label>
             </div>
           </div>
           <div class="btn-row">
-            <button type="button" id="btnExportAss" class="btn btn-sm btn-accent">🎨 הורד .ASS (שומר 100% צבעים, זוויות, נטוי ומיקום)</button>
-            <button type="button" id="btnExportSrt" class="btn btn-sm btn-primary">📄 הורד .SRT (תאימות מלאה לכל נגן וטלוויזיה)</button>
+            <button type="button" id="btnExportAss" class="btn btn-sm btn-accent">🎨 הורד .ASS (שומר סגנונות ומיקום)</button>
+            <button type="button" id="btnExportSrt" class="btn btn-sm btn-primary">📄 הורד .SRT (פורמט נפוץ לנגנים ולטלוויזיות)</button>
             <button type="button" id="btnExportVtt" class="btn btn-sm btn-glass">🌐 הורד .VTT</button>
           </div>
         </div>
@@ -516,22 +631,36 @@
             </select>
           </div>
           <div class="form-group">
-            <label for="setGeminiKey">Google Gemini API Key (<a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">קבל מפתח ↗</a>)</label>
+            <div class="api-key-header">
+              <label for="setGeminiKey">מפתח API של Gemini</label>
+              <a class="api-key-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="פתח את דף המפתחות של Google AI Studio בכרטיסייה חדשה">פתח דף מפתחות <span aria-hidden="true">↗</span></a>
+            </div>
             <input type="password" id="setGeminiKey" autocomplete="off" spellcheck="false" class="input-glass" dir="ltr" placeholder="AIza..." />
           </div>
           <div class="form-group" id="setAiModelRow">
             <label for="setAiModel">מודל אצל הספק הנבחר</label>
+            <div class="catalog-row">
+              <input type="search" id="setModelSearch" class="input-glass" placeholder="🔍 חפש מודל ברשימה..." autocomplete="off" />
+              <button type="button" id="btnLoadModelsSettings" class="btn btn-xs btn-glass" title="טען את רשימת המודלים העדכנית מה-API הרשמי של הספק">🔄 טען רשימת מודלים מהספק</button>
+            </div>
             <select id="setAiModel" class="input-glass" dir="ltr"></select>
             <label for="setAiCustomModel" id="setAiCustomLabel" class="hidden">מזהה מודל מותאם אישית</label>
             <input id="setAiCustomModel" class="input-glass hidden" dir="ltr" spellcheck="false" maxlength="160" autocomplete="off" />
             <span id="setAiNotice" class="small-note muted" role="status"></span>
+            <span id="setCatalogStatus" class="small-note muted" role="status"></span>
           </div>
           <div class="form-group">
-            <label for="setOpenRouterKey">OpenRouter API Key (נדרש אם בוחרים בספק זה)</label>
+            <div class="api-key-header">
+              <label for="setOpenRouterKey">מפתח API של OpenRouter</label>
+              <a class="api-key-link" href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="פתח את דף המפתחות של OpenRouter בכרטיסייה חדשה">פתח דף מפתחות <span aria-hidden="true">↗</span></a>
+            </div>
             <input type="password" id="setOpenRouterKey" autocomplete="off" spellcheck="false" class="input-glass" dir="ltr" placeholder="sk-or-..." />
           </div>
           <div class="form-group">
-            <label for="setGroqKey">Groq API Key (נדרש אם בוחרים בספק זה)</label>
+            <div class="api-key-header">
+              <label for="setGroqKey">מפתח API של Groq</label>
+              <a class="api-key-link" href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="פתח את דף המפתחות של GroqCloud בכרטיסייה חדשה">פתח דף מפתחות <span aria-hidden="true">↗</span></a>
+            </div>
             <input type="password" id="setGroqKey" autocomplete="off" spellcheck="false" class="input-glass" dir="ltr" placeholder="gsk_..." />
           </div>
           <div class="btn-row">
@@ -606,6 +735,16 @@
   <input type="file" id="fileInputSubs" accept=".srt,.ass,.ssa,.vtt,.sbv,.sub,.txt" hidden />
   <input type="file" id="fileInputExtraSub" accept=".srt,.ass,.ssa,.vtt" hidden />
   <input type="file" id="fileInputProjectJson" accept=".json" hidden />
+
+  <!-- צ'יפ תרגום ברקע: מוצג גם כשחלון התרגום סגור, והסיכום נשאר עד סגירה ידנית -->
+  <div id="aiBgStatus" class="ai-bg-status glass hidden">
+    <span id="aiBgStatusText">✨ מתרגם ברקע...</span>
+    <div class="ai-bg-actions">
+      <button type="button" id="aiBgStatusOpen" class="btn btn-xs btn-glass">פרטים</button>
+      <button type="button" id="aiBgStatusStop" class="btn btn-xs btn-danger">⏹ עצור</button>
+      <button type="button" id="aiBgStatusDismiss" class="icon-btn" title="סגור">✕</button>
+    </div>
+  </div>
 
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
