@@ -497,3 +497,41 @@ kbd {
 .api-key-header { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; }
 .api-key-link { color: #c4b5fd; font-size: .81rem; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .api-key-link:hover, .api-key-link:focus-visible { color: #fde68a; }
+
+
+/* Keep the editing video and the same playback controls visible in fullscreen. */
+.player-volume { width: clamp(60px, 14vw, 122px); accent-color: var(--accent); cursor: pointer; }
+#playerVolumePct { min-width: 4ch; text-align: end; }
+#playerShell:fullscreen { padding: 0; gap: 0; background: #020409; display: flex; height: 100%; }
+#playerShell:fullscreen .video-stage { min-height: 0; border: 0; border-radius: 0; }
+#playerShell:fullscreen .player-controls { border-radius: 0; max-height: 47dvh; overflow: auto; }
+#playerShell:fullscreen .quick-style-strip,
+#playerShell:fullscreen #videoMemoryStatus { display: none; }
+body.player-expanded { overflow: hidden; }
+#playerShell.player-expanded { position: fixed; inset: 0; z-index: 400; padding: 0; gap: 0; background: #020409; }
+#playerShell.player-expanded .video-stage { min-height: 0; border: 0; border-radius: 0; }
+#playerShell.player-expanded .player-controls { border-radius: 0; max-height: 47dvh; overflow: auto; }
+#playerShell.player-expanded .quick-style-strip,
+#playerShell.player-expanded #videoMemoryStatus { display: none; }
+
+@media (max-width: 520px) {
+  .catalog-row { flex-wrap: wrap; }
+  .catalog-row input[type="search"] { flex-basis: 100%; }
+}
+
+#btnMuteVideo .sound-slash, #btnMuteVideo[aria-pressed="true"] .sound-wave { display: none; }
+#btnMuteVideo[aria-pressed="true"] .sound-slash { display: initial; }
+
+.free-mode-note {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0 13px;
+  padding: 10px 13px;
+  background: rgba(38, 161, 112, 0.11);
+  border: 1px solid rgba(113, 224, 176, 0.30);
+  border-radius: 11px;
+  color: #dbf7ec;
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+.free-mode-note strong { color: #aaf4cd; font-size: 0.95rem; }

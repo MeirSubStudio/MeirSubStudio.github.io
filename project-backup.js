@@ -96,6 +96,9 @@ export function readProjectBackup(p) {
     if (end <= start) reject("סדר הזמנים");
     const out = { id: c.id, start, end, original: text(c.original, 32768, "טקסט מקור"), text: text(c.text, 32768, "טקסט כתובית"), style: style(c.style) };
     if (c.ass != null) out.ass = assEvent(c.ass);
+    if (isRecord(c.aiTranslation) && typeof c.aiTranslation.before === "string" && c.aiTranslation.applied === out.text) {
+      out.aiTranslation = { before: text(c.aiTranslation.before, 32768, "טקסט לפני תרגום AI"), applied: out.text };
+    }
     return out;
   });
   let assDoc = null;
@@ -132,7 +135,6 @@ export function readProjectBackup(p) {
     globalStyle,
     aiContext: { title: text(ai.title, 2000, "שם סרט"), glossary: text(ai.glossary, 100000, "מילון תרגום"), genre: GENRES.has(ai.genre) ? ai.genre : "natural",
       criticPass: bool(ai.criticPass, true), nikud: bool(ai.nikud), onlyUntranslated: bool(ai.onlyUntranslated, true), autoRtl: bool(ai.autoRtl, true),
-      autoFallback: bool(ai.autoFallback, true), crossProvider: bool(ai.crossProvider), freeLast: bool(ai.freeLast, true),
       romajiSkip: ["top", "all", "off"].includes(ai.romajiSkip) ? ai.romajiSkip : "top",
       batchSize: ["20", "35", "50"].includes(String(ai.batchSize)) ? String(ai.batchSize) : "35" }
   };

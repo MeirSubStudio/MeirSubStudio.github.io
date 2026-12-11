@@ -15,7 +15,57 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference }) {
   const video = $("videoPlayer"), audio = $("previewAudio"), select = $("audioTrackSelect"), subSelect = $("embeddedSubSelect");
   const status = $("mediaTrackStatus"), discover = $("btnDiscoverTracks"), subButton = $("btnImportEmbedded");
   let file = null, tracks = [], fileCtrl, audioCtrl, subCtrl, refreshing = false, loadingSubtitle = false;
-  let audioUrl = null, selection = "original", pending = "", originalMuted = false, originalNative = [];
+  let audioUrl = null, selection = "original", pending = "", originalNative = [];
+  const prefsKey = "meir_substudio_player_audio_v1";
+  let volume = 1, muted = false, restoreVolume = 1;
+  try {
+    const saved = JSON.parse(localStorage.getItem(prefsKey) || "null");
+    if (Number.isFinite(saved?.volume) && saved.volume >= 0 && saved.volume <= 1) volume = saved.volume;
+    if (Number.isFinite(saved?.restoreVolume) && saved.restoreVolume > 0 && saved.restoreVolume <= 1) restoreVolume = saved.restoreVolume;
+    muted = saved?.muted === true;
+  } catch {}
+  const muteButton = $("btnMuteVideo"), slider = $("playerVolume"), pct = $("playerVolumePct");
+  // Some mobile browsers (notably iOS) reserve output level for the hardware buttons.
+  video.volume = 0.5;
+  const canSetVolume = video.volume === 0.5;
+  video.volume = 1;
+  slider.disabled = !canSetVolume;
+  if (!canSetVolume) {
+    slider.setAttribute("aria-describedby", "playerHardwareVolumeHint");
+    $("playerHardwareVolumeHint").classList.remove("hidden");
+  }
+  function applySound(save = false) {
+    // The video is always hardware-muted while external audio is active. The user's mute state is separate.
+    if (canSetVolume) {
+      video.volume = volume;
+      audio.volume = volume;
+    }
+    video.muted = Boolean(audioUrl) || muted || volume === 0;
+    audio.muted = muted || volume === 0;
+    const silent = muted || volume === 0;
+    muteButton.setAttribute("aria-label", silent ? "בטל השתקה" : "השתק שמע");
+    muteButton.setAttribute("aria-pressed", String(silent));
+    slider.value = String(Math.round(volume * 100));
+    pct.textContent = canSetVolume ? `${slider.value}%` : "";
+    if (save) {
+      try { localStorage.setItem(prefsKey, JSON.stringify({ volume, muted, restoreVolume })); } catch {}
+    }
+  }
+  function setVolume(next) {
+    volume = Math.round(Math.max(0, Math.min(1, next)) * 100) / 100;
+    if (volume > 0) restoreVolume = volume;
+    muted = false;
+    applySound(true);
+  }
+  muteButton.onclick = () => {
+    if (muted || volume === 0) {
+      muted = false;
+      if (!volume) volume = restoreVolume;
+    } else muted = true;
+    applySound(true);
+  };
+  slider.oninput = () => setVolume(Number(slider.value) / 100);
+  applySound();
   let wantedAudio = null, wantedSubtitle = null, restoringAudio = false;
   const trackKey = (t) => t && { number: t.number, lang: t.lang || "und", name: t.name || "" };
   function findTrack(list, wanted) {
@@ -56,7 +106,7 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference }) {
     audio.load();
     URL.revokeObjectURL(audioUrl);
     audioUrl = null;
-    video.muted = originalMuted;
+    applySound();
   }
 
   function sync(force = false) {
@@ -64,14 +114,13 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference }) {
     const t = video.currentTime;
     if (Number.isFinite(audio.duration) && t >= audio.duration - 0.01) { audio.pause(); return; }
     audio.playbackRate = video.playbackRate;
-    audio.volume = video.volume;
     if (force || Math.abs(audio.currentTime - t) > 0.22) audio.currentTime = t;
     if (video.paused || video.seeking || video.ended || video.readyState < 3) audio.pause();
     else if (audio.paused) audio.play().catch((err) => {
       if (err.name !== "AbortError" && audioUrl) setStatus("נבחרה רצועת שמע, אבל הדפדפן חסם השמעה. השהה ולחץ שוב על נגן.");
     });
   }
-  for (const e of ["playing", "seeked", "ratechange", "volumechange"]) video.addEventListener(e, () => sync(true));
+  for (const e of ["playing", "seeked", "ratechange"]) video.addEventListener(e, () => sync(true));
   video.addEventListener("timeupdate", () => sync());
   for (const e of ["pause", "waiting", "seeking", "ended", "emptied"]) video.addEventListener(e, () => audio.pause());
   audio.addEventListener("loadedmetadata", () => sync(true));
@@ -139,12 +188,11 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference }) {
       if (!alive()) return;
       stopPreview(); restoreNative();
       const probeUrl = URL.createObjectURL(blob);
-      originalMuted = video.muted;
       audioUrl = probeUrl;
+      applySound();
       audio.src = probeUrl;
-      video.muted = true;
       selection = value;
-      if (!video.paused) audio.play().catch(() => {});
+      sync(true);
       setStatus(`רצועה פעילה: ${label} (שמע מקומי מסונכרן).`);
     } catch (err) {
       if (alive()) setStatus(`${err.message} רצועת השמע הקודמת נשארה פעילה.`);
@@ -172,7 +220,8 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference }) {
       return;
     }
     restoringAudio = true;
-    void choose(String(idx)).finally(() => { restoringAudio = false; });
+    const ctrl = fileCtrl;
+    void choose(String(idx)).finally(() => { if (ctrl === fileCtrl) restoringAudio = false; });
   }
   async function refresh() {
     if (!file || refreshing || pending || loadingSubtitle) return;
@@ -233,6 +282,8 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference }) {
   video.addEventListener("loadedmetadata", loaded);
 
   return {
+    adjustVolume: (delta) => { if (canSetVolume) setVolume(volume + delta); },
+    resetSound: () => { muted = false; restoreVolume = 1; setVolume(1); },
     preferences: () => ({ audio: wantedAudio, subtitle: wantedSubtitle || (subSelect.value ? trackKey(subs()[Number(subSelect.value)]) : null) }),
     reset(nextFile, preferences = {}) {
       fileCtrl?.abort(); audioCtrl?.abort(); subCtrl?.abort();

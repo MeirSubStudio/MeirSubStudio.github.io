@@ -1,52 +1,65 @@
 // =========================================================================
-// ✨ מנוע תרגום AI מקצועי לעברית קולנועית (Gemini / OpenRouter / Groq / חינמי)
+// תרגום כתוביות: מסלולי ענן מוגבלי חינם או תרגום מקומי
 // =========================================================================
 import { fixHebrewTypography, subtitleReadingLimit, subtitlePositionGroup, isHebrewDialogue, looksLikeRomaji } from "./subtitle-engine.js";
 
-const SETTINGS_KEY = "meir_substudio_settings_v1";
-const PROVIDERS = new Set(["gemini", "openrouter", "groq", "free"]);
-const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
-const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
-const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
-export const AI_MODELS = Object.freeze({
-  gemini: Object.freeze(["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen"]),
-  openrouter: Object.freeze(["google/gemini-3.8-flash", "openai/gpt-oss-120b", "anthropic/claude-fable-5", "openai/gpt-5.6-sol", "z-ai/glm-5"]),
-  groq: Object.freeze(["openai/gpt-oss-120b", "openai/gpt-oss-20b"]),
-  free: Object.freeze([])
-});
-export const AI_LABELS = Object.freeze({ gemini: "Gemini", openrouter: "OpenRouter", groq: "Groq", free: "תרגום חינמי" });
-// הערות ליד מודלים מובנים. אין כאן דירוג "הכי טוב" מוכח לעברית — רק מה שתועד במקורות הספק (נבדק ב-10 בדצמבר 2026).
-export const MANUAL_PAID_MODELS = new Set(["anthropic/claude-fable-5", "openai/gpt-5.6-sol", "z-ai/glm-5"]);
+const SETTINGS_KEY = "meir_substudio_settings_free_v1";
+const LEGACY_SETTINGS_KEY = "meir_substudio_settings_v1";
+const MODELSCOPE_BASE = "https://api-inference.modelscope.cn/v1";
+const OVH_BASE = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1";
+const OVH_CATALOG = "https://catalog.endpoints.ai.ovh.net/rest/v1/models_v2";
+const POLL_BASE = "https://gen.pollinations.ai";
+const CLASSIC_BASE = "https://text.pollinations.ai";
+export const AI_CLOUD_PROVIDERS = Object.freeze(["modelscope", "pollinations", "ovh", "classic"]);
+const PROVIDERS = new Set([...AI_CLOUD_PROVIDERS, "local"]);
+// The paid external API-Provider path requires a suffix such as :DashScope.
+// ASCII owner/model IDs only; reject every suffix, escape, URL and extra segment.
+const COMMUNITY_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,94}$/;
+const NON_CHAT = /(?:image-edit|coder|sql|embed|rerank|judger|intent|med$|[-_]pt$|^musepublic\/)/i;
+const isCommunityModel = (id) => typeof id === "string" && COMMUNITY_ID.test(id) && !NON_CHAT.test(id);
+const MS_MODELS = Object.freeze([
+  "Qwen/Qwen3.8-27B", "deepseek-ai/DeepSeek-V4.1-Flash-1017", "ZhipuAI/GLM-5.2",
+  "deepseek-ai/DeepSeek-V4-Pro-0813", "moonshotai/Kimi-K3.1-Pro", "MiniMax/MiniMax-M3",
+  "Qwen/Qwen4-35B-A3B", "stepfun-ai/Step-3.7-Flash", "meituan-longcat/LongCat-Flash-Lite",
+  "ZhipuAI/GLM-4.7-Flash"
+]);
+const P_MODELS = Object.freeze([
+  "deepseek/deepseek-v4.1-flash-1017", "z-ai/glm-5.3-flash", "openai/gpt-6-luna",
+  "mistralai/mistral-large-4", "nvidia/nemotron-3.5-lightning", "minimax/minimax-m3", "moonshotai/kimi-k3.1-pro"
+]);
+const OVH_MODELS = Object.freeze([
+  "Qwen3.8-27B", "DeepSeek-V4.1-Flash-1017", "gpt-oss-120b", "Qwen3.5-397B-A17B",
+  "gemma-4-26b-a4b", "qwen3.6-35b-a3b", "Mistral-Small-3.2-24B-Instruct-2506", "laguna-xs-2.1"
+]);
+const CLASSIC_MODELS = Object.freeze(["openai-fast"]);
+export const AI_MODELS = Object.freeze({ modelscope: MS_MODELS, pollinations: P_MODELS, ovh: OVH_MODELS, classic: CLASSIC_MODELS, local: Object.freeze([]) });
+export const AI_KEY_LINKS = Object.freeze({ modelscope: "https://modelscope.cn/my/myaccesstoken", pollinations: "https://enter.pollinations.ai/keys" });
+export const AI_LABELS = Object.freeze({ modelscope: "ModelScope", pollinations: "Pollinations Quest", ovh: "OVHcloud", classic: "Pollinations Classic", local: "תרגום מקומי בדפדפן" });
+const CATALOG_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}(?:\/[A-Za-z0-9][A-Za-z0-9_.-]{0,95})?$/;
+const legalModel = (p, model) => p === "modelscope" ? isCommunityModel(model) : p === "classic" ? CLASSIC_MODELS.includes(model)
+  : p === "pollinations" ? typeof model === "string" && CATALOG_ID.test(model) && model.includes("/") && !/^(?:community|agent)\//i.test(model) && !NON_CHAT.test(model)
+  : p === "ovh" ? typeof model === "string" && CATALOG_ID.test(model) && !model.includes("/") && !NON_CHAT.test(model) : false;
 export const MODEL_NOTES = Object.freeze({
-  "gemini-3.8-flash": "ברירת מחדל טובה להשוואה. חינם עם מכסה במסלול זכאי של Gemini; לא נבדק מול שאר המודלים בכתוביות.",
-  "gemini-3.5-flash-lite": "Google מתייעדת אותו גם לתרגום. תועד כחינמי במסלול זכאי.",
-  "gemini-4-hydrogen": "מודל מתקדם וחדש יותר, תועד כחינמי לטקסט במסלול זכאי. כדאי להשוות את איכות התרגום מול שאר הרשימה.",
-  "anthropic/claude-fable-5": "השוואת איכות ידנית בתשלום. קיבל תוצאה טובה במבחן תרגום אנגלית–עברית של Intento, לא במבחן כתוביות.",
-  "openai/gpt-5.6-sol": "השוואה ידנית בתשלום. זכה לציון גבוה באחד ממדדי Intento לאנגלית–עברית, בלי יתרון מוכח בכתוביות.",
-  "z-ai/glm-5": "מודל סיני בתשלום להשוואה ידנית. הראה פוטנציאל עם שלבי בקרת איכות ותיקון נוספים; לא מדורג כאן כטוב יותר בכתוביות.",
-  "openai/gpt-oss-120b": "מודל קוד פתוח. ב-Groq וב-OpenRouter התמחור והמכסה תלויים בחשבון שלך."
+  "Qwen/Qwen3.8-27B": "ברירת מחדל להשוואה: מודל כללי של Qwen. האיכות בעברית לא דורגה כאן.",
+  "deepseek-ai/DeepSeek-V4.1-Flash-1017": "גרסה מעודכנת ממשפחת DeepSeek V4.1 Flash, מועמדת לגיבוי באותו שירות.",
+  "ZhipuAI/GLM-5.2": "מודל Zhipu מתקדם להשוואה מול Qwen ו-DeepSeek באותה סצנה.",
+  "deepseek-ai/DeepSeek-V4-Pro-0813": "דגם Pro של DeepSeek. אפשר להשוות אותו מול Flash על אותו קטע.",
+  "moonshotai/Kimi-K3.1-Pro": "חלופה של Moonshot AI. אפשר לבחון אותה על אותה דוגמה.",
+  "MiniMax/MiniMax-M3": "חלופה של MiniMax. כדאי להשוות על סצנה עם ניבים או דיבור מהיר."
 });
-// מודלים שתועדו כזמינים במסלול חינמי זכאי אצל הספק. שם מודל אינו ערובה לחיוב אפס:
-// שגיאת חיוב/מכסה מדלגת על המודל מיד, ומעבר בין ספקים מתבצע רק באישור מפורש שלך.
-// מודלים מקטלוג הספק לעולם לא נכנסים לרשימה הזו אוטומטית.
-export const AUTO_FALLBACK_MODELS = Object.freeze({
-  gemini: Object.freeze(["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen"]),
-  groq: Object.freeze(["openai/gpt-oss-120b", "openai/gpt-oss-20b"]),
-  openrouter: Object.freeze([]),
-  free: Object.freeze([])
-});
-const retiredGemini = new Map([["gemini-2.5-flash", "gemini-3.5-flash-lite"], ["gemini-2.5-pro", "gemini-3.8-flash"], ["gemini-3.7-flash", "gemini-3.8-flash"]]);
 const normalizeKey = (value) => String(value ?? "").trim().replace(/^["']|["']$/g, "").trim().replace(/^Bearer\s+/i, "").trim().replace(/^["']|["']$/g, "").trim();
-const normalizeModel = (provider, value) => {
-  const id = String(value ?? "").trim();
-  return provider === "gemini" ? id.replace(/^models\//, "") : id;
-};
+const normalizeModel = (value) => typeof value === "string" ? value.trim() : "";
 export function aiModelLabel(config) {
   return [AI_LABELS[config.provider], config.model].filter(Boolean).join(" / ");
 }
 export function aiSelectionNotice(config) {
-  const replacement = config.provider === "gemini" && retiredGemini.get(config.model);
-  return replacement ? `Google הוציאה משימוש את ${config.model} ומנתבת בקשות למודל ${replacement} לפי התעריף שלו. מומלץ לבחור את המודל החדש במפורש.` : "";
+  if (config.provider === "local") return "מתרגם במכשיר, ללא מפתח וללא שליחת כתוביות. בתמיכה מתאימה של הדפדפן בלבד.";
+  if (config.model && !legalModel(config.provider, config.model)) return config.provider === "modelscope"
+    ? "מותר רק מזהה מקטלוג הקהילה החינמי בצורת owner/model, בלי סיומת ספק, כתובת או תוספות."
+    : "מותר רק מזהה רשמי ממסלול החינם הנבחר. אין גם סיומות, כתובות, סוכנים או מודלים קהילתיים של צד שלישי.";
+  if (config.provider === "classic") return "GPT-6 Luna ללא מפתח. מכסה לפי כתובת IP ואצוות קצרות בלבד.";
+  if (config.provider === "ovh" && !Object.hasOwn(MODEL_NOTES, config.model)) return "מסלול אנונימי ללא מפתח. OVHcloud מגביל את הקצב לפי כתובת IP ומודל.";
+  return "";
 }
 
 class AiRequestError extends Error {
@@ -61,14 +74,16 @@ class AiRequestError extends Error {
 }
 
 function providerError(label, status, payload, retryAfterMs = 0) {
-  const e = payload?.error;
+  const e = payload?.error ?? payload;
   // Use only local diagnostics. Never echo a provider's raw body (it can contain keys or request text).
-  const marker = [e?.code, e?.status, ...(Array.isArray(e?.details) ? e.details.slice(0, 10).map((d) => d?.reason) : []), e?.message]
+  const details = Array.isArray(e?.details) ? e.details.slice(0, 10) : [];
+  const quotas = details.flatMap((d) => Array.isArray(d?.violations) ? d.violations.slice(0, 10).flatMap((v) => [v?.quotaId, v?.quotaMetric, v?.description, String(v?.quotaValue) === "0" ? "quota limit: 0" : ""]) : []);
+  const marker = [e?.code, e?.status, e?.type, typeof e === "string" ? e : "", ...details.map((d) => d?.reason), ...quotas, e?.message]
     .filter((v) => typeof v === "string").join(" ").slice(0, 1500);
   const causes = {
     400: "הספק דחה את הבקשה. בדוק את מזהה המודל ואת הגדרות הספק.",
     401: "מפתח ה-API נדחה או פג. בדוק שהדבקת מפתח של הספק הזה.",
-    402: "נגמרה היתרה אצל הספק או שנדרש חיוב פעיל. בדוק את החשבון לפני ניסיון נוסף.",
+    402: "הספק דחה את הבקשה בגלל מכסה, יתרה או חיוב. לא יופעל מסלול בתשלום.",
     403: "הספק חסם גישה. בדוק הרשאות מפתח, פרויקט ואזור.",
     404: "המודל לא נמצא או שאין לך גישה אליו. בחר מודל אחר אצל אותו ספק.",
     405: "השרת לא קיבל את שיטת הבקשה. פתח את כתובת האתר המעודכנת ונסה לרענן. אם זה נמשך, בדוק חסימת רשת או פרוקסי.",
@@ -86,8 +101,9 @@ function providerError(label, status, payload, retryAfterMs = 0) {
   else if (/model_decommissioned|(?:model|endpoint).{0,130}(?:decommissioned|discontinued|retired|no longer (?:supported|available))|(?:decommissioned|retired).{0,24}model/i.test(marker)) { reason = causes[410]; kind = "model_gone"; }
   else if (/model_not_found|no endpoints found|model.{0,130}(?:not found|does not exist|not supported for generatecontent|do not have access)/i.test(marker)) { reason = causes[404]; kind = "model_gone"; }
   else if (/insufficient_(?:balance|credits|funds)|payment_required|billing.{0,20}(?:not enabled|required)/i.test(marker)) { reason = causes[402]; kind = "billing"; }
-  else if (status === 429 && /daily|per[ _-]?day|per[ _-]?24h|\brpd\b|quota.{0,80}(?:limit:\s*0|daily)|insufficient_quota|quota_exceeded_for_day/i.test(marker)) { kind = "quota"; }
-  else if (status === 429 && /rate.?limit|too many requests|requests? per (?:minute|second)|\brpm\b|\btpm\b/i.test(marker)) { kind = "ratelimit"; }
+  else if (status !== 503 && /magicube|魔粒|KEY_BUDGET_EXHAUSTED|QUEST_POLLEN_(?:ONLY|RESTRICTED)|account[ _-]?(?:daily[ _-]?)?quota|quota.{0,24}for (?:this|your) account/i.test(marker)) { reason = "מכסת החשבון הקהילתית נגמרה. לא יופעל מסלול בתשלום."; kind = "account_quota"; }
+  else if (status === 429 && /daily|per[ _-]?day|per[ _-]?24h|\brpd\b|quota.{0,80}(?:limit:\s*0|daily)|insufficient_quota|quota_exceeded_for_day|insufficient[ _-]?quota/i.test(marker)) { kind = "quota"; }
+  else if (status === 429 && /rate.?limit|too many requests|per[ _-]?(?:minute|second)|\brpm\b|\btpm\b/i.test(marker)) { kind = "ratelimit"; }
   const retryable = kind === "server" || kind === "ratelimit";
   return new AiRequestError(`${label}: HTTP ${status || "?"}. ${reason}`, { status, retryable, kind, retryAfterMs });
 }
@@ -99,12 +115,19 @@ async function requestJson(url, init, label) {
   else init.signal?.addEventListener("abort", relay, { once: true });
   const timer = setTimeout(() => controller.abort(), 60000);
   try {
-    const res = await fetch(url, { ...init, signal: controller.signal, redirect: "error", credentials: "omit", referrerPolicy: "strict-origin-when-cross-origin" });
-    const retryAfterMs = Math.min(30000, Math.max(0, Number(res.headers.get("retry-after")) || 0) * 1000);
+    const res = await fetch(url, { ...init, signal: controller.signal, redirect: "error", credentials: "omit", referrerPolicy: "no-referrer" });
+    const retryHeader = res.headers.get("retry-after")?.trim();
+    const seconds = Number(retryHeader);
+    const retryAfterMs = !retryHeader ? 0 : Math.max(0, Number.isFinite(seconds) ? seconds * 1000 : (Date.parse(retryHeader) - Date.now()) || 0);
     let json;
     try { json = await res.json(); }
     catch { if (res.ok) { controller.signal.throwIfAborted(); throw new AiRequestError(`${label}: התגובה מהשרת אינה JSON תקין.`, { kind: "bad_response" }); } }
-    if (!res.ok) throw providerError(label, res.status, json, retryAfterMs);
+    if (!res.ok) {
+      if (url === `${CLASSIC_BASE}/openai` && res.status === 402 && retryAfterMs > 0 && retryAfterMs <= 50000) {
+        throw new AiRequestError("Pollinations Classic: ממתין לחלון החינמי הבא.", { status: 402, kind: "classic_wait", retryAfterMs });
+      }
+      throw providerError(label, res.status, json, retryAfterMs);
+    }
     const code = Number(json?.error?.code);
     if (json?.error) throw providerError(label, Number.isInteger(code) && code >= 400 && code <= 599 ? code : 0, json, retryAfterMs);
     return json;
@@ -120,124 +143,173 @@ async function requestJson(url, init, label) {
 }
 
 let memorySettings;
+const cleanSettings = (raw) => ({
+  provider: PROVIDERS.has(raw.provider) ? raw.provider : "modelscope",
+  ...Object.fromEntries(Object.keys(AI_KEY_LINKS).map((p) => [`${p}Key`, normalizeKey(raw[`${p}Key`])])),
+  ...Object.fromEntries(AI_CLOUD_PROVIDERS.map((p) => [`${p}Model`, legalModel(p, normalizeModel(raw[`${p}Model`])) ? normalizeModel(raw[`${p}Model`]) : AI_MODELS[p][0]])),
+  autoFallback: raw.autoFallback !== false,
+  // New setting; no older version or preexisting consent is imported.
+  crossCloudV182: raw.crossCloudV182 === true,
+  localLast: raw.localLast === true
+});
 export function loadAiSettings() {
   if (memorySettings) return { ...memorySettings };
   let raw;
   try { raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch {}
-  raw ||= {};
-  return {
-    provider: PROVIDERS.has(raw.provider) ? raw.provider : "gemini",
-    geminiKey: normalizeKey(raw.geminiKey),
-    geminiModel: normalizeModel("gemini", raw.geminiModel) || AI_MODELS.gemini[0],
-    openRouterKey: normalizeKey(raw.openRouterKey),
-    openrouterModel: normalizeModel("openrouter", raw.openrouterModel) || AI_MODELS.openrouter[0],
-    groqKey: normalizeKey(raw.groqKey),
-    groqModel: normalizeModel("groq", raw.groqModel) || AI_MODELS.groq[0],
-    // מעבר אוטומטי מותר רק באישור מפורש של המשתמש (fallbackApprovedV2). ערך autoFallback ישן
-    // (שברירת המחדל שלו הייתה מסומנת) אינו נחשב אישור — כך משתמשים קיימים לא מצורפים בלחש.
-    fallbackApprovedV2: raw.fallbackApprovedV2 === true,
-    autoFallback: raw.fallbackApprovedV2 === true,
-    crossProvider: raw.crossProvider === true,
-    freeLast: raw.freeLast !== false
-  };
+  return cleanSettings(raw || {});
 }
-
+export function legacyAiSettingsPresent() {
+  try { return Boolean(localStorage.getItem(LEGACY_SETTINGS_KEY)); } catch { return false; }
+}
 export function saveAiSettings(patch = {}) {
-  const merged = { ...loadAiSettings(), ...patch };
+  const merged = cleanSettings({ ...loadAiSettings(), ...patch });
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged)); memorySettings = undefined; }
   catch { memorySettings = merged; }
   return loadAiSettings();
 }
-
+export function resetRecommendedAiSettings() {
+  return saveAiSettings({ provider: "modelscope", ...Object.fromEntries(AI_CLOUD_PROVIDERS.map((p) => [`${p}Model`, AI_MODELS[p][0]])), autoFallback: true, crossCloudV182: false, localLast: false });
+}
 export function resolveAiConfig(settings = loadAiSettings(), provider = settings.provider) {
-  if (!PROVIDERS.has(provider)) throw new AiRequestError("ספק AI לא מוכר.");
-  const model = provider === "free" ? "" : normalizeModel(provider, settings[`${provider}Model`]) || AI_MODELS[provider][0];
-  const key = normalizeKey(settings[provider === "openrouter" ? "openRouterKey" : `${provider}Key`]);
-  return { provider, model, key };
+  if (!PROVIDERS.has(provider)) throw new AiRequestError("מסלול זה אינו פעיל בגרסת חינם בלבד.", { kind: "config" });
+  const selected = settings[`${provider}Model`];
+  const model = provider === "local" ? "" : selected === undefined ? AI_MODELS[provider][0] : normalizeModel(selected);
+  return { provider, model, key: Object.hasOwn(AI_KEY_LINKS, provider) ? normalizeKey(settings[`${provider}Key`]) : "" };
 }
-
 export function validateAiConfig(config) {
-  if (config.provider === "free") return;
-  const pattern = config.provider === "gemini" ? /^[a-z0-9][a-z0-9._-]{0,99}$/i : /^[a-z0-9][a-z0-9._:/-]{0,159}$/i;
-  if (!pattern.test(config.model)) throw new AiRequestError(`${AI_LABELS[config.provider]}: מזהה המודל אינו תקין. העתק את המזהה, לא כתובת אינטרנט.`, { kind: "config" });
-  if (!config.key) throw new AiRequestError(`${aiModelLabel(config)}: חסר מפתח API של הספק שנבחר. הוסף אותו בהגדרות.`, { kind: "config" });
-  if (/\s/.test(config.key)) throw new AiRequestError(`${aiModelLabel(config)}: במפתח ה-API יש רווח או מעבר שורה. הדבק מחדש את המפתח בלבד.`, { kind: "config" });
+  const provider = config?.provider;
+  if (!PROVIDERS.has(provider)) throw new AiRequestError("הספק אינו נתמך במצב חינם בלבד.", { kind: "config" });
+  if (provider !== "local" && !legalModel(provider, config.model)) {
+    const notice = config.model ? aiSelectionNotice(config) : "";
+    throw new AiRequestError(notice || "בחר מזהה מודל תקין מהקטלוג החינמי.", { kind: "config" });
+  }
+  if (!Object.hasOwn(AI_KEY_LINKS, provider)) {
+    if (config.key || (provider === "local" && config.model)) throw new AiRequestError("אסור לצרף מפתח למסלול זה.", { kind: "config" });
+    return;
+  }
+  if (!config.key) throw new AiRequestError(`חסר מפתח ${AI_LABELS[provider]}. הוסף אותו בהגדרות.`, { kind: "config" });
+  if (typeof config.key !== "string" || !/^[!-~]{1,512}$/.test(config.key) || (provider === "pollinations" && !/^sk_[A-Za-z0-9_-]+$/.test(config.key))) {
+    throw new AiRequestError(provider === "pollinations" ? "הדבק מפתח סודי של Pollinations שמוגבל ל-Quest balance only." : "הדבק רק את המפתח של ModelScope, ללא רווחים או תווים מיוחדים.", { kind: "config" });
+  }
 }
-
-// תכנית תרגום שקופה: הבחירה הידנית תמיד ראשונה, ואז רק מודלים שתועדו כחינמיים אצל אותו ספק.
-// מעבר לספק אחר (כולל תרגום המכונה החינמי של Google) רק באישור מפורש, כי הכתוביות נשלחות גם אליו.
-// מודלים מקטלוג או מודלים בתשלום לעולם לא נכנסים לתכנית אוטומטית.
-export function buildTranslationPlan(settings = loadAiSettings(), { provider = settings.provider, model, autoFallback = false, crossProvider = false, freeLast = true } = {}) {
-  const steps = [];
-  const seen = new Set();
+export function buildTranslationPlan(settings = loadAiSettings(), { provider = settings.provider, model, autoFallback = settings.autoFallback, crossCloud = false, localLast = false } = {}) {
+  const steps = [], seen = new Set();
   const push = (p, m, note) => {
     const config = resolveAiConfig({ ...settings, [`${p}Model`]: m }, p);
-    const id = `${config.provider}/${config.model}`;
+    const id = `${p}/${config.model}`;
     if (seen.has(id)) return;
     seen.add(id);
-    const step = { provider: config.provider, model: config.model, label: aiModelLabel(config), note: note || "" };
-    if (config.provider !== "free" && !config.key) step.skipped = "אין מפתח API שמור לספק זה";
+    const step = { provider: p, model: config.model, label: aiModelLabel(config), note };
+    try { validateAiConfig(config); } catch (err) { step.skipped = err.message; }
     steps.push(step);
   };
-  push(provider, model ?? settings[`${provider}Model`], "הבחירה שלך — תמיד ראשונה");
-  if (autoFallback && provider !== "free") {
-    for (const m of AUTO_FALLBACK_MODELS[provider] || []) push(provider, m, "גיבוי שתועד כחינמי אצל אותו ספק");
-    if (crossProvider) {
-      for (const p of ["gemini", "groq"]) {
-        if (p === provider) continue;
-        for (const m of AUTO_FALLBACK_MODELS[p]) push(p, m, "ספק נוסף שאישרת — הכתוביות יישלחו גם אליו");
-      }
-      if (freeLast) push("free", "", "תרגום מכונה חינמי בסיסי של Google — ניסיון אחרון שאישרת, איכות נמוכה יותר");
+  if (!PROVIDERS.has(provider)) return steps;
+  push(provider, model ?? settings[`${provider}Model`], "הבחירה שלך");
+  if (provider !== "local" && settings.autoFallback && autoFallback && !steps[0].skipped) {
+    const auto = AI_MODELS[provider].slice(0, 3);
+    const after = auto.indexOf(steps[0].model);
+    for (const m of [...auto.slice(after + 1), ...auto.slice(0, Math.max(0, after))]) push(provider, m, "גיבוי חינמי באותו ספק");
+    if (settings.crossCloudV182 && crossCloud) {
+      for (const p of AI_CLOUD_PROVIDERS) if (p !== provider) push(p, settings[`${p}Model`], "ספק נוסף; נדרש אישור שיתוף להרצה");
     }
+    if (settings.localLast && localLast) push("local", "", "גיבוי מקומי שבחרת, ללא שליחת כתוביות לאף ספק");
   }
   return steps;
 }
 
-// קטלוג מודלים חי מה־API הרשמי של הספק. הופעה בקטלוג אינה מבטיחה גישה או מסלול חינמי:
-// הזכאות נבדקת ב"בדוק את המודל הנבחר", ובחירה מן הקטלוג אינה מוסיפה את המודל לגיבוי האוטומטי.
-const CATALOG_NON_TEXT = /embed|aqa|imagen|veo|tts|whisper|guard|safeguard|moderation|audio[-_]?only|vision[-_]?only/i;
-const catalogSort = (provider) => (a, b) => {
-  const preferred = AI_MODELS[provider] || [];
-  const ai = preferred.indexOf(a.id), bi = preferred.indexOf(b.id);
-  if (ai !== -1 || bi !== -1) return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
-  return a.id.localeCompare(b.id);
-};
-
-export async function fetchProviderModels(provider, key = "", signal) {
-  if (!PROVIDERS.has(provider) || provider === "free") throw new AiRequestError("לספק זה אין קטלוג מודלים לטעינה.", { kind: "config" });
-  const label = AI_LABELS[provider];
-  if (provider !== "openrouter" && !key) throw new AiRequestError(`${label}: הזן מפתח API כדי לטעון את רשימת המודלים של החשבון.`, { kind: "config" });
-  let models = [];
-  if (provider === "gemini") {
-    const json = await requestJson(`${GEMINI_BASE}?pageSize=1000`, { headers: { "x-goog-api-key": key }, signal }, label);
-    models = (Array.isArray(json?.models) ? json.models : [])
-      .filter((m) => Array.isArray(m?.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
-      .map((m) => ({ id: String(m?.name || "").replace(/^models\//, ""), label: String(m?.displayName || ""), free: null }))
-      .filter((m) => m.id && !CATALOG_NON_TEXT.test(m.id));
-  } else if (provider === "openrouter") {
-    // רשימה ציבורית; לא שולחים מפתח.
-    const json = await requestJson("https://openrouter.ai/api/v1/models", { signal }, label);
-    models = (Array.isArray(json?.data) ? json.data : [])
-      .filter((m) => m && typeof m.id === "string")
-      .filter((m) => {
-        const modality = m?.architecture?.modality;
-        if (modality && !/(?:text|^any)\s*->\s*text/i.test(String(modality))) return false;
-        return !CATALOG_NON_TEXT.test(m.id);
-      })
-      .map((m) => {
-        const p = m?.pricing;
-        const free = p ? (Number(p.prompt) === 0 && Number(p.completion) === 0) : (/:free$/i.test(m.id) ? true : null);
-        return { id: m.id, label: String(m?.name || ""), free };
-      });
-  } else if (provider === "groq") {
-    const json = await requestJson("https://api.groq.com/openai/v1/models", { headers: { Authorization: `Bearer ${key}` }, signal }, label);
-    models = (Array.isArray(json?.data) ? json.data : [])
-      .map((m) => ({ id: String(m?.id || ""), label: "", free: null }))
-      .filter((m) => m.id && !CATALOG_NON_TEXT.test(m.id));
+// Public discovery fetches carry no key, cookies or caption text. For paid-capable
+// services the catalog is never the billing control: the request uses no credentials
+// (OVH / Classic), or a service-enforced Quest-only credential (Pollinations).
+const CATALOG_TTL_MS = 5 * 60 * 1000;
+const catalogCache = new Map();
+const CATALOGS = Object.freeze({
+  modelscope: [`${MODELSCOPE_BASE}/models`],
+  pollinations: [`${POLL_BASE}/text/models`],
+  ovh: [`${OVH_BASE}/models`, OVH_CATALOG],
+  classic: [`${CLASSIC_BASE}/models`]
+});
+export async function fetchProviderModels(provider, signal, { force = false } = {}) {
+  if (!Object.hasOwn(CATALOGS, provider)) throw new AiRequestError("אין קטלוג ענן לספק זה.", { kind: "config" });
+  signal?.throwIfAborted();
+  if (force) catalogCache.delete(provider);
+  let cached = catalogCache.get(provider);
+  if (!cached || Date.now() - cached.fetchedAt >= CATALOG_TTL_MS) {
+    let ids;
+    try {
+      const [body, ovhDetails] = await Promise.all(CATALOGS[provider].map((url) => requestJson(url, { signal, cache: "no-store" }, `קטלוג ${AI_LABELS[provider]}`)));
+      if (provider === "modelscope") ids = body.data.filter((m) => m?.owned_by === "system").map((m) => m.id);
+      if (provider === "pollinations") ids = body.filter((m) => m?.community === false && m.paid_only === false && m.category === "text"
+        && m.input_modalities?.includes?.("text") && m.output_modalities?.includes?.("text")
+        && m.supported_endpoints?.includes?.("/v1/chat/completions")).map((m) => m.name);
+      if (provider === "classic") ids = body.filter((m) => m?.tier === "anonymous" && m.community === false && m.output_modalities?.includes?.("text")).map((m) => m.name);
+      if (provider === "ovh") {
+        const available = ovhDetails.filter((m) => m?.available === true && /^(?:Visual LLM|Reasoning LLM|Large Language Models \(LLM\))$/.test(m.category)
+          && m.metadata?.usage_information?.rate_limit?.rate_limit_api_anonymous?.some?.((r) => r.rate_limit_unit === "req/m" && r.rate_limit_value > 0));
+        ids = body.data.filter((m) => m?.max_completion_tokens > 0 && available.some((x) => [x.id, x.name, ...(x.metadata?.aliases || [])].some((id) => id === m.id))).map((m) => m.id);
+      }
+    } catch { signal?.throwIfAborted(); }
+    const models = [...new Set((ids || []).filter((id) => legalModel(provider, id)))];
+    if (!models.length) throw new AiRequestError(`לא ניתן לאמת את קטלוג החינם של ${AI_LABELS[provider]}. לא נשלחו אליו כתוביות.`, { kind: "catalog" });
+    const favorites = AI_MODELS[provider];
+    const rank = (id) => favorites.includes(id) ? favorites.indexOf(id) : 100;
+    models.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+    cached = { ids: models, fetchedAt: Date.now() };
+    catalogCache.set(provider, cached);
   }
-  if (!models.length) throw new AiRequestError(`${label}: הרשימה שהתקבלה ריקה או לא תקינה. נשארת הרשימה המובנית.`);
-  models.sort(catalogSort(provider));
-  return { models, fetchedAt: Date.now() };
+  return { models: cached.ids.map((id) => ({ id, label: id, free: true })), fetchedAt: cached.fetchedAt };
+}
+
+async function attestQuestKey(key, signal) {
+  const result = await requestJson(`${POLL_BASE}/account/key`, {
+    headers: { Authorization: `Bearer ${key}` }, signal, cache: "no-store"
+  }, "אימות מפתח Pollinations Quest");
+  const scopes = result?.permissions?.account;
+  const app = result?.byopApp;
+  if (result?.valid !== true || result.type !== "secret" || result.questPollenOnly !== true
+      || app !== null || !(scopes === null || (Array.isArray(scopes) && scopes.length === 0))) {
+    throw new AiRequestError("Pollinations: נדרש מפתח סודי אישי שמוגבל ל-Quest balance only, ללא הרשאות חשבון וללא אפליקציה מחוברת. לא נשלחו כתוביות.", { kind: "free_key" });
+  }
+}
+export async function checkFreeCloudConfig(config, signal) {
+  validateAiConfig(config);
+  if (config.provider === "local") return;
+  const catalog = await fetchProviderModels(config.provider, signal);
+  if (!catalog.models.some((entry) => entry.id === config.model)) {
+    throw new AiRequestError("המודל אינו מופיע כעת בקטלוג החינם של הספק. לא נשלחו אליו כתוביות.", { kind: "model_gone" });
+  }
+  if (config.provider === "pollinations") await attestQuestKey(config.key, signal);
+}
+
+const LOCAL_OPTIONS = Object.freeze({ sourceLanguage: "en", targetLanguage: "he" });
+let deviceTranslator;
+export async function prepareLocalTranslator(signal, { onProgress, allowDownload = false } = {}) {
+  if (deviceTranslator) return deviceTranslator;
+  if (!globalThis.Translator?.availability || !globalThis.Translator?.create) {
+    throw new AiRequestError("הדפדפן הזה אינו מציע תרגום מקומי. אפשר לבחור מנוע ענן חינמי או לנסות בדפדפן תומך.", { kind: "local" });
+  }
+  try {
+    const readiness = await globalThis.Translator.availability(LOCAL_OPTIONS);
+    signal?.throwIfAborted();
+    if (deviceTranslator) return deviceTranslator;
+    if ((readiness === "downloadable" || readiness === "downloading") && !allowDownload) {
+      throw new AiRequestError("מודל התרגום המקומי אינו מוכן. בחר בו ולחץ 'בדוק מודל יחיד' כדי להכינו מראש.", { kind: "local" });
+    }
+    if (!["available", "downloadable", "downloading"].includes(readiness)) {
+      throw new AiRequestError("תרגום מקומי מאנגלית לעברית אינו זמין בדפדפן או במכשיר הזה.", { kind: "local" });
+    }
+    // Do not bind the cached translator instance to one run's AbortSignal.
+    const created = await globalThis.Translator.create({ ...LOCAL_OPTIONS, monitor(m) {
+      m.addEventListener("downloadprogress", (e) => { if (!signal?.aborted) onProgress?.(Math.round(100 * e.loaded)); });
+    } });
+    if (!deviceTranslator) deviceTranslator = created;
+    else if (created !== deviceTranslator) created.destroy?.();
+    signal?.throwIfAborted();
+    return deviceTranslator;
+  } catch (err) {
+    signal?.throwIfAborted();
+    if (err instanceof AiRequestError) throw err;
+    throw new AiRequestError("לא ניתן להכין את מודל התרגום המקומי. בדוק תאימות, נפח אחסון והרשאת הורדה בדפדפן.", { kind: "local" });
+  }
 }
 
 const GENRE_GUIDES = {
@@ -322,92 +394,50 @@ function extractJsonArray(rawText) {
   return JSON.parse(clean.slice(s, e + 1));
 }
 
-async function callGemini(systemPrompt, userPrompt, config, signal) {
-  const { model, key } = config, label = aiModelLabel(config);
-  const json = await requestJson(`${GEMINI_BASE}/${encodeURIComponent(model)}:generateContent`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-    signal,
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: systemPrompt }] },
-      contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-      generationConfig: { responseMimeType: "application/json" }
-    })
-  }, label);
-  const text = json?.candidates?.[0]?.content?.parts?.filter((p) => !p.thought).map((p) => p.text || "").join("").trim();
-  if (!text) throw new AiRequestError(`${label}: התקבלה תגובה ללא טקסט. ייתכן שהתוכן נחסם או שהמודל לא השלים את התגובה.`, { kind: "bad_response", retryable: true });
-  return text;
-}
-
-async function callOpenAiCompat(url, config, systemPrompt, userPrompt, signal, { singleRoute = false } = {}) {
-  const { key, model } = config, label = aiModelLabel(config);
-  const json = await requestJson(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    signal,
-    body: JSON.stringify({
-      model,
-      ...(singleRoute && url === OPENROUTER_URL ? { provider: { allow_fallbacks: false } } : {}),
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt }
-      ]
-    })
-  }, label);
+const CHAT_ENDPOINTS = Object.freeze({ modelscope: `${MODELSCOPE_BASE}/chat/completions`, ovh: `${OVH_BASE}/chat/completions`,
+  classic: `${CLASSIC_BASE}/openai`, pollinations: `${POLL_BASE}/v1/chat/completions` });
+async function callFreeChat(systemPrompt, userPrompt, config, signal, beforeSend) {
+  const { model, key, provider } = config;
+  if (provider === "classic" && systemPrompt.length + userPrompt.length > 15000) {
+    throw new AiRequestError("הקטע וההקשר ארוכים מדי ל-Pollinations Classic. הקטן את האצווה או את המילון.", { kind: "size" });
+  }
+  await checkFreeCloudConfig(config, signal);
+  signal?.throwIfAborted();
+  beforeSend?.(provider);
+  const headers = { "Content-Type": "application/json" };
+  // No Authorization, cookies, payment negotiation, tool, redirect, user-defined
+  // URL, provider override or billed fallback on the anonymous routes.
+  if (Object.hasOwn(AI_KEY_LINKS, provider)) headers.Authorization = `Bearer ${key}`;
+  const json = await requestJson(CHAT_ENDPOINTS[provider], {
+    method: "POST", headers, signal,
+    body: JSON.stringify({ model, stream: false, ...(provider === "classic" ? { max_tokens: 1500 } : {}), messages: [
+      { role: "system", content: systemPrompt }, { role: "user", content: userPrompt }
+    ] })
+  }, aiModelLabel(config));
   const text = json?.choices?.[0]?.message?.content;
-  if (typeof text !== "string" || !text.trim()) throw new AiRequestError(`${label}: תגובת המודל ריקה.`, { kind: "bad_response", retryable: true });
+  if (typeof text !== "string" || !text.trim()) throw new AiRequestError(`${aiModelLabel(config)}: התקבלה תגובה ללא תרגום.`, { kind: "bad_response", retryable: true });
   return text.trim();
 }
 
-async function callFreeSingle(text, signal) {
-  if (!String(text || "").trim()) return "";
-  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=iw&dt=t&q=${encodeURIComponent(text)}`;
-  const data = await requestJson(url, { signal }, "תרגום חינמי");
-  const translated = Array.isArray(data?.[0]) ? data[0].map((seg) => seg?.[0] || "").join("").trim() : "";
-  if (!translated) throw new AiRequestError("תרגום חינמי: התקבלה תגובה ללא תרגום.");
-  return translated;
-}
-
-async function callFreeBatchFallback(items, signal) {
-  const out = [];
-  const chunkSize = 12;
-  const sep = "\n###SUBSEP###\n";
-
-  for (let start = 0; start < items.length; start += chunkSize) {
-    const chunk = items.slice(start, start + chunkSize);
-    const joined = chunk.map((it) => String(it.en || "").replace(/\n/g, " ⏎ ")).join(sep);
-
-    if (joined.length <= 1600) {
-      try {
-        const translatedBlock = await callFreeSingle(joined, signal);
-        const parts = translatedBlock.split(/\s*###\s*SUBSEP\s*###\s*/i);
-        if (parts.length === chunk.length && parts.every((p) => p.trim())) {
-          chunk.forEach((it, idx) => {
-            out.push({ i: it.i, he: parts[idx].replace(/\s*⏎\s*/g, "\n").trim() });
-          });
-          continue;
-        }
-      } catch (err) {
-        if (signal?.aborted || err.status === 429) throw err;
-      }
-    }
-
-    for (const item of chunk) {
-      const he = await callFreeSingle(item.en, signal);
-      out.push({ i: item.i, he });
-    }
-  }
-  return out;
-}
-
-export async function translateCueBatch({ items, context = [], opts = {}, signal, singleRoute = false, config = resolveAiConfig(undefined, opts.provider) }) {
+export async function translateCueBatch({ items, context = [], opts = {}, signal, config = resolveAiConfig(undefined, opts.provider) }) {
+  // Snapshot before validation and before any await. Never accept a caller-selected HTTP URL.
+  config = { provider: config?.provider, model: config?.model, key: config?.key };
   validateAiConfig(config);
-  const { provider } = config;
   const label = aiModelLabel(config);
-
-  if (provider === "free") {
-    const res = await callFreeBatchFallback(items, signal);
-    return res.map((x) => ({ i: x.i, he: opts.autoRtl !== false ? fixHebrewTypography(x.he) : x.he }));
+  signal?.throwIfAborted();
+  if (config.provider === "local") {
+    const translator = await prepareLocalTranslator(signal, { allowDownload: opts.allowLocalDownload === true, onProgress: opts.onLocalProgress });
+    const out = [];
+    for (const item of items) {
+      signal?.throwIfAborted();
+      let he;
+      try { he = (await translator.translate(item.en, { signal })).trim(); }
+      catch { signal?.throwIfAborted(); throw new AiRequestError("התרגום המקומי נכשל. נסה קטע קצר יותר או מודל קהילתי.", { kind: "local" }); }
+      if (!/[\u05D0-\u05EA]/.test(he)) throw new AiRequestError("המנוע המקומי לא החזיר תרגום תקין לעברית.", { kind: "bad_response" });
+      out.push({ i: item.i, he: opts.autoRtl !== false ? fixHebrewTypography(he) : he });
+    }
+    signal?.throwIfAborted();
+    return out;
   }
 
   const sysPrompt = buildSystemPrompt(opts);
@@ -419,16 +449,7 @@ export async function translateCueBatch({ items, context = [], opts = {}, signal
   };
   const userPrompt = JSON.stringify(payload);
 
-  let raw;
-  if (provider === "gemini") {
-    raw = await callGemini(sysPrompt, userPrompt, config, signal);
-  } else if (provider === "openrouter") {
-    raw = await callOpenAiCompat(OPENROUTER_URL, config, sysPrompt, userPrompt, signal, { singleRoute });
-  } else if (provider === "groq") {
-    raw = await callOpenAiCompat(GROQ_URL, config, sysPrompt, userPrompt, signal);
-  } else {
-    throw new Error("ספק AI לא מוכר");
-  }
+  const raw = await callFreeChat(sysPrompt, userPrompt, config, signal, opts.beforeCloudSend);
 
   let parsed;
   try { parsed = extractJsonArray(raw); }
@@ -438,21 +459,21 @@ export async function translateCueBatch({ items, context = [], opts = {}, signal
   const output = parsed.map((row) => {
     const i = (typeof row?.i === "number" || /^\d+$/.test(String(row?.i))) ? Number(row.i) : NaN;
     const he = typeof row?.he === "string" ? row.he.replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "").trim() : "";
-    if (!expected.has(i) || seen.has(i) || !he) throw new AiRequestError(`${label}: המודל החזיר שורה חסרה או אינדקס שגוי. האצווה לא נשמרה. נסה אצווה קטנה יותר או מודל אחר.`);
+    if (!expected.has(i) || seen.has(i) || !he) throw new AiRequestError(`${label}: המודל החזיר שורה חסרה או אינדקס שגוי. האצווה לא נשמרה. נסה אצווה קטנה יותר או מודל אחר.`, { kind: "bad_response" });
     seen.add(i);
     // Models sometimes echo style markup. Store its visible text, not instructions for a subtitle renderer.
     const visible = he.replace(/\{\\[^}]*\}|<\/?(?:i|b|u|font|c)[^>]*>/gi, "").trim();
-    if (!visible) throw new AiRequestError(`${label}: התקבלה כתובית ללא טקסט נראה. האצווה לא נשמרה.`, { kind: "bad_response" });
+    if (!visible || !/[\u05D0-\u05EA]/.test(visible)) throw new AiRequestError(`${label}: התקבלה כתובית ללא טקסט בעברית. האצווה לא נשמרה.`, { kind: "bad_response" });
     return { i, he: opts.autoRtl !== false ? fixHebrewTypography(visible) : visible };
   });
-  if (seen.size !== expected.size) throw new AiRequestError(`${label}: המודל לא החזיר תרגום לכל השורות. האצווה לא נשמרה. נסה אצווה קטנה יותר או מודל אחר.`);
+  if (seen.size !== expected.size) throw new AiRequestError(`${label}: המודל לא החזיר תרגום לכל השורות. האצווה לא נשמרה. נסה אצווה קטנה יותר או מודל אחר.`, { kind: "bad_response" });
   return output;
 }
 
-export async function testAiConnection(config, signal) {
+export async function testAiConnection(config, signal, onLocalProgress) {
   const res = await translateCueBatch({
     items: [{ i: 0, en: "Piece of cake, let's roll!", dur: 2.1 }],
-    config, signal, opts: { genre: "natural", criticPass: false }
+    config, signal, opts: { genre: "natural", criticPass: false, allowLocalDownload: true, onLocalProgress }
   });
   const sample = res?.[0]?.he;
   if (!sample || !/[\u05D0-\u05EA]/.test(sample)) throw new AiRequestError("הספק ענה, אבל לא החזיר דוגמת תרגום תקינה לעברית.");
