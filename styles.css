@@ -321,6 +321,8 @@ a { color: #818cf8; }
 }
 .cue-edit-area:focus { border-color: var(--primary); }
 .cue-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.cue-once-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin: 5px 0 6px; }
+.cue-once-model { max-width: min(58vw, 190px); font-size: .72rem; padding: 2px 5px; }
 
 /* Modals */
 .modal-overlay {

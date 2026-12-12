@@ -6,7 +6,7 @@ import {
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, planOverlapFixes
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS } from "./translator-engine.js?v=1.8.9";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS } from "./translator-engine.js?v=1.8.11";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -14,7 +14,8 @@ import {
 import {
   requestPersistentStorage, saveActiveSession, loadActiveSession,
   saveVideoSource, loadVideoSource, clearVideoHandle,
-  saveProjectArchive, listProjectArchives, deleteProjectArchive
+  saveProjectArchive, listProjectArchives, deleteProjectArchive,
+  savePreviewFonts, loadPreviewFonts, clearPreviewFonts
 } from "./storage-db.js";
 
 import { assTemplateMode, isSpokenAssStyle } from "./ass-template.js";
@@ -559,7 +560,10 @@ async function registerPreviewFontFaces(fonts) {
     const family = sniffFontFamily(bytes);
     if (!family) continue;
     try {
-      const face = new FontFace(family, bytes);
+      // Cover the full weight range so template-bold text still selects this
+      // face (the browser synthesizes bold when no bold file was loaded),
+      // instead of falling back to another family for weight 700/800.
+      const face = new FontFace(family, bytes, { weight: "1 1000" });
       await face.load();
       document.fonts.add(face);
       previewFontFaces.push(face);
@@ -599,17 +603,35 @@ function syncFontAvailability() {
   el.dataset.state = ready ? "ok" : "warn";
   el.textContent = ready
     ? "Narkisim זמין: תצוגת הכתוביות בגופן ובמשקל של התבנית, גם במסך מלא."
-    : "Narkisim אינו זמין בדפדפן הזה: הכתוביות מוצגות בגופן חלופי, בחלון ובמסך מלא. לצפייה בגופן התבנית, טען כאן קובץ גופן מקורי שברשותך או התקן אותו במערכת. הייצוא רושם את שם הגופן בלבד.";
+    : "Narkisim אינו זמין בדפדפן הזה: הכתוביות מוצגות בגופן חלופי, בחלון ובמסך מלא. לצפייה בגופן התבנית, לחץ ״השתמש ב-Narkisim שמותקן במחשב״, או טען קובץ גופן מקורי שברשותך. הייצוא רושם את שם הגופן בלבד.";
 }
 let fontFallbackWarned = false;
 function maybeWarnFontFallback(templateActive) {
   if (!templateActive || fontFallbackWarned || narkisimReady()) return;
   fontFallbackWarned = true;
-  showToast("Narkisim אינו זמין בדפדפן הזה — הכתוביות מוצגות בגופן חלופי. לצפייה ב-Narkisim אפשר לטעון קובץ גופן מקומי בחלון ייצוא / MKV.", "info");
+  showToast("Narkisim אינו זמין בדפדפן הזה — הכתוביות מוצגות בגופן חלופי. בחלון ייצוא / MKV אפשר להשתמש ב-Narkisim שמותקן במחשב או לטעון קובץ גופן מקומי.", "info");
 }
 function syncPreviewFonts() {
   previewFonts = [...state.assFonts, ...localAssFonts];
   void registerPreviewFontFaces(previewFonts).then(() => { syncFontAvailability(); renderActiveSubtitleOnVideo(); });
+}
+function setPreviewFontStatus(text) {
+  const status = $("assPreviewFontStatus");
+  if (status) status.textContent = text;
+}
+// The font-file magic check shared by the file picker and the installed-fonts
+// reader: sfnt (ttf/otf), ttc, woff and woff2 only.
+function isSupportedFontBytes(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 12) return false;
+  const tag = String.fromCharCode(...bytes.subarray(0, 4));
+  return ["OTTO", "ttcf", "wOFF", "wOF2"].includes(tag) || [0, 1, 0, 0].every((byte, i) => bytes[i] === byte);
+}
+function applyLocalPreviewFonts(fonts, note) {
+  localAssFonts = fonts;
+  syncPreviewFonts();
+  if (note) setPreviewFontStatus(note);
+  savePreviewFonts(fonts).catch(() => {});
+  renderActiveSubtitleOnVideo();
 }
 let lastFallback = "", previewTimer = null, assReady = false;
 function selectedAssTypography() { return assTemplateMode($("expAssTypography")?.value); }
@@ -722,18 +744,21 @@ function positionSubtitleOverlay() {
 
 // One-time model picker + history actions for the selected cue. The picker
 // is presentation only: it never writes settings, the ranked list or routes.
+function onceModelOptions() {
+  const settings = loadAiSettings();
+  const opts = [];
+  for (const provider of [...AI_CLOUD_PROVIDERS, "local"]) {
+    const models = provider === "local" ? [""] : [...new Set([settings[`${provider}Model`], ...AI_MODELS[provider]].filter(Boolean))];
+    for (const model of models) opts.push({ value: `${provider}|${model}`, label: provider === "local" ? AI_LABELS.local : `${AI_LABELS[provider]} / ${model}` });
+  }
+  const current = settings.provider === "local" ? "local|" : `${settings.provider}|${settings[`${settings.provider}Model`]}`;
+  return { opts, current };
+}
 function fillOveOnceModels() {
   const sel = $("oveOnceModel");
   if (!sel) return;
-  const settings = loadAiSettings();
-  sel.replaceChildren();
-  for (const provider of [...AI_CLOUD_PROVIDERS, "local"]) {
-    const models = provider === "local" ? [""] : [...new Set([settings[`${provider}Model`], ...AI_MODELS[provider]].filter(Boolean))];
-    for (const model of models) {
-      sel.add(new Option(provider === "local" ? AI_LABELS.local : `${AI_LABELS[provider]} / ${model}`, `${provider}|${model}`));
-    }
-  }
-  const current = settings.provider === "local" ? "local|" : `${settings.provider}|${settings[`${settings.provider}Model`]}`;
+  const { opts, current } = onceModelOptions();
+  sel.replaceChildren(...opts.map((o) => new Option(o.label, o.value)));
   sel.value = current;
   if (sel.selectedIndex < 0) sel.selectedIndex = 0;
 }
@@ -905,6 +930,10 @@ function renderDrawerList() {
     return;
   }
 
+  // Same one-shot translation choices as the on-video/fullscreen editor.
+  const { opts: onceOpts, current: onceCurrent } = onceModelOptions();
+  const onceOptionsHtml = onceOpts.map((o) => `<option value="${escapeHtml(o.value)}"${o.value === onceCurrent ? " selected" : ""}>${escapeHtml(o.label)}</option>`).join("");
+
   listEl.innerHTML = filtered.map(({ c, idx }) => {
     const { cps, fast } = readingForCue(c);
     const styleBadges = [
@@ -931,6 +960,12 @@ function renderDrawerList() {
         </div>
         ${c.original ? `<div class="cue-orig">${escapeHtml(c.original)}</div>` : ""}
         <textarea class="cue-edit-area" rows="2" dir="rtl" data-edit-text="${safeId}">${escapeHtml(c.text || "")}</textarea>
+        <div class="cue-once-row">
+          <select class="input-glass cue-once-model" dir="ltr" data-once-model="${safeId}" title="בחר מודל לתרגום חד-פעמי של השורה, בלי לשנות את ברירת המחדל">${onceOptionsHtml}</select>
+          <button type="button" class="btn btn-xs btn-glass" data-ai-once="${safeId}" title="תרגם את השורה במודל שנבחר כאן בלבד, ללא גיבוי ובלי לשנות הגדרות">✨ תרגם במודל זה</button>
+          <button type="button" class="btn btn-xs btn-glass" data-restore-prev="${safeId}" title="שחזר את התרגום הקודם של השורה, אם קיים"${previousAiTranslation(c) ? "" : " disabled"}>↩️ תרגום קודם</button>
+          <button type="button" class="btn btn-xs btn-glass" data-revert-source="${safeId}" title="החזר לשורה את טקסט המקור האנגלי"${c.original && c.original !== c.text ? "" : " disabled"}>🇬🇧 חזרה למקור</button>
+        </div>
         <div class="cue-card-foot">
           <div style="display:flex;gap:4px;">
             <button type="button" class="btn btn-xs btn-glass" data-open-ove="${safeId}" title="ערוך על הווידאו ועצב סגנון">🎨 ערוך/עצב</button>
@@ -969,6 +1004,45 @@ function bindDrawerDelegation() {
     }
     const aiBtn = e.target.closest("[data-ai-single]");
     if (aiBtn) { translateSingleCueById(aiBtn.dataset.aiSingle, aiBtn); return; }
+
+    const onceBtn = e.target.closest("[data-ai-once]");
+    if (onceBtn) {
+      const id = onceBtn.dataset.aiOnce;
+      const sel = listEl.querySelector(`[data-once-model="${CSS.escape(String(id))}"]`);
+      const [provider, model = ""] = (sel?.value || "|").split("|");
+      const settings = loadAiSettings();
+      let config;
+      try {
+        config = resolveAiConfig({ ...settings, [`${provider}Model`]: model }, provider);
+        validateAiConfig(config);
+      } catch (err) { return showToast(err.message, "error"); }
+      if (provider !== settings.provider
+          && !confirm(`לשלוח את השורה הזו, עם הקשר קרוב, כותרת ומילון ל-${AI_LABELS[provider]} לתרגום חד-פעמי? הספק, המודל וסדר הגיבוי השמורים לא ישתנו.`)) return;
+      translateSingleCueById(id, onceBtn, config);
+      return;
+    }
+
+    const restoreBtn = e.target.closest("[data-restore-prev]");
+    if (restoreBtn) {
+      const cue = state.cues.find((x) => x.id === restoreBtn.dataset.restorePrev);
+      if (!cue || !previousAiTranslation(cue)) return showToast("אין תרגום קודם שמור לשורה זו.", "info");
+      pushUndo();
+      restorePreviousAiTranslation(cue);
+      persistAutosave(); refreshAllViews();
+      showToast("התרגום הקודם שוחזר.", "info");
+      return;
+    }
+
+    const revertBtn = e.target.closest("[data-revert-source]");
+    if (revertBtn) {
+      const cue = state.cues.find((x) => x.id === revertBtn.dataset.revertSource);
+      if (!cue?.original || cue.original === cue.text) return showToast("אין טקסט מקור אנגלי נפרד לשורה זו.", "info");
+      pushUndo();
+      setManualCueText(cue, cue.original);
+      persistAutosave(); refreshAllViews();
+      showToast("השורה חזרה לטקסט המקור.", "info");
+      return;
+    }
 
     const splitBtn = e.target.closest("[data-split-cue]");
     if (splitBtn) {
@@ -3126,25 +3200,56 @@ function bindEvents() {
     const files = [...input.files];
     input.value = "";
     if (!files.length) return;
-    const status = $("assPreviewFontStatus");
     try {
       if (files.length > 16 || files.reduce((n, file) => n + file.size, 0) > 24 * 1024 * 1024) throw new Error();
       const fonts = await Promise.all(files.map(async (file) => new Uint8Array(await file.arrayBuffer())));
-      const valid = fonts.every((bytes) => {
-        if (bytes.length < 12) return false;
-        const tag = String.fromCharCode(...bytes.subarray(0, 4));
-        return ["OTTO", "ttcf", "wOFF", "wOF2"].includes(tag) || [0,1,0,0].every((byte, i) => bytes[i] === byte);
-      });
-      if (!valid) throw new Error();
+      if (!fonts.every(isSupportedFontBytes)) throw new Error();
       if (selection !== fontSelection) return;
-      localAssFonts = fonts;
-      syncPreviewFonts();
-      status.textContent = `נטענו ${fonts.length} קובצי גופן לתצוגה בכרטיסייה זו בלבד.`;
-      renderActiveSubtitleOnVideo();
+      applyLocalPreviewFonts(fonts, `נטענו ${fonts.length} קובצי גופן. נשמרו במכשיר זה לתצוגה בלבד; לא נשלחים ולא מצורפים לקובץ המיוצא.`);
     } catch {
-      if (selection === fontSelection) status.textContent = "לא נטענו גופנים. בחר עד 16 קובצי גופן תקינים, עד 24 MB בסך הכול.";
+      if (selection === fontSelection) setPreviewFontStatus("לא נטענו גופנים. בחר עד 16 קובצי גופן תקינים, עד 24 MB בסך הכול.");
     }
   };
+  const installedFontsBtn = $("btnUseInstalledFonts");
+  if (installedFontsBtn) {
+    if (typeof window.queryLocalFonts !== "function") {
+      installedFontsBtn.hidden = true;
+    } else {
+      installedFontsBtn.onclick = async () => {
+        // Local Font Access: uses the Narkisim copy already installed on this
+        // computer (a licensed Windows system font). Nothing is uploaded,
+        // bundled or sent; the bytes stay in this browser on this device.
+        try {
+          const metas = await window.queryLocalFonts();
+          const matches = metas.filter((meta) => /narkisim/i.test([meta.family, meta.fullName, meta.postscriptName].filter(Boolean).join(" ")));
+          const unique = [...new Map(matches.map((meta) => [meta.postscriptName || meta.fullName || meta.family, meta])).values()];
+          if (!unique.length) {
+            setPreviewFontStatus("לא נמצא Narkisim בין הגופנים המותקנים במחשב זה. אפשר להתקין אותו במערכת או לטעון קובץ גופן מקורי.");
+            return;
+          }
+          const fonts = [];
+          for (const meta of unique.slice(0, 16)) fonts.push(new Uint8Array(await (await meta.blob()).arrayBuffer()));
+          if (!fonts.length || !fonts.every(isSupportedFontBytes) || fonts.reduce((n, b) => n + b.length, 0) > 24 * 1024 * 1024) throw new Error("unsupported");
+          applyLocalPreviewFonts(fonts, `נמצאו ונטענו ${fonts.length} גופני Narkisim מהמחשב. נשמרו במכשיר זה לתצוגה בלבד; לא נשלחים ולא מצורפים לקובץ המיוצא.`);
+        } catch (err) {
+          setPreviewFontStatus(err?.name === "NotAllowedError"
+            ? "הגישה לגופנים המותקנים לא אושרה. אשר בדפדפן, או טען קובץ גופן מקומי."
+            : "הדפדפן לא איפשר לקרוא את הגופנים המותקנים. אפשר לטעון קובץ גופן מקומי.");
+        }
+      };
+    }
+  }
+  const clearFontsBtn = $("btnClearPreviewFonts");
+  if (clearFontsBtn) {
+    clearFontsBtn.onclick = async () => {
+      fontSelection++;
+      localAssFonts = [];
+      try { await clearPreviewFonts(); } catch {}
+      syncPreviewFonts();
+      setPreviewFontStatus("הגופנים שנטענו הוסרו מהמכשיר. גופנים שמגיעים מקובץ ASS או מגיבוי פרויקט לא הושפעו.");
+      renderActiveSubtitleOnVideo();
+    };
+  }
   try {
     profile.value = assTemplateMode(localStorage.getItem(ASS_TEMPLATE_KEY) ?? "may");
     legacyRtl.checked = localStorage.getItem(ASS_LEGACY_RTL_KEY) === "true";
@@ -3554,6 +3659,14 @@ function applyGlobalStyleToInputs() {
   }
 
   if ($("aiCustomInstructions") && !$("aiCustomInstructions").value.trim()) $("aiCustomInstructions").value = DEFAULT_AI_CUSTOM_INSTRUCTIONS;
+  try {
+    const savedFonts = await loadPreviewFonts();
+    if (savedFonts?.length) {
+      localAssFonts = savedFonts;
+      syncPreviewFonts();
+      setPreviewFontStatus(`שוחזרו ${savedFonts.length} קובצי גופן שנשמרו במכשיר זה, לתצוגה בלבד.`);
+    }
+  } catch {}
   await loadAutosave();
   applyGlobalStyleToInputs();
 

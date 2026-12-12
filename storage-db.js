@@ -129,6 +129,22 @@ export async function deleteProjectArchive(id) {
   });
 }
 
+// גופנים שהמשתמש טען לתצוגה בלבד נשמרים כאן, במכשיר בלבד. אין שליחה לשרת
+// ואין צירוף לקובץ מיוצא; שמירת גופן שהמשתמש בחר בעצמו מהמחשב שלו.
+export async function savePreviewFonts(fonts) {
+  if (!fonts?.length) return kvDelete("preview_fonts");
+  return kvSet("preview_fonts", fonts);
+}
+
+export async function loadPreviewFonts() {
+  const fonts = await kvGet("preview_fonts");
+  return Array.isArray(fonts) && fonts.length ? fonts.filter((font) => font instanceof Uint8Array) : null;
+}
+
+export async function clearPreviewFonts() {
+  return kvDelete("preview_fonts");
+}
+
 export async function saveVideoSource(handle, file) {
   if (!handle && !file) return kvDelete("video_source");
   return kvSet("video_source", { handle, file });

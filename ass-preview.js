@@ -77,10 +77,16 @@ export function createAssPreview(video, onState) {
       if (!requested || !result() || !frame?.width || !frame.height) return null;
       const canvas = video.nextElementSibling?.querySelector("canvas");
       const r = canvas?.getBoundingClientRect();
-      if (!r?.width || !r.height || frame.width !== canvas.width || frame.height !== canvas.height) return null;
-      const x = Math.floor((clientX - r.left) * frame.width / r.width);
-      const y = Math.floor((clientY - r.top) * frame.height / r.height);
-      if (x < 0 || y < 0 || x >= frame.width || y >= frame.height) return null;
+      // The worker reports the exact fractional target size it was given (for
+      // example 1767.5 at 125% display scaling), while the canvas backing
+      // store and every painted bitmap use the truncated integer size. Compare
+      // and map with the truncated size, or fractional scaling silently
+      // disables every subtitle hit.
+      const frameW = Math.trunc(frame.width), frameH = Math.trunc(frame.height);
+      if (!r?.width || !r.height || frameW !== canvas.width || frameH !== canvas.height) return null;
+      const x = Math.floor((clientX - r.left) * frameW / r.width);
+      const y = Math.floor((clientY - r.top) * frameH / r.height);
+      if (x < 0 || y < 0 || x >= frameW || y >= frameH) return null;
       // Match the topmost visibly painted item at this exact pixel, even for moving,
       // clipped, or collision-shifted ASS text. Don't assign vector-only art to a cue.
       for (let i = frame.images.length - 1; i >= 0; --i) {

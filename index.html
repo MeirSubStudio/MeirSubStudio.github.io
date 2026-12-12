@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.9" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.11" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -372,7 +372,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.9</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.11</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -671,7 +671,11 @@
           <div class="form-group">
             <label for="fileAssPreviewFonts">גופנים לתצוגה בלבד (למשל Narkisim וגופני הקריוקי המקוריים)</label>
             <input id="fileAssPreviewFonts" class="input-glass" type="file" multiple accept=".ttf,.otf,.ttc,.woff,.woff2" />
-            <p id="assPreviewFontStatus" class="small-note muted" role="status">נשארים בכרטיסייה זו; לא נשלחים ולא מצורפים לקובץ המיוצא.</p>
+            <div class="btn-row">
+              <button type="button" id="btnUseInstalledFonts" class="btn btn-sm btn-glass">🔡 השתמש ב-Narkisim שמותקן במחשב</button>
+              <button type="button" id="btnClearPreviewFonts" class="btn btn-sm btn-glass">🗑️ הסר גופנים שנטענו</button>
+            </div>
+            <p id="assPreviewFontStatus" class="small-note muted" role="status">נשמרים במכשיר זה בלבד לתצוגה; לא נשלחים ולא מצורפים לקובץ המיוצא.</p>
             <p id="assFontAvailability" class="small-note" role="status" hidden></p>
           </div>
           <div class="btn-row">
@@ -839,6 +843,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.9"></script>
+  <script type="module" src="./app.js?v=1.8.11"></script>
 </body>
 </html>

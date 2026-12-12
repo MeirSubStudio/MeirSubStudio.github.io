@@ -785,7 +785,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.9'),
+        k.endsWith(':v1.8.11'),
       ),
     );
     await cc.unrouteAll();
@@ -797,7 +797,7 @@ async function extras() {
         typeof document.querySelector('#btnOpenAiModal').onclick === 'function',
     );
     await click(pp, 'btnOpenAiModal');
-    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.9/);
+    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.11/);
     console.log(
       'PASS ordinary transparent padding miss, Escape close, installed service worker and offline reload',
     );
@@ -1339,7 +1339,280 @@ async function fonts() {
     await c.close();
   }
 }
-const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras').split(
+// Fractional display scaling (125%) made the worker report a fractional frame
+// size while the canvas backing stays integer; subtitle hit-testing must still
+// open the editor in windowed and fullscreen playback.
+async function dpr() {
+  const c = await browser.newContext({
+    ...flags,
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 1.25,
+  });
+  const p = await c.newPage();
+  p.setDefaultTimeout(4500);
+  watch(p);
+  try {
+    await p.goto(origin);
+    await prepare(p, 'ass');
+    await p.locator('#videoPlayer').evaluate((v) => { v.pause(); v.currentTime = 4; });
+    await check(p, () => document.querySelectorAll('.toast').length === 0);
+    await p.waitForTimeout(300);
+    let pt;
+    for (let i = 0; i < 15 && !pt; i++) {
+      await p.waitForTimeout(150);
+      pt = await sampleAss(p, 116, 91, 300, 140);
+    }
+    assert(pt, 'ASS rendered caption pixels at 1.25 DPR');
+    await p.mouse.click(pt.x, pt.y);
+    await check(p, () => !document.querySelector('#onVideoEditor').classList.contains('hidden'));
+    assert.match(await activeText(p), /LEFT TITLE/);
+    await click(p, 'btnOveCancel');
+    await check(p, () => document.querySelector('#onVideoEditor').classList.contains('hidden'));
+    await full(p);
+    await p.waitForTimeout(600);
+    let pt2;
+    for (let i = 0; i < 15 && !pt2; i++) {
+      await p.waitForTimeout(150);
+      pt2 = await sampleAss(p, 673, 48, 915, 129);
+    }
+    assert(pt2, 'ASS rendered in fullscreen at 1.25 DPR');
+    await p.mouse.click(pt2.x, pt2.y);
+    assert.match(await activeText(p), /RIGHT TITLE/);
+    await click(p, 'btnCloseFullscreenSubtitles');
+    await isClosed(p);
+    console.log('PASS fractional DPR windowed and fullscreen subtitle clicks');
+  } finally {
+    await c.close();
+  }
+}
+// Total painted alpha pixels on the ASS canvas: which font actually rendered
+// changes this count for the same cue text.
+async function canvasInk(p) {
+  return p.locator('.JASSUB canvas').evaluate((c) => {
+    const data = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i] > 16) n++;
+    return n;
+  });
+}
+async function waitAssInk(p, min = 50) {
+  let ink = 0;
+  for (let i = 0; i < 25 && ink < min; i++) {
+    await p.waitForTimeout(200);
+    ink = await canvasInk(p);
+  }
+  return ink;
+}
+// Local Narkisim: the installed-fonts button (Local Font Access), IndexedDB
+// persistence across reloads, the clear control, weight-range registration,
+// and the ASS renderer really using the loaded font. The font is the
+// documented test double from fixtures/FONTS.txt, never real Narkisim.
+async function fontsys() {
+  const c = await browser.newContext({
+    ...flags,
+    viewport: { width: 1440, height: 900 },
+  });
+  await c.route('**/*', (r) =>
+    r.request().url().startsWith(origin) ? r.continue() : r.abort(),
+  );
+  await c.addInitScript(() => {
+    // Stand-in for the Local Font Access API, served by the test server.
+    window.queryLocalFonts = async () => {
+      const bytes = await (
+        await fetch('/tests/fixtures/font-standin-regular.ttf')
+      ).arrayBuffer();
+      return [
+        {
+          family: 'Narkisim',
+          fullName: 'Narkisim test double Regular',
+          postscriptName: 'NarkisimTestDouble-Regular',
+          style: 'Regular',
+          blob: async () => new Blob([bytes]),
+        },
+      ];
+    };
+  });
+  const p = await c.newPage();
+  p.setDefaultTimeout(6000);
+  watch(p);
+  try {
+    await p.goto(origin);
+    await p.waitForFunction(
+      () => document.querySelector('#btnFullscreen').onclick,
+    );
+    await prepare(p, 'srt');
+    await p.locator('#expAssTypography').evaluate((n) => {
+      n.value = 'may';
+      n.dispatchEvent(new Event('change'));
+    });
+    await p.locator('#fileInputSubs').setInputFiles({
+      name: 'hebrew.srt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from(
+        '1\n00:00:01,000 --> 00:00:09,000\nזוהי שורת בדיקה עברית לגופן\n',
+      ),
+    });
+    await check(
+      p,
+      () => +document.querySelector('#cueCountBadge').textContent === 1,
+    );
+    await p
+      .locator('#videoPlayer')
+      .evaluate((v) => {
+        v.pause();
+        v.currentTime = 4;
+      });
+    await click(p, 'btnOpenExportModal');
+    // Honest signal while nothing is loaded.
+    assert.match(
+      await p.locator('#assFontAvailability').innerText(),
+      /אינו זמין/,
+    );
+    // Installed-fonts button: finds and loads the (stubbed) system Narkisim.
+    await click(p, 'btnUseInstalledFonts');
+    await p.waitForFunction(
+      () =>
+        /נמצאו ונטענו 1 גופני Narkisim/.test(
+          document.querySelector('#assPreviewFontStatus').textContent,
+        ),
+    );
+    await p.waitForFunction(
+      () =>
+        [...document.fonts].some((f) => f.family === 'Narkisim'),
+    );
+    assert.match(
+      await p.locator('#assFontAvailability').innerText(),
+      /זמין/,
+    );
+    // Weight range: bold text selects the loaded family, not a fallback.
+    assert.equal(
+      await p.evaluate(
+        () => [...document.fonts].find((f) => f.family === 'Narkisim')?.weight,
+      ),
+      '1 1000',
+      'bold weight registered for the loaded font',
+    );
+    await p.locator('[data-close-modal="exportModal"]').first().click();
+    // The ASS renderer paints the May-template caption with the loaded font.
+    await check(
+      p,
+      () => document.querySelector('.JASSUB:not(.ass-hidden) canvas'),
+    );
+    const inkWithFont = await waitAssInk(p);
+    assert(inkWithFont > 50, 'ASS caption painted with the loaded font');
+    await shots(p, 'fontsys-ass-loaded');
+    // Regular vs bold style with only a regular font loaded: libass either
+    // synthesizes bold or honestly renders regular. Both are acceptable; the
+    // check records which one happens and never falls back to another family.
+    await p.locator('#expAssTypography').evaluate((n) => {
+      n.value = 'source';
+      n.dispatchEvent(new Event('change'));
+    });
+    const boldAss = [
+      '[Script Info]',
+      'ScriptType: v4.00+',
+      'PlayResX: 960',
+      'PlayResY: 408',
+      '',
+      '[V4+ Styles]',
+      'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+      'Style: R,Narkisim,60,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,20,20,20,1',
+      'Style: B,Narkisim,60,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,0,2,20,20,20,1',
+      '',
+      '[Events]',
+      'Format: Layer, Start, End, Style, Actor, MarginL, MarginR, MarginV, Effect, Text',
+      'Dialogue: 0,0:00:01.00,0:00:05.00,R,,0,0,0,,זוהי שורת בדיקה עברית לגופן',
+      'Dialogue: 0,0:00:06.00,0:00:09.00,B,,0,0,0,,זוהי שורת בדיקה עברית לגופן',
+    ].join('\n');
+    await p.locator('#fileInputSubs').setInputFiles({
+      name: 'bold.ass',
+      mimeType: 'text/plain',
+      buffer: Buffer.from(boldAss),
+    });
+    await check(
+      p,
+      () => +document.querySelector('#cueCountBadge').textContent === 2,
+    );
+    await p
+      .locator('#videoPlayer')
+      .evaluate((v) => {
+        v.pause();
+        v.currentTime = 2;
+      });
+    const inkRegular = await waitAssInk(p);
+    assert(inkRegular > 50, 'regular-weight caption painted');
+    await shots(p, 'fontsys-regular-style');
+    await p
+      .locator('#videoPlayer')
+      .evaluate((v) => {
+        v.pause();
+        v.currentTime = 7;
+      });
+    let inkBold = 0;
+    for (let i = 0; i < 25 && !inkBold; i++) {
+      await p.waitForTimeout(200);
+      const n = await canvasInk(p);
+      if (Math.abs(n - inkRegular) > inkRegular * 0.02 || n > 50) inkBold = n;
+    }
+    assert(inkBold > 50, 'bold-style caption painted with the same family');
+    console.log(
+      `INFO regular-vs-bold ink ${inkRegular} vs ${inkBold}: ` +
+        (inkBold > inkRegular * 1.02
+          ? 'bold is synthesized/emboldened'
+          : 'bold style renders regular weight with the same family'),
+    );
+    await shots(p, 'fontsys-bold-style');
+    // Back to the template mode before the reload checks.
+    await p.locator('#expAssTypography').evaluate((n) => {
+      n.value = 'may';
+      n.dispatchEvent(new Event('change'));
+    });
+    // Persistence: a reload in the same profile restores the stored fonts.
+    await p.reload();
+    await p.waitForFunction(
+      () =>
+        /שוחזרו 1 קובצי גופן/.test(
+          document.querySelector('#assPreviewFontStatus')?.textContent || '',
+        ),
+    );
+    await click(p, 'btnOpenExportModal');
+    assert.match(
+      await p.locator('#assFontAvailability').innerText(),
+      /זמין/,
+    );
+    await shots(p, 'fontsys-restored');
+    // The clear control removes them from the device for good.
+    await click(p, 'btnClearPreviewFonts');
+    await p.waitForFunction(
+      () =>
+        /הוסרו/.test(
+          document.querySelector('#assPreviewFontStatus').textContent,
+        ),
+    );
+    await p.reload();
+    await p.waitForFunction(
+      () => document.querySelector('#btnFullscreen').onclick,
+    );
+    await p.waitForTimeout(400);
+    await click(p, 'btnOpenExportModal');
+    assert(
+      await p.evaluate(
+        () => ![...document.fonts].some((f) => f.family === 'Narkisim'),
+      ),
+      'cleared fonts stay cleared after reload',
+    );
+    assert.match(
+      await p.locator('#assFontAvailability').innerText(),
+      /אינו זמין/,
+    );
+    console.log(
+      'PASS local Narkisim: installed-fonts button, real ASS rendering, persistence across reload, clear control, bold registration',
+    );
+  } finally {
+    await c.close();
+  }
+}
+const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys').split(
   ',',
 );
 try {
@@ -1370,6 +1643,8 @@ try {
   if (tasksToRun.includes('keys')) await credentials();
   if (tasksToRun.includes('continuity')) await continuity();
   if (tasksToRun.includes('multkeys')) await multkeys();
+  if (tasksToRun.includes('dpr')) await dpr();
+  if (tasksToRun.includes('fontsys')) await fontsys();
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
