@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.3" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.5" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -96,12 +96,16 @@
             <div class="ove-actions-top">
               <button type="button" id="btnOvePrevCue" class="btn btn-xs btn-glass" title="שמור ועבור לשורה הקודמת">⏮ קודמת</button>
               <button type="button" id="btnOveNextCue" class="btn btn-xs btn-glass" title="שמור ועבור לשורה הבאה">הבאה ⏭</button>
-              <button type="button" id="btnOveAiLine" class="btn btn-xs btn-primary" title="תרגם או שפר שורה זו עם AI">✨ AI</button>
+              <button type="button" id="btnOveAiLine" class="btn btn-xs btn-primary" title="תרגם כתובית אחת עם המנוע שנבחר ידנית, ללא גיבוי" aria-describedby="oveAiRoute">✨ AI</button>
               <button type="button" id="btnOveSwapOrig" class="btn btn-xs btn-glass" title="הצג/החזר טקסט מקור">🇬🇧 מקור</button>
-              <button type="button" id="btnOveDeleteCue" class="btn btn-xs btn-danger" title="מחק כתובית זו">🗑️</button>
+              <button type="button" id="btnOveDeleteCue" class="btn btn-xs btn-ove-delete" aria-label="מחק כתובית זו" title="מחק כתובית זו">
+                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5" /></svg><span>מחק כתובית</span>
+              </button>
             </div>
           </div>
 
+          <p id="oveAiRoute" class="ove-ai-route small-note muted"></p>
+          <p id="oveAiRunStatus" class="ove-ai-route small-note" role="status"></p>
           <div id="oveOrigPreview" class="ove-orig-line hidden" dir="ltr"></div>
 
           <textarea id="oveTextInput" class="ove-textarea" rows="2" dir="rtl" placeholder="הקלד או ערוך את הכתובית בעברית..."></textarea>
@@ -174,11 +178,11 @@
             <button type="button" id="btnPlayPause" class="btn btn-sm btn-primary" aria-label="נגן" title="נגן / השהה (Space)">▶️</button>
             <button type="button" id="btnSeekBack" class="btn btn-sm btn-glass" title="אחורה 3 שניות (←)">⏪ 3ש׳</button>
             <button type="button" id="btnSeekFwd" class="btn btn-sm btn-glass" title="קדימה 3 שניות (→)">3ש׳ ⏩</button>
-            <button type="button" id="btnPrevCue" class="btn btn-sm btn-glass" title="כתובית קודמת ([)">⏮ שורה</button>
-            <button type="button" id="btnNextCue" class="btn btn-sm btn-glass" title="כתובית הבאה (])">שורה ⏭</button>
+            <button type="button" id="btnPrevCue" class="btn btn-sm btn-glass fullscreen-edit-controls" title="כתובית קודמת ([)">⏮ שורה</button>
+            <button type="button" id="btnNextCue" class="btn btn-sm btn-glass fullscreen-edit-controls" title="כתובית הבאה (])">שורה ⏭</button>
           </div>
 
-          <div class="ctrl-group">
+          <div class="ctrl-group fullscreen-edit-controls" id="subtitleEditCommands">
             <button type="button" id="btnEditCurrentOnVideo" class="btn btn-sm btn-accent" title="עצור וערוך את הכתובית הנוכחית על הווידאו (E)">✏️ ערוך כתובית עכשיו</button>
             <button type="button" id="btnAddCueHere" class="btn btn-sm btn-glass" title="הוסף כתובית חדשה בנקודת הזמן הנוכחית">➕ הוסף כאן</button>
             <button type="button" id="btnUndo" class="icon-btn" title="בטל (Ctrl+Z)" disabled>↩️</button>
@@ -202,11 +206,12 @@
               <option value="2">2.0x</option>
             </select>
             <button type="button" id="btnToggleSubVisible" class="icon-btn active-soft" title="הצג / הסתר כתוביות על המסך">💬</button>
+            <button type="button" id="btnFullscreenSubtitles" class="btn btn-sm btn-glass" hidden aria-expanded="false" aria-controls="subtitleEditCommands mediaTrackControls subtitleStyleControls">כתוביות</button>
             <button type="button" id="btnFullscreen" class="icon-btn" aria-label="מסך מלא" aria-pressed="false" title="מסך מלא (F)">⛶</button>
           </div>
         </div>
 
-        <div id="mediaTrackControls" class="media-track-controls hidden">
+        <div id="mediaTrackControls" class="media-track-controls fullscreen-edit-controls hidden">
           <div class="ctrl-group">
             <label for="audioTrackSelect">🔊 שפת שמע</label>
             <select id="audioTrackSelect" class="compact-select" disabled>
@@ -224,7 +229,7 @@
         </div>
 
         <!-- סרגל סגנון גלובלי מהיר + מידע על רצועות הווידאו -->
-        <div class="quick-style-strip">
+        <div class="quick-style-strip fullscreen-edit-controls" id="subtitleStyleControls">
           <div class="qs-group">
             <span class="qs-label">גופן:</span>
             <select id="globalFontSel" class="compact-select">
@@ -329,6 +334,7 @@
     <div class="modal-box glass modal-lg">
       <div class="modal-header">
         <h3>✨ תרגום כתוביות לעברית</h3>
+        <button type="button" id="btnAiJumpOrder" class="btn btn-xs btn-glass">סדר המודלים ↓</button>
         <button type="button" class="icon-btn" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div class="modal-body">
@@ -359,8 +365,8 @@
           <div class="api-key-header"><label for="aiCustomInstructions">הוראות למודל לפני התרגום (ניתנות לעריכה)</label>
             <button type="button" id="btnAiDefaultInstructions" class="btn btn-xs btn-glass" title="החזר את הוראות ברירת המחדל">↩️ שחזר ברירת מחדל</button>
           </div>
-          <textarea id="aiCustomInstructions" rows="7" maxlength="8000" class="input-glass" placeholder="מה המודל צריך לבדוק ולשמור עליו לפני שהוא מתרגם..."></textarea>
-          <p class="small-note muted">ההוראות מתווספות לכל בקשת תרגום ענן ונשמרות עם הפרויקט. המודל פועל לפיהן וגם לפי שיקול דעתו; הן אינן משנות את מבנה התשובה, את הספקים או את המכסות. בתרגום מקומי בדפדפן הן אינן נשלחות ואינן מופעלות.</p>
+          <textarea id="aiCustomInstructions" lang="en" dir="auto" rows="7" maxlength="8000" class="input-glass" placeholder="מה המודל צריך לבדוק ולשמור עליו לפני שהוא מתרגם..."></textarea>
+          <p class="small-note muted">ההוראות מתווספות לכל בקשת תרגום ענן ונשמרות עם הפרויקט. המודל מחזיר כתוביות בעברית. כדי להחיל גופן, גודל ועיצוב, בחר תבנית ASS בחלון ייצוא; ההוראות כאן אינן משנות את עיצוב הקובץ בעצמן. בתרגום מקומי בדפדפן הן אינן נשלחות ואינן מופעלות.</p>
         </div>
 
         <p class="small-note muted">בתרגום ענן, הכתוביות, השורות הסמוכות, שם היצירה, המילון וההוראות נשלחים לספק שנבחר ולתשתית המודלים שלו. אל תשלח תוכן חסוי. בתרגום מקומי הטקסט אינו נשלח לשרת.</p>
@@ -394,7 +400,7 @@
             </select>
           </div>
           <div class="form-group">
-            <label for="aiProviderQuick">מנוע פעיל</label>
+            <label for="aiProviderQuick">מנוע לבדיקה, לתרגום כתובית אחת או לתרגום ידני</label>
             <select id="aiProviderQuick" class="input-glass">
               <option value="modelscope">ModelScope · קהילה חינמית</option>
               <option value="pollinations">Pollinations · מפתח Quest בלבד</option>
@@ -434,22 +440,33 @@
         </div>
         <p id="aiQuickNotice" class="small-note muted" role="status"></p>
 
-        <div class="free-mode-note" role="note"><strong>חינם בלבד · 1.8.3</strong><span>בחר במכסה הקהילתית של ModelScope, במפתח Pollinations שמוגבל לנקודות Quest חינמיות, או במסלול ענן ללא מפתח. כשאין מסלול חינמי זמין, התרגום נעצר.</span></div>
+        <div class="free-mode-note" role="note"><strong>חינם בלבד · 1.8.5</strong><span>בחר במכסה הקהילתית של ModelScope, במפתח Pollinations שמוגבל לנקודות Quest חינמיות, או במסלול ענן ללא מפתח. כשאין מסלול חינמי זמין, התרגום נעצר.</span></div>
         <p id="aiLegacyNotice" class="small-note muted hidden">מפתחות ישנים של Gemini, Groq ו-OpenRouter לא מופעלים. מפתח ModelScope שנשמר בגרסת החינם והפרויקט נשמרו.</p>
         <div class="toggle-grid">
           <label class="toggle-card">
             <input type="checkbox" id="aiCheckAutoFallback" checked />
-            <span><strong>נסה מודל חינמי אחר אם המודל נכשל:</strong> ב-503 או במיצוי מכסת מודל, האתר מנסה מודל זמין באותו ספק. אפשר לכבות בכל עת.</span>
+            <span><strong>נסה את המודל החינמי הבא במקרה של כשל:</strong> אצוות שהושלמו נשמרות; ההמשך נעשה לפי הרשימה ובכפוף לאישורי השיתוף.</span>
           </label>
           <label class="toggle-card">
             <input type="checkbox" id="aiCheckCrossCloud" />
-            <span><strong>אפשר גיבוי אצל ספק ענן נוסף:</strong> רק באישור נפרד לפני כל הרצה. באישור, גם ההקשר, שם היצירה והמילון עשויים להישלח לספקים שמופיעים בתוכנית.</span>
+            <span><strong>אפשר גיבוי אצל ספק ענן נוסף:</strong> רק באישור נפרד לפני כל הרצה. באישור, גם ההקשר, שם היצירה, המילון וההוראות עשויים להישלח לספקים שמופיעים בתוכנית.</span>
           </label>
           <label class="toggle-card">
             <input type="checkbox" id="aiCheckLocalLast" />
-            <span><strong>גיבוי מקומי מוכן בלבד:</strong> אם ספקי הענן שאישרת לא זמינים, נסה את מתרגם הדפדפן. לא נשלחות כתוביות נוספות ולא מתחילה הורדה אוטומטית. כדי להכין אותו, בחר "תרגום מקומי" ולחץ "בדוק מודל יחיד".</span>
+            <span><strong>גיבוי מקומי מוכן בלבד:</strong> אפשר למתרגם הדפדפן לפעול בתור גיבוי במיקום שהוגדר ברשימה. לא נשלחות כתוביות נוספות ולא מתחילה הורדה אוטומטית. כדי להכין אותו, בחר "תרגום מקומי" ולחץ "בדוק מודל יחיד".</span>
           </label>
         </div>
+        <section class="panel-section order-panel" aria-labelledby="aiOrderTitle">
+          <h4 id="aiOrderTitle">סדר מודלים לתרגום מאנגלית לעברית</h4>
+          <p class="small-note muted">Pollinations Classic נתן את העברית הטבעית יותר מבין שני המנועים שסיימו את פרק הניסיון. שאר המודלים לא דורגו במבחן פרק מלא. Classic חינמי ללא מפתח, אבל מוגבל לאצווה אחת בכל 45 שניות ולמכסה יומית לפי כתובת IP. אפשר לשנות את הסדר; המודל הראשון קובע את הספק הראשי.</p>
+          <label class="toggle-card compact-toggle"><input type="checkbox" id="aiUseRanked" checked /><span>התחל מהראשון ברשימה (כשכבוי, התחל מהמודל שנבחר ידנית)</span></label>
+          <ol id="aiOrderList"></ol>
+          <div class="btn-row">
+            <button type="button" id="btnAiOrderAdd" class="btn btn-sm btn-primary">הוסף את המודל שנבחר למעלה</button>
+            <button type="button" id="btnAiOrderReset" class="btn btn-sm btn-glass">שחזר את סדר הפתיחה</button>
+          </div>
+          <p id="aiOrderStatus" class="small-note" role="status"></p>
+        </section>
         <div id="aiChainPreview" class="chain-preview" aria-live="polite"></div>
         <p class="small-note muted">בדיקה בענן משתמשת במשפט דוגמה בלבד ועשויה לצרוך מכסה. התרגום יכול להמשיך ברקע גם כשהחלון סגור. אפשר לעקוב ולעצור מהנגן.</p>
         <div class="btn-row">
@@ -561,6 +578,18 @@
               </label>
             </div>
           </div>
+          <div class="form-grid-2" id="assTemplateSettings">
+            <div class="form-group">
+              <label for="expAssTypography">עיצוב כתוביות ASS</label>
+              <select id="expAssTypography" class="input-glass">
+                <option value="source">שמור עיצוב מקור</option>
+                <option value="may" selected>תבנית מאי: Narkisim, רגיל 66 / מיוחד 75</option>
+                <option value="april">תבנית אפריל: Narkisim, מודגש וקו מתאר 3</option>
+              </select>
+            </div>
+            <label class="toggle-card compact-toggle"><input type="checkbox" id="expAssLegacyRtl" /><span>RTL חזותי ל-ASS בנגן ישן בלבד (לא לנגנים מודרניים)</span></label>
+          </div>
+          <p class="small-note muted">העיצוב חל בתצוגת ASS, בהורדת ASS ובמסלול ASS בתוך MKV. ‏SRT ו-VTT לא מקבלים כאן גופן וגודל. Narkisim לא מצורף: נגן שאין בו את הגופן עשוי להציג גופן חלופי.</p>
           <div class="btn-row">
             <button type="button" id="btnExportAss" class="btn btn-sm btn-accent">🎨 הורד .ASS (שומר סגנונות ומיקום)</button>
             <button type="button" id="btnExportSrt" class="btn btn-sm btn-primary">📄 הורד .SRT (פורמט נפוץ לנגנים ולטלוויזיות)</button>
@@ -644,24 +673,25 @@
           <h4>🔑 מפתחות AI</h4>
           <p class="small-note muted">לשימוש אישי בלבד. המפתחות נשמרים בדפדפן ונשלחים לספק שנבחר. אל תכניס מפתחות לקוד או ל-GitHub. באתר שמשמש אחרים, שמור את המפתח בצד שרת.</p>
           <div class="form-group">
-            <label for="setAiProvider">ספק פעיל לבדיקה ולתרגום</label>
-            <select id="setAiProvider" class="input-glass">
+            <label for="setAiProvider">ספק לבדיקה ולתרגום ידני</label>
+            <select id="setAiProvider" class="input-glass" aria-describedby="setAiProviderHint">
               <option value="modelscope">ModelScope · קהילה חינמית</option>
               <option value="pollinations">Pollinations · מפתח Quest בלבד</option>
               <option value="ovh">OVHcloud · חינם ללא מפתח</option>
               <option value="classic">Pollinations Classic · חינם ללא מפתח</option>
               <option value="local">תרגום מקומי בדפדפן · ללא מפתח</option>
             </select>
+            <p id="setAiProviderHint" class="small-note muted"></p>
           </div>
-          <div class="form-group">
+          <div id="setModelScopeKeyGroup" class="form-group" hidden>
             <div class="api-key-header">
               <label for="setModelScopeKey">מפתח ModelScope (Access Token)</label>
               <a class="api-key-link" href="https://modelscope.cn/my/myaccesstoken" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">פתח דף מפתחות <span aria-hidden="true">↗</span></a>
             </div>
             <input type="password" id="setModelScopeKey" autocomplete="off" spellcheck="false" class="input-glass" dir="ltr" placeholder="ModelScope Access Token" />
+            <p class="small-note muted">לפי <a href="https://www.modelscope.cn/docs/model-service/API-Inference/limits.md" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">דרישות ModelScope</a>, יש לקשר חשבון Alibaba Cloud שעבר אימות זהות ולהשתמש במכסה הקהילתית.</p>
           </div>
-          <p class="small-note muted">ModelScope דורש קישור לחשבון Alibaba Cloud שעבר אימות זהות. השתמש במכסה הקהילתית בלבד.</p>
-          <div class="form-group">
+          <div id="setPollinationsKeyGroup" class="form-group" hidden>
             <div class="api-key-header">
               <label for="setPollinationsKey">מפתח Pollinations מוגבל ל-Quest</label>
               <a class="api-key-link" href="https://enter.pollinations.ai/keys" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">פתח דף מפתחות ↗</a>
@@ -672,7 +702,7 @@
           <div class="free-mode-note" role="note"><strong>חינם בלבד</strong><span>OVHcloud ו-Pollinations Classic לא מקבלים מפתח ולא דורשים חשבון. לשניהם מגבלה לפי כתובת IP. תרגום מקומי תלוי בתמיכת הדפדפן.</span></div>
           <p id="setAiLegacyNotice" class="small-note muted hidden">מפתחות קודמים של Gemini, Groq ו-OpenRouter לא הועתקו ולא יישלחו. אין שינוי בפרויקטים שמורים.</p>
           <div class="form-group" id="setAiModelRow">
-            <div class="api-key-header"><label for="setAiModel">מודל אצל הספק הנבחר</label><a id="setActiveKeyLink" class="api-key-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"></a></div>
+            <label for="setAiModel">מודל אצל הספק הנבחר</label>
             <div class="catalog-row">
               <input type="search" id="setModelSearch" class="input-glass" placeholder="🔍 חפש מודל ברשימה..." autocomplete="off" />
               <button type="button" id="btnLoadModelsSettings" class="btn btn-xs btn-glass" title="טען את רשימת המודלים, ללא שליחת מפתח">🔄 טען רשימת מודלים מהספק</button>
@@ -687,8 +717,9 @@
             <button type="button" id="btnSaveSettings" class="btn btn-sm btn-primary">💾 שמור הגדרות</button>
             <button type="button" id="btnTestAiKey" class="btn btn-sm btn-glass">🧪 בדוק מודל יחיד</button>
             <button type="button" id="btnResetRecommended" class="btn btn-sm btn-glass">↶ שחזר הגדרות מומלצות</button>
-            <span id="aiTestResult" class="small-note ai-result" role="status"></span>
           </div>
+          <p class="small-note muted">הבדיקה שולחת משפט דוגמה בלבד לספק הנבחר, בלי כתוביות מהפרויקט ובלי גיבוי. כדי לשמור שינויים, לחץ על "שמור הגדרות".</p>
+          <p id="aiTestResult" class="small-note ai-result" role="status"></p>
         </div>
 
         <div class="panel-section">
@@ -771,6 +802,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.3"></script>
+  <script type="module" src="./app.js?v=1.8.5"></script>
 </body>
 </html>

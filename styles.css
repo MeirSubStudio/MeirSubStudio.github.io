@@ -80,6 +80,10 @@ a { color: #818cf8; }
 .btn-primary { background: linear-gradient(135deg, #6366f1, #4f46e5); box-shadow: 0 6px 16px rgba(99,102,241,0.32); }
 .btn-accent { background: linear-gradient(135deg, #f59e0b, #d97706); color: #090d16; font-weight: 800; }
 .btn-danger { background: linear-gradient(135deg, #f43f5e, #be123c); }
+.btn.btn-ove-delete { background: #324968; border-color: #7992b6; color: #f4f8ff; white-space: nowrap; font-weight: 700; }
+.btn.btn-ove-delete:hover { background: #425b7d; border-color: #b9ccef; }
+.btn.btn-ove-delete:focus-visible { outline: 2px solid #c3d7ff; outline-offset: 2px; }
+.btn-ove-delete svg { display: block; flex: none; }
 .btn-glass { background: rgba(255,255,255,0.07); border-color: var(--border); }
 .btn-glass:hover { background: rgba(255,255,255,0.14); border-color: var(--border-strong); }
 .btn-drawer-toggle { background: rgba(99,102,241,0.2); border-color: rgba(129,140,248,0.5); color: #e0e7ff; }
@@ -201,6 +205,9 @@ a { color: #818cf8; }
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
 }
 .ove-meta, .ove-actions-top, .ove-timing-nudges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ove-ai-route { margin: 0; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.ove-ai-route:empty { display: none; }
+#oveAiRunStatus { color: #fde8b5; }
 .ove-orig-line {
   font-size: 0.82rem; color: #cbd5e1; background: rgba(255,255,255,0.06);
   padding: 5px 10px; border-radius: 8px; border-inline-start: 3px solid var(--primary);
@@ -499,20 +506,19 @@ kbd {
 .api-key-link:hover, .api-key-link:focus-visible { color: #fde68a; }
 
 
-/* Keep the editing video and the same playback controls visible in fullscreen. */
+/* Fullscreen keeps playback separate; edit controls appear on request. */
 .player-volume { width: clamp(60px, 14vw, 122px); accent-color: var(--accent); cursor: pointer; }
 #playerVolumePct { min-width: 4ch; text-align: end; }
 #playerShell:fullscreen { padding: 0; gap: 0; background: #020409; display: flex; height: 100%; }
-#playerShell:fullscreen .video-stage { min-height: 0; border: 0; border-radius: 0; }
-#playerShell:fullscreen .player-controls { border-radius: 0; max-height: 47dvh; overflow: auto; }
-#playerShell:fullscreen .quick-style-strip,
-#playerShell:fullscreen #videoMemoryStatus { display: none; }
 body.player-expanded { overflow: hidden; }
 #playerShell.player-expanded { position: fixed; inset: 0; z-index: 400; padding: 0; gap: 0; background: #020409; }
-#playerShell.player-expanded .video-stage { min-height: 0; border: 0; border-radius: 0; }
-#playerShell.player-expanded .player-controls { border-radius: 0; max-height: 47dvh; overflow: auto; }
-#playerShell.player-expanded .quick-style-strip,
-#playerShell.player-expanded #videoMemoryStatus { display: none; }
+#playerShell.is-full-view .video-stage { min-height: 0; border: 0; border-radius: 0; }
+#playerShell.is-full-view .player-controls { border-radius: 0; max-height: 47dvh; overflow: auto; padding: 7px 12px; }
+#playerShell.is-full-view:not(.fullscreen-subtitles-open) :is(.fullscreen-edit-controls, .on-video-editor) { display: none; }
+#playerShell.is-full-view:not(.fullscreen-subtitles-open) .sub-live-box { pointer-events: none; cursor: default; }
+#playerShell.is-full-view:not(.fullscreen-subtitles-open) .sub-live-box:is(:hover, :focus-visible) { outline: none; }
+#playerShell.is-full-view .on-video-editor { max-height: calc(100% - 16px); overflow: auto; }
+#btnFullscreenSubtitles[aria-expanded="true"] { border-color: #c4b5fd; color: #e9e2ff; }
 
 @media (max-width: 520px) {
   .catalog-row { flex-wrap: wrap; }
@@ -535,3 +541,17 @@ body.player-expanded { overflow: hidden; }
   line-height: 1.55;
 }
 .free-mode-note strong { color: #aaf4cd; font-size: 0.95rem; }
+
+.order-panel h4 { margin-block: 0 .4rem; }
+.order-panel .compact-toggle { margin-block: .6rem; }
+#aiOrderList { padding-inline-start: 2rem; margin-block: .7rem; }
+#aiOrderList li { padding-block: .35rem; border-block-end: 1px solid rgba(180,200,240,.14); }
+#aiOrderList li bdi { display: inline-block; font-size: .86rem; max-inline-size: 100%; overflow-wrap: anywhere; }
+.order-actions { display: inline-flex; flex-wrap: wrap; gap: .28rem; margin-inline-start: .4rem; }
+.order-actions .btn { min-inline-size: 2rem; }
+.order-panel .btn-row { flex-wrap: wrap; }
+#aiCustomInstructions[dir=auto] { text-align: start; }
+@media (max-width: 550px) { .order-actions { display: flex; margin-inline-start: 0; margin-block-start: .25rem; } }
+
+.chain-list .chain-note { margin-inline-start: .5rem; }
+#aiOrderTitle { scroll-margin-block-start: 12px; }

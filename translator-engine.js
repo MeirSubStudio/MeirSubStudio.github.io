@@ -74,6 +74,14 @@ class AiRequestError extends Error {
 }
 
 function providerError(label, status, payload, retryAfterMs = 0) {
+  // HTTP 403 is a provider-level denial for this run, even if its text mentions a model.
+  // Handle it before free-text matching, which could otherwise send more cues to the same provider.
+  if (status === 403) {
+    const reason = label.startsWith(`${AI_LABELS.modelscope} / `)
+      ? "ModelScope לא אישר גישה ל-API. מהקוד לבדו אי אפשר לדעת למה. בדוק שמוזן Access Token של ModelScope (לא מפתח Pollinations), שחשבון Alibaba Cloud מקושר ועבר אימות זהות, ושיש מכסה קהילתית. לחלופה ללא מפתח, בחר ידנית OVHcloud או תרגום מקומי בדפדפן תומך."
+      : "הספק לא אישר גישה. בדוק את תנאי הגישה והמכסה של הספק או בחר מסלול חינמי אחר.";
+    return new AiRequestError(`${label}: HTTP 403. ${reason}`, { status, kind: "auth", retryAfterMs });
+  }
   const e = payload?.error ?? payload;
   // Use only local diagnostics. Never echo a provider's raw body (it can contain keys or request text).
   const details = Array.isArray(e?.details) ? e.details.slice(0, 10) : [];
@@ -84,7 +92,6 @@ function providerError(label, status, payload, retryAfterMs = 0) {
     400: "הספק דחה את הבקשה. בדוק את מזהה המודל ואת הגדרות הספק.",
     401: "מפתח ה-API נדחה או פג. בדוק שהדבקת מפתח של הספק הזה.",
     402: "הספק דחה את הבקשה בגלל מכסה, יתרה או חיוב. לא יופעל מסלול בתשלום.",
-    403: "הספק חסם גישה. בדוק הרשאות מפתח, פרויקט ואזור.",
     404: "המודל לא נמצא או שאין לך גישה אליו. בחר מודל אחר אצל אותו ספק.",
     405: "השרת לא קיבל את שיטת הבקשה. פתח את כתובת האתר המעודכנת ונסה לרענן. אם זה נמשך, בדוק חסימת רשת או פרוקסי.",
     410: "הספק הפסיק להציע את המודל הזה. בחר מודל אחר אצל אותו ספק.",
@@ -93,7 +100,7 @@ function providerError(label, status, payload, retryAfterMs = 0) {
   };
   let reason = causes[status] || (status >= 500 ? "הספק לא זמין כרגע. נסה שוב, או בחר מודל אחר בעצמך." : "הספק לא השלים את הבקשה.");
   let kind = status >= 500 ? "server" : "unknown";
-  if (status === 401 || status === 403) kind = "auth";
+  if (status === 401) kind = "auth";
   else if (status === 402) kind = "billing";
   else if (status === 404 || status === 410) kind = "model_gone";
   else if (status === 429) kind = "quota";
@@ -142,18 +149,45 @@ async function requestJson(url, init, label) {
   }
 }
 
+// Classic led the two routes that finished the public pilot. The rest retain
+// their previous relative order; overlapping names on other providers are not scores.
+export const DEFAULT_MODEL_ORDER = Object.freeze([
+  ["classic", "openai-fast"], ["ovh", "DeepSeek-V4.1-Flash-1017"], ["ovh", "Qwen3.5-397B-A17B"],
+  ["ovh", "gemma-4-26b-a4b"], ["ovh", "Mistral-Small-3.2-24B-Instruct-2506"], ["ovh", "gpt-oss-120b"],
+  ["modelscope", "deepseek-ai/DeepSeek-V4.1-Flash-1017"], ["modelscope", "Qwen/Qwen3.5-397B-A17B"],
+  ["modelscope", "Qwen/Qwen3.8-27B"], ["pollinations", "deepseek/deepseek-v4.1-flash-1017"],
+  ["local", ""]
+].map(([provider, model]) => Object.freeze({ provider, model })));
+export const MAX_MODEL_ORDER = 40;
+const modelId = ({ provider, model }) => `${provider}:${model}`;
+export function sanitizeModelOrder(value) {
+  if (!Array.isArray(value)) return DEFAULT_MODEL_ORDER.map((row) => ({ ...row }));
+  const seen = new Set();
+  return value.slice(0, MAX_MODEL_ORDER).flatMap((row) => {
+    const provider = row?.provider;
+    const model = normalizeModel(row?.model);
+    if (provider === "local" ? model !== "" : !legalModel(provider, model)) return [];
+    const entry = { provider, model }, id = modelId(entry);
+    if (seen.has(id)) return [];
+    seen.add(id);
+    return [entry];
+  });
+}
+
 let memorySettings;
 const cleanSettings = (raw) => ({
   provider: PROVIDERS.has(raw.provider) ? raw.provider : "modelscope",
   ...Object.fromEntries(Object.keys(AI_KEY_LINKS).map((p) => [`${p}Key`, normalizeKey(raw[`${p}Key`])])),
   ...Object.fromEntries(AI_CLOUD_PROVIDERS.map((p) => [`${p}Model`, legalModel(p, normalizeModel(raw[`${p}Model`])) ? normalizeModel(raw[`${p}Model`]) : AI_MODELS[p][0]])),
   autoFallback: raw.autoFallback !== false,
+  rankedMode: raw.rankedMode !== false,
+  modelOrder: sanitizeModelOrder(raw.modelOrder),
   // New setting; no older version or preexisting consent is imported.
   crossCloudV182: raw.crossCloudV182 === true,
   localLast: raw.localLast === true
 });
 export function loadAiSettings() {
-  if (memorySettings) return { ...memorySettings };
+  if (memorySettings) return cleanSettings(memorySettings);
   let raw;
   try { raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch {}
   return cleanSettings(raw || {});
@@ -168,7 +202,7 @@ export function saveAiSettings(patch = {}) {
   return loadAiSettings();
 }
 export function resetRecommendedAiSettings() {
-  return saveAiSettings({ provider: "modelscope", ...Object.fromEntries(AI_CLOUD_PROVIDERS.map((p) => [`${p}Model`, AI_MODELS[p][0]])), autoFallback: true, crossCloudV182: false, localLast: false });
+  return saveAiSettings({ provider: "modelscope", ...Object.fromEntries(AI_CLOUD_PROVIDERS.map((p) => [`${p}Model`, AI_MODELS[p][0]])), autoFallback: true, rankedMode: true, modelOrder: DEFAULT_MODEL_ORDER, crossCloudV182: false, localLast: false });
 }
 export function resolveAiConfig(settings = loadAiSettings(), provider = settings.provider) {
   if (!PROVIDERS.has(provider)) throw new AiRequestError("מסלול זה אינו פעיל בגרסת חינם בלבד.", { kind: "config" });
@@ -217,6 +251,38 @@ export function buildTranslationPlan(settings = loadAiSettings(), { provider = s
   return steps;
 }
 
+export function buildRankedTranslationPlan(settings = loadAiSettings(), { crossCloud = false, localAllowed = false } = {}) {
+  const order = sanitizeModelOrder(settings.modelOrder);
+  const primary = order[0]?.provider;
+  return (settings.autoFallback ? order : order.slice(0, 1)).map(({ provider, model }, index) => {
+    const config = resolveAiConfig({ ...settings, [`${provider}Model`]: model }, provider);
+    const step = { provider, model, label: aiModelLabel(config), note: index === 0 ? "ראשון ברשימה" : "גיבוי לפי הסדר ששמרת" };
+    if (provider === "local" && index > 0 && !(settings.localLast && localAllowed)) step.skipped = "גיבוי מקומי לא הופעל";
+    // Only the provider named in the first row can receive the first automatic
+    // disclosure. Local-first is not consent to send to the first cloud provider.
+    if (provider !== "local" && provider !== primary) {
+      if (!(settings.crossCloudV182 && crossCloud)) step.skipped = "נדרש אישור שיתוף בענן";
+      else step.note = "דורש אישור שיתוף נפרד להרצה";
+    }
+    try { if (!step.skipped) validateAiConfig(config); } catch (err) { step.skipped = err.message; }
+    return step;
+  });
+}
+
+export function fallbackFailureKind(err) {
+  // A long server-directed cooldown should not trigger new requests to another model at that provider.
+  if (err?.status === 429 && err.retryAfterMs > 30000) return "provider_cooldown";
+  return err?.kind;
+}
+
+export function nextPlanStepIndex(runnable, index, kind, isApproved, blockedProviders = new Set()) {
+  if (["auth", "billing", "account_quota", "catalog", "free_key", "provider_cooldown"].includes(kind)) blockedProviders.add(runnable[index].provider);
+  for (let i = index + 1; i < runnable.length; i++) {
+    if (!blockedProviders.has(runnable[i].provider) && isApproved(runnable[i])) return i;
+  }
+  return runnable.length;
+}
+
 // Public discovery fetches carry no key, cookies or caption text. For paid-capable
 // services the catalog is never the billing control: the request uses no credentials
 // (OVH / Classic), or a service-enforced Quest-only credential (Pollinations).
@@ -247,7 +313,10 @@ export async function fetchProviderModels(provider, signal, { force = false } = 
           && m.metadata?.usage_information?.rate_limit?.rate_limit_api_anonymous?.some?.((r) => r.rate_limit_unit === "req/m" && r.rate_limit_value > 0));
         ids = body.data.filter((m) => m?.max_completion_tokens > 0 && available.some((x) => [x.id, x.name, ...(x.metadata?.aliases || [])].some((id) => id === m.id))).map((m) => m.id);
       }
-    } catch { signal?.throwIfAborted(); }
+    } catch (err) {
+      signal?.throwIfAborted();
+      if (err?.status === 403) throw new AiRequestError(`קטלוג ${AI_LABELS[provider]}: HTTP 403. הספק לא אישר גישה לקטלוג הציבורי. לא נשלח מפתח ולא נשלחו כתוביות. נסה שוב מאוחר יותר או בחר מסלול חינמי אחר.`, { status: 403, kind: "catalog" });
+    }
     const models = [...new Set((ids || []).filter((id) => legalModel(provider, id)))];
     if (!models.length) throw new AiRequestError(`לא ניתן לאמת את קטלוג החינם של ${AI_LABELS[provider]}. לא נשלחו אליו כתוביות.`, { kind: "catalog" });
     const favorites = AI_MODELS[provider];
@@ -265,9 +334,15 @@ async function attestQuestKey(key, signal) {
   }, "אימות מפתח Pollinations Quest");
   const scopes = result?.permissions?.account;
   const app = result?.byopApp;
+  const deny = (message) => { throw new AiRequestError(`Pollinations Quest: ${message} לא נשלחו כתוביות.`, { kind: "free_key" }); };
+  if (result?.valid === false) deny("הספק לא אישר שהמפתח פעיל. בדוק את המפתח בדף המפתחות.");
+  if (result?.type === "publishable") deny("זה מפתח Publishable. צור מפתח Secret אישי.");
+  if (result?.questPollenOnly === false) deny("המפתח אינו מוגבל ל-Quest. בדף המפתחות, סמן Quest balance only או צור מפתח חדש עם ההגבלה.");
+  if (app && typeof app === "object" && !Array.isArray(app)) deny("המפתח משויך לאפליקציה חיצונית. צור מפתח Secret אישי בדף המפתחות של Pollinations.");
+  if (Array.isArray(scopes) && scopes.length) deny("המפתח כולל הרשאות חשבון. הסר אותן או צור מפתח אישי ללא הרשאות חשבון.");
   if (result?.valid !== true || result.type !== "secret" || result.questPollenOnly !== true
       || app !== null || !(scopes === null || (Array.isArray(scopes) && scopes.length === 0))) {
-    throw new AiRequestError("Pollinations: נדרש מפתח סודי אישי שמוגבל ל-Quest balance only, ללא הרשאות חשבון וללא אפליקציה מחוברת. לא נשלחו כתוביות.", { kind: "free_key" });
+    deny("הספק לא החזיר אימות מלא שמדובר במפתח אישי שמוגבל ל-Quest. נסה לבדוק בהמשך או בחר מסלול ללא מפתח.");
   }
 }
 export async function checkFreeCloudConfig(config, signal) {
@@ -444,7 +519,8 @@ export async function translateCueBatch({ items, context = [], opts = {}, signal
     return out;
   }
 
-  const sysPrompt = buildSystemPrompt(opts);
+  const sysPrompt = buildSystemPrompt(opts) + (items.length === 1
+    ? `\nFor this one cue, return a JSON array with one object, exactly [{"i":${Number(items[0].i)},"he":"תרגום"}], with the translated caption replacing the sample Hebrew text. Never return a bare caption or a JSON string.` : "");
   const payload = {
     ...(opts.title ? { title: String(opts.title).slice(0, 500) } : {}),
     ...(opts.glossary ? { glossary: String(opts.glossary).slice(0, 12000) } : {}),

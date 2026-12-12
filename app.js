@@ -6,7 +6,7 @@ import {
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit,
   looksUntranslatedEnglish, looksLikeRomaji, planOverlapFixes
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, fetchProviderModels } from "./translator-engine.js?v=1.8.3";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels } from "./translator-engine.js?v=1.8.5";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -17,13 +17,14 @@ import {
   saveProjectArchive, listProjectArchives, deleteProjectArchive
 } from "./storage-db.js";
 
+import { assTemplateMode, isSpokenAssStyle } from "./ass-template.js";
 import { createAssPreview } from "./ass-preview.js";
 import { readProjectBackup, encodeBackupFonts, MAX_PROJECT_SIZE } from "./project-backup.js";
 import { bindMediaControls, japaneseAudioIndex } from "./media-controls.js";
 import { applyAiTranslation, hasAiTranslation, removeAiTranslation, setManualCueText } from "./ai-cue-history.js";
 
 // ברירת המחדל של תיבת "הוראות למודל לפני התרגום". ניתנת לעריכה מלאה בחלון תרגום AI.
-const DEFAULT_AI_CUSTOM_INSTRUCTIONS = [
+const V183_AI_DEFAULT = [
   "- תרגם את הכוונה, לא מילה במילה: עברית ישראלית טבעית וקולחת. אם תרגום ישיר נשמע מסורבל, שכתב את המשפט כך שיישמע טבעי תוך שמירה על המשמעות.",
   "- בדוק מגדר של דובר ומאזין לפי ההקשר (כמה שורות אחורה וקדימה) לפני בחירת את/אתה, פעלים וכינויים. אל תנחש מגדר בלי ראיה.",
   "- התאם את הניב לדמות: מתבגר מדבר בסלנג קל, דמות אימהית בחום, דמות צונדרה בחדות ובקיצור.",
@@ -33,6 +34,17 @@ const DEFAULT_AI_CUSTOM_INSTRUCTIONS = [
   "- כתיב ושמות קבועים: אמא (לא אימא). שמור על תעתיק עקבי של שמות לאורך כל הפרויקט.",
   "- שירי פתיחה וסיום (OP/ED) שמופיעים באצווה: תרגם את כל המילים בעברית פיוטית וקצבית, אל תדלג עליהן."
 ].join("\n");
+const ASS_TEMPLATE_KEY = "meir_substudio_ass_typography_v184";
+const ASS_LEGACY_RTL_KEY = "meir_substudio_ass_legacy_visual_rtl_v184";
+const DEFAULT_AI_CUSTOM_INSTRUCTIONS = [
+  "Translate every requested cue into fluent, natural Israeli Hebrew. Translate intent, humor and idioms, not words. Match the speaker's age, relationship, register and emotion; do not add facts, cut clauses or lose interjections. Translate all requested OP/ED lyrics in rhythmic, poetic Hebrew and keep all meaning.",
+  "Read the surrounding 3–4 cues in both directions when available. Track who is speaking and who is addressed; inflect Hebrew verbs, pronouns and adjectives for the evidenced gender and number. Use natural neutral phrasing rather than guessing. In the relevant story only: Masato is male; Mamako, Wise, Medhi and Shirase are female. Use the Hebrew grammatical gender for creatures and objects. Use masculine plural when the dialogue expressly addresses a mixed group.",
+  "Use consistent phonetic spellings and preserve Japanese honorifics with a hyphen (-san, -sama, -kun). For the relevant names and senses: Mom/Mother = אמא, Masato = מאסאטו, Mamako = מאמאקו, Medhi = מדהי, Wise = ווייז; salesman = סוכן מכירות; traveling merchant = סוחר נוסע or סוכן נוסע; RPG party = קבוצה or פארטי, never מפלגה; skill = יכולת and buff = באף. Use the project glossary where it resolves the context.",
+  "Keep all cue indices and meaning in their own cues; never merge or invent timed cues. Keep intended line breaks and clearly distinct speaker turns. Prefer logical Hebrew and normal punctuation; keep apostrophes inside words, decimal/thousands punctuation, internal commas, clocks and Latin acronyms. Preserve Hebrew prefixes on retained foreign words. Do not move punctuation across line breaks. Use a speaker dash only when needed to distinguish turns.",
+  "Return only the requested Hebrew JSON, without citations, commentary, format tags, code fences or visual reversal. SubStudio handles ASS formatting: May uses Narkisim 66 for spoken styles and 75 for special styles, preserving other style fields; April is an alternative with bold and outline 3. The app preserves timestamps, merges untimed continuations into the preceding cue, and applies optional legacy RTL only when exporting. Do not put those changes in the returned text."
+].join("\n\n");
+const migrateInstructions = (value) => value == null || value === V183_AI_DEFAULT ? DEFAULT_AI_CUSTOM_INSTRUCTIONS : value;
+
 
 const AUTOSAVE_KEY = "meir_substudio_autosave_v1";
 const VIDEO_POSITION_KEY = "meir_substudio_position_v1";
@@ -248,7 +260,7 @@ async function loadAutosave() {
       if ($("aiContextGenre")) $("aiContextGenre").value = snap.aiContext.genre || "natural";
       if ($("aiGlossaryInput")) $("aiGlossaryInput").value = snap.aiContext.glossary || "";
       // גיבוי ישן בלי השדה מקבל את ברירת המחדל; ערך ריק שנשמר במפורש נשמר כפי שהוא.
-      if ($("aiCustomInstructions")) $("aiCustomInstructions").value = snap.aiContext.customInstructions ?? DEFAULT_AI_CUSTOM_INSTRUCTIONS;
+      if ($("aiCustomInstructions")) $("aiCustomInstructions").value = migrateInstructions(snap.aiContext.customInstructions);
       if ($("aiCheckCriticPass")) $("aiCheckCriticPass").checked = snap.aiContext.criticPass !== false;
       if ($("aiCheckNikud")) $("aiCheckNikud").checked = Boolean(snap.aiContext.nikud);
       if ($("aiCheckOnlyUntranslated")) $("aiCheckOnlyUntranslated").checked = snap.aiContext.onlyUntranslated !== false;
@@ -500,12 +512,14 @@ function findCueAtTime(t) {
 
 let mediaControls, assPreview, previewSource, assContent = null;
 let lastFallback = "", previewTimer = null, assReady = false;
+function selectedAssTypography() { return assTemplateMode($("expAssTypography")?.value); }
+
 function updateAssPreview() {
   const video = $("videoPlayer");
   const newDocument = state.assDoc !== previewSource;
   previewSource = state.assDoc;
   if (state.assDoc && state.cues.length && state.videoFile && video.videoWidth) {
-    assContent = exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: true });
+    assContent = exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: true, typography: selectedAssTypography() });
   } else assContent = null;
   assReady = assPreview.update(assContent, state.assFonts, state.subVisible && !state.editingCueId, newDocument);
 }
@@ -539,7 +553,7 @@ function renderActiveSubtitleOnVideo(tick = false) {
     const shouldHide = !active.length;
     box.classList.toggle("hidden", shouldHide);
     if (shouldHide) return;
-    const key = JSON.stringify([active.map((c) => [c.id, c.text, c.original, c.style]), gs]);
+    const key = JSON.stringify([active.map((c) => [c.id, c.text, c.original, c.style]), gs, selectedAssTypography(), video.clientHeight]);
     if (key === lastFallback) return;
     lastFallback = key;
     const groups = new Map();
@@ -567,10 +581,15 @@ function renderActiveSubtitleOnVideo(tick = false) {
         row.textContent = line || "\u00a0";
         node.append(row);
       });
-      node.style.fontFamily = `"${String(st.fontFamily || gs.fontFamily || "Heebo").replace(/["\\]/g, "")}", sans-serif`;
-      node.style.fontSize = `${Number(gs.fontSize) || 28}px`;
+      const mode = selectedAssTypography();
+      const assStyle = cue.ass?.fields?.[cue.ass.columns.findIndex((k) => k.toLowerCase() === "style")];
+      const template = mode !== "source";
+      node.style.fontFamily = `"${String(template ? "Narkisim" : st.fontFamily || gs.fontFamily || "Heebo").replace(/["\\]/g, "")}", sans-serif`;
+      const designHeight = state.assDoc?.playResY || 1080;
+      const displayedHeight = video.clientHeight || box.clientHeight || 450;
+      node.style.fontSize = `${template ? Math.max(12, Math.round((isSpokenAssStyle(assStyle) ? 66 : mode === "april" ? st.fontSize || 75 : 75) * displayedHeight / designHeight)) : Number(gs.fontSize) || 28}px`;
       node.style.color = st.color || gs.color || "#ffffff";
-      node.style.fontWeight = (st.bold || gs.bold) ? "800" : "600";
+      node.style.fontWeight = (mode === "april" || st.bold || gs.bold) ? "800" : "600";
       node.style.fontStyle = (st.italic || gs.italic) ? "italic" : "normal";
       node.style.textDecoration = (st.underline || gs.underline) ? "underline" : "none";
       node.style.transform = st.rotate ? `rotate(${-Number(st.rotate)}deg)` : "";
@@ -606,6 +625,8 @@ function openOnVideoEditor(cueId = null) {
     cue = addCueAtCurrentTime(false);
   }
 
+  // Explicit editing shortcuts or buttons can also reveal the fullscreen panel.
+  if ($("playerShell").classList.contains("is-full-view") && !$("playerShell").classList.contains("fullscreen-subtitles-open")) $("btnFullscreenSubtitles").click();
   state.wasPlayingBeforeEdit = !video.paused;
   if (!video.paused) video.pause();
 
@@ -620,6 +641,9 @@ function openOnVideoEditor(cueId = null) {
   $("oveCueBadge").textContent = `#${idx + 1}`;
   $("oveTimeRange").textContent = `${formatSrtTime(cue.start)} → ${formatSrtTime(cue.end)}`;
   $("oveTextInput").value = cue.text || "";
+  $("oveAiRunStatus").textContent = "";
+  const singleProvider = $("aiProviderQuick").value;
+  $("oveAiRoute").textContent = `תרגום כתובית אחת: ${aiModelLabel({provider: singleProvider, model: readModelPicker(QUICK_MODEL, singleProvider)})} · ללא גיבוי. לשינוי: בחלון תרגום AI.`;
 
   const origEl = $("oveOrigPreview");
   if (cue.original && cue.original !== cue.text) {
@@ -771,7 +795,7 @@ function renderDrawerList() {
         <div class="cue-card-foot">
           <div style="display:flex;gap:4px;">
             <button type="button" class="btn btn-xs btn-glass" data-open-ove="${safeId}" title="ערוך על הווידאו ועצב סגנון">🎨 ערוך/עצב</button>
-            <button type="button" class="btn btn-xs btn-primary" data-ai-single="${safeId}" title="תרגם/שפר שורה זו עם AI">✨ AI</button>
+            <button type="button" class="btn btn-xs btn-primary" data-ai-single="${safeId}" title="תרגם כתובית אחת עם המנוע שנבחר ידנית, ללא גיבוי">✨ AI</button>
             <button type="button" class="btn btn-xs btn-glass" data-split-cue="${safeId}" title="פצל לשתי שורות">✂️</button>
             <button type="button" class="btn btn-xs btn-glass" data-merge-cue="${safeId}" title="אחד עם השורה הבאה">🔗</button>
           </div>
@@ -925,7 +949,7 @@ function refreshAllViews() {
 // ✨ תרגום AI (שורה בודדת + תרגום מלא באצוות עם חלון הקשר)
 // =========================================================================
 const QUICK_MODEL = { row: "aiQuickModelRow", select: "aiModelQuick", custom: "aiModelCustom", customLabel: "aiModelCustomLabel", notice: "aiQuickNotice", keyLink: "aiQuickKeyLink", search: "aiModelSearch" };
-const SETTINGS_MODEL = { row: "setAiModelRow", select: "setAiModel", custom: "setAiCustomModel", customLabel: "setAiCustomLabel", notice: "setAiNotice", keyLink: "setActiveKeyLink", search: "setModelSearch" };
+const SETTINGS_MODEL = { row: "setAiModelRow", select: "setAiModel", custom: "setAiCustomModel", customLabel: "setAiCustomLabel", notice: "setAiNotice", search: "setModelSearch" };
 const CUSTOM_MODEL = "__custom__";
 
 // קטלוג מודלים חי מהספקים, ל-5 דקות. בחירה מקטלוג אינה מוסיפה מודל לגיבוי האוטומטי.
@@ -951,15 +975,6 @@ function redrawModelPicker(picker, provider, model, filter = "") {
   const catalog = catalogFor(provider);
   const builtIn = (AI_MODELS[provider] || []).map((id) => catalog?.models.find((m) => m.id === id) || { id, free: null });
   const source = catalog?.models ?? builtIn;
-  const keyLink = picker.keyLink && $(picker.keyLink);
-  if (keyLink) {
-    const href = AI_KEY_LINKS[provider];
-    keyLink.classList.toggle("hidden", !href);
-    if (href) {
-      keyLink.href = href;
-      keyLink.textContent = `מפתח ${AI_LABELS[provider]} ↗`;
-    } else keyLink.removeAttribute("href");
-  }
   const query = String(filter || "").trim().toLowerCase();
   const shown = query ? source.filter((m) => m.id.toLowerCase().includes(query) || String(m.label || "").toLowerCase().includes(query)) : source.slice();
   // סינון החיפוש לעולם לא מעלים את הבחירה הנוכחית
@@ -1003,9 +1018,9 @@ async function loadModelCatalog(provider, { force = false } = {}) {
     modelCatalog[provider] = result;
     if (provider === $("aiCompareProvider").value) $("aiCompareModelsList").replaceChildren(...result.models.map(({id}) => new Option(id, id)));
     say(`נטענו ${result.models.length} מודלים מקטלוג המסלול החינמי. הגישה תלויה במכסה.`);
-  } catch {
+  } catch (err) {
     delete modelCatalog[provider];
-    say("לא ניתן לאמת את קטלוג הספק. הרשימה המובנית מוצגת, אבל כתוביות לא יישלחו בלי קטלוג תקין.");
+    say(err?.status === 403 ? err.message : "לא ניתן לאמת את קטלוג הספק. הרשימה המובנית מוצגת, אבל כתוביות לא יישלחו בלי קטלוג תקין.");
   }
   const quickProvider = $("aiProviderQuick")?.value;
   if (quickProvider === provider) redrawModelPicker(QUICK_MODEL, provider, readModelPicker(QUICK_MODEL, provider), $(QUICK_MODEL.search)?.value);
@@ -1014,28 +1029,66 @@ async function loadModelCatalog(provider, { force = false } = {}) {
   }
 }
 
-// תצוגת סדר הניסיון האוטומטי — שקיפות מלאה לפני ההרצה, כולל מה שידולג ולמה
+function aiPlan(settings = loadAiSettings(), opts = getCurrentAiTranslateOpts()) {
+  if (opts.rankedMode) return buildRankedTranslationPlan(settings, { crossCloud: opts.crossCloud, localAllowed: opts.localLast });
+  return buildTranslationPlan(settings, { provider: opts.provider, model: readModelPicker(QUICK_MODEL, opts.provider) || undefined,
+    autoFallback: opts.autoFallback, crossCloud: opts.crossCloud, localLast: opts.localLast });
+}
+
 function renderChainPreview() {
   const box = $("aiChainPreview");
-  if (!box) return;
-  const provider = $("aiProviderQuick")?.value || loadAiSettings().provider;
-  const settings = loadAiSettings();
-  let model = settings[`${provider}Model`];
-  try { model = readModelPicker(QUICK_MODEL, provider) || model; } catch {}
-  const steps = buildTranslationPlan(settings, {
-    provider, model,
-    autoFallback: $("aiCheckAutoFallback")?.checked === true,
-    crossCloud: $("aiCheckCrossCloud")?.checked === true,
-    localLast: $("aiCheckLocalLast")?.checked === true
+  const steps = aiPlan();
+  const list = document.createElement("ol");
+  list.className = "chain-list";
+  for (const step of steps) {
+    const li = document.createElement("li");
+    const label = document.createElement("bdi"), note = document.createElement("span");
+    li.className = step.skipped ? "chain-skip" : "";
+    label.className = "chain-name";
+    label.textContent = step.label;
+    note.className = "chain-note";
+    note.textContent = step.skipped ? `ידולג: ${step.skipped}` : step.note;
+    li.append(label, note);
+    list.append(li);
+  }
+  const heading = document.createElement("strong");
+  heading.textContent = "מה יקרה בהרצה";
+  box.replaceChildren(heading, list);
+  if (!steps.length) box.append(" אין מודלים ברשימה. הוסף מודל כדי לתרגם.");
+}
+
+function renderModelOrder(settings = loadAiSettings(), focus = null) {
+  $("aiUseRanked").checked = settings.rankedMode;
+  const root = $("aiOrderList");
+  root.replaceChildren();
+  settings.modelOrder.forEach(({ provider, model }, index, order) => {
+    const li = document.createElement("li");
+    const label = document.createElement("bdi");
+    label.textContent = aiModelLabel({ provider, model });
+    const controls = document.createElement("div");
+    controls.className = "order-actions";
+    for (const [action, caption, accessible, disabled] of [
+      ["up", "↑", "העבר למעלה", index === 0], ["down", "↓", "העבר למטה", index === order.length - 1], ["remove", "הסר", "הסר", false]
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-xs btn-glass";
+      button.dataset.orderAction = action;
+      button.dataset.orderIndex = String(index);
+      button.textContent = caption;
+      button.setAttribute("aria-label", `${accessible}: ${label.textContent}`);
+      button.disabled = disabled;
+      controls.append(button);
+    }
+    li.append(label, controls);
+    root.append(li);
   });
-  const approvalNote = provider !== "local" && steps.length === 1 && !$("aiCheckAutoFallback")?.checked
-    ? `<div class="small-note muted">המעבר האוטומטי כבוי. אם המודל ייכשל, התרגום יעצור וישמור אצוות שהושלמו.</div>`
-    : "";
-  box.innerHTML = `<div class="chain-title">סדר ניסיון מתוכנן (הראשון הוא הבחירה שלך):</div><ol class="chain-list">${steps.map((s) => `
-    <li class="${s.skipped ? "chain-skip" : ""}">
-      <span class="chain-name">${escapeHtml(s.label)}</span>
-      <span class="chain-note">${escapeHtml(s.skipped ? `ידולג — ${s.skipped}` : s.note)}</span>
-    </li>`).join("")}</ol>${approvalNote}`;
+  if (focus) {
+    const button = root.querySelector(`button[data-order-index="${focus.index}"][data-order-action="${focus.action}"]`);
+    (button && !button.disabled ? button : root.querySelector(`button[data-order-index="${focus.index}"]:not(:disabled)`) || $("btnAiOrderAdd")).focus({ preventScroll: true });
+  }
+  const lead = settings.modelOrder[0];
+  $("btnAiStartRun").textContent = settings.rankedMode ? (lead ? `תרגום לפי הרשימה · ${AI_LABELS[lead.provider]}` : "תרגום לפי הרשימה") : "התחל תרגום במודל הנבחר";
 }
 
 function configFromPicker(picker, provider, settings = loadAiSettings()) {
@@ -1052,7 +1105,8 @@ function syncQuickAi(settings = loadAiSettings()) {
   $("aiCheckLocalLast").checked = settings.localLast;
   $("aiCheckCrossCloud").checked = settings.crossCloudV182;
   $("aiLegacyNotice").classList.toggle("hidden", !legacyAiSettingsPresent());
-  $("aiCheckAutoFallback").disabled = $("aiCheckLocalLast").disabled = $("aiCheckCrossCloud").disabled = settings.provider === "local";
+  $("aiCheckAutoFallback").disabled = $("aiCheckLocalLast").disabled = $("aiCheckCrossCloud").disabled = !settings.rankedMode && settings.provider === "local";
+  renderModelOrder(settings);
   renderChainPreview();
   updateAiResetButton();
 }
@@ -1060,6 +1114,7 @@ function syncQuickAi(settings = loadAiSettings()) {
 function getCurrentAiTranslateOpts() {
   return {
     provider: $("aiProviderQuick")?.value || loadAiSettings().provider,
+    rankedMode: $("aiUseRanked")?.checked === true,
     title: $("aiContextTitle")?.value.trim() || "",
     genre: $("aiContextGenre")?.value || "natural",
     glossary: $("aiGlossaryInput")?.value.trim() || "",
@@ -1225,6 +1280,13 @@ async function translateSingleCueById(cueId, btnEl = null) {
 
   const origLabel = btnEl?.textContent;
   const editorSnapshot = state.editingCueId === cueId ? state.editingCueSnapshot : null;
+  const inlineStatus = (message) => {
+    if (editorSnapshot && state.editingCueId === cueId && state.editingCueSnapshot === editorSnapshot) {
+      $("oveAiRunStatus").textContent = message;
+      return true;
+    }
+    return false;
+  };
   const srcRevision = cue.text;
   const provenanceRevision = cue.aiTranslation;
   const originalRevision = cue.original;
@@ -1235,10 +1297,12 @@ async function translateSingleCueById(cueId, btnEl = null) {
   setBusy(true);
 
   try {
+    // One-cue actions are explicitly manual. The ranked list applies to batch runs only.
+    const config = configFromPicker(QUICK_MODEL, $("aiProviderQuick").value);
+    inlineStatus(`מתרגם עם ${aiModelLabel(config)}…`);
     const res = await translateCueBatch({
       ...prepareTranslationScene(state.cues, [idx], { genre: opts.genre }),
-      opts: { ...opts, allowLocalDownload: opts.provider === "local" }, signal: ctrl.signal,
-      config: configFromPicker(QUICK_MODEL, $("aiProviderQuick").value)
+      opts: { ...opts, allowLocalDownload: config.provider === "local" }, signal: ctrl.signal, config
     });
     if (res?.[0]?.he) {
       if (!state.cues.includes(cue) || cue.text !== srcRevision || cue.aiTranslation !== provenanceRevision || cue.original !== originalRevision || cue.start !== startRevision || cue.end !== endRevision || (editorSnapshot && editorSnapshot !== state.editingCueSnapshot)) {
@@ -1252,10 +1316,13 @@ async function translateSingleCueById(cueId, btnEl = null) {
       }
       persistAutosave();
       refreshAllViews();
-      showToast("✨ השורה תורגמה ושופרה בהצלחה!", "success");
+      inlineStatus(`הכתובית תורגמה עם ${aiModelLabel(config)}.`);
+      showToast("✨ השורה תורגמה", "success");
     }
   } catch (err) {
-    showToast(`❌ שגיאת AI: ${err.message}`, "error");
+    const details = err.status === 403 && err.kind === "auth" ? "הספק לא אישר גישה (HTTP 403). לפרטים: בדוק את המודל בהגדרות." : err.message;
+    const message = `${details} הכתובית לא שונתה. לא הופעל גיבוי.`;
+    if (!inlineStatus(message)) showToast(`שגיאת תרגום: ${message} לבחירת מנוע אחר, פתח את חלון תרגום AI.`, "error");
   } finally {
     state.singleAiController = null;
     updateAiResetButton();
@@ -1266,8 +1333,9 @@ async function translateSingleCueById(cueId, btnEl = null) {
 
 // סיבה קצרה וברורה לכשל של מנוע, לתצוגה בדיווח המעברים
 function shortFailReason(err) {
-  switch (err?.kind) {
-    case "auth": return "המפתח נדחה או שאין הרשאה";
+  switch (fallbackFailureKind(err)) {
+    case "provider_cooldown": return "הספק ביקש להמתין (HTTP 429). ספק זה ידולג בהרצה הנוכחית";
+    case "auth": return err.status === 403 ? "הספק לא אישר גישה (HTTP 403). ספק זה ידולג בהרצה הנוכחית" : "המפתח נדחה או שאין הרשאה";
     case "quota": return "מכסת המודל נגמרה";
     case "account_quota": return "המכסה החינמית של הספק לא זמינה";
     case "billing": return "הספק דחה את הבקשה בגלל מכסה, יתרה או חיוב. לא בוצע מעבר למסלול בתשלום";
@@ -1345,27 +1413,22 @@ async function runBatchAiTranslation() {
   if (comparisonController) { $("aiQuickResult").textContent = "המתן לסיום השוואת המודלים או עצור אותה."; return; }
   const opts = getCurrentAiTranslateOpts();
   const settings = loadAiSettings();
-  let startModel;
-  try {
-    const selected = configFromPicker(QUICK_MODEL, opts.provider, settings);
-    validateAiConfig(selected);
-    startModel = selected.model;
+  if (!opts.rankedMode) {
+    try { validateAiConfig(configFromPicker(QUICK_MODEL, opts.provider, settings)); }
+    catch (err) { $("aiQuickResult").textContent = err.message; return; }
   }
-  catch (err) { $("aiQuickResult").textContent = err.message; return; }
-
-  // Cross-provider data sharing is separately confirmed for this run.
-  const planOpts = { provider: opts.provider, model: startModel, autoFallback: opts.autoFallback, crossCloud: opts.crossCloud, localLast: opts.localLast };
-  let plan = buildTranslationPlan(settings, planOpts);
-  const otherClouds = plan.filter((s) => !s.skipped && s.provider !== "local" && s.provider !== opts.provider).map((s) => s.provider);
+  let plan = aiPlan(settings, opts);
+  const primaryProvider = plan[0]?.provider;
+  const otherClouds = [...new Set(plan.filter((s) => !s.skipped && s.provider !== "local" && s.provider !== primaryProvider).map((s) => s.provider))];
   const approvedClouds = new Set();
   if (otherClouds.length) {
-    if (confirm(`אם ${AI_LABELS[opts.provider]} לא זמין, לאפשר בהרצה הזו בלבד שליחת כתוביות, שורות סמוכות, שם היצירה, המילון וההוראות גם אל ${otherClouds.map((p) => AI_LABELS[p]).join(", ")}? ביטול ישאיר את התרגום אצל הספק שבחרת ובגיבוי מקומי, אם סימנת אותו.`)) {
+    if (confirm(`לאפשר בהרצה הזו בלבד לשלוח כתוביות, שורות סמוכות, שם יצירה, מילון והוראות גם ל-${otherClouds.map((p) => AI_LABELS[p]).join(", ")}? בלי אישור, הספקים האלה ידולגו.`)) {
       otherClouds.forEach((p) => approvedClouds.add(p));
-    } else plan = buildTranslationPlan(settings, { ...planOpts, crossCloud: false });
+    } else plan = aiPlan(settings, { ...opts, crossCloud: false });
   }
   const runnable = plan.filter((s) => !s.skipped);
   if (!runnable.length) {
-    $("aiQuickResult").textContent = "אין מסלול חינמי זמין. בדוק את ההגדרות או בחר ספק ללא מפתח.";
+    $("aiQuickResult").textContent = plan.length ? "אין מסלול חינמי מאושר. בדוק את הסיבות בתוכנית או העבר מודל זמין לראש הרשימה." : "הרשימה ריקה. הוסף מודל או עבור לבחירה ידנית.";
     return;
   }
 
@@ -1398,6 +1461,8 @@ async function runBatchAiTranslation() {
   let doneCount = 0, skippedCount = 0;
   let stepIdx = 0;
   const rateRetries = new Set();
+  let lastClassicSend = null;
+  const blockedProviders = new Set();
   let config = resolveAiConfig({ ...settings, [`${runnable[0].provider}Model`]: runnable[0].model }, runnable[0].provider);
   updateAiRunIndicators({ running: true, modelLabel: aiModelLabel(config) });
   const updateProgress = () => {
@@ -1422,8 +1487,10 @@ async function runBatchAiTranslation() {
   try {
     const fallbackStillApproved = (step) => {
       const currentSettings = loadAiSettings();
-      return currentSettings.autoFallback && (step.provider === opts.provider || (step.provider === "local" && currentSettings.localLast)
-        || (approvedClouds.has(step.provider) && currentSettings.crossCloudV182));
+      const trulyFirst = step === plan[0];
+      if (!trulyFirst && !currentSettings.autoFallback) return false;
+      return step.provider === primaryProvider || (step.provider === "local" && currentSettings.localLast)
+        || (approvedClouds.has(step.provider) && currentSettings.crossCloudV182);
     };
     for (let start = 0; start < targets.length; start += batchSize) {
       if (state.aiAbortCtrl.signal.aborted) break;
@@ -1441,17 +1508,26 @@ async function runBatchAiTranslation() {
       while (!translated) {
         if (state.aiAbortCtrl.signal.aborted) break;
         try {
-          if ((stepIdx > 0 || rateRetries.has(stepIdx)) && !fallbackStillApproved(runnable[stepIdx])) {
+          if (!fallbackStillApproved(runnable[stepIdx])) {
             throw Object.assign(new Error("אישור הגיבוי השתנה. תרגומים שכבר נשמרו נשארו בפרויקט; הפעל שוב עם ההגדרות החדשות."), { kind: "config" });
           }
-          translated = await translateCueBatch({ ...scene, opts: { ...opts, allowLocalDownload: opts.provider === "local" && start === 0,
+          if (config.provider === "classic" && lastClassicSend !== null) {
+            const waitMs = Math.max(0, lastClassicSend + 45500 - performance.now());
+            if (waitMs > 0) {
+              $("aiProgressLog").textContent = `⏳ ממתין לחלון Classic החינמי הבא: ${Math.ceil(waitMs / 1000)} שניות. אפשר לעצור.`;
+              await waitForAiRetry(waitMs, state.aiAbortCtrl.signal);
+              if (state.aiAbortCtrl.signal.aborted) break;
+            }
+          }
+          translated = await translateCueBatch({ ...scene, opts: { ...opts, allowLocalDownload: primaryProvider === "local" && config.provider === "local" && start === 0,
             beforeCloudSend: (provider) => {
               if (Object.hasOwn(AI_KEY_LINKS, provider) && loadAiSettings()[`${provider}Key`] !== config.key) {
                 throw Object.assign(new Error("המפתח השתנה או הוסר. לא יישלחו עוד כתוביות בהרצה הזאת; הפעל מחדש עם המפתח הנוכחי."), { kind: "config" });
               }
-              if (provider !== opts.provider && !fallbackStillApproved(runnable[stepIdx])) {
+              if (!fallbackStillApproved(runnable[stepIdx])) {
                 throw Object.assign(new Error("אישור השיתוף עם ספק נוסף בוטל. לא נשלחו אליו כתוביות נוספות."), { kind: "config" });
               }
+              if (provider === "classic") lastClassicSend = performance.now();
             },
             onLocalProgress: (pct) => { $("aiProgressLog").textContent = `מוריד חבילת תרגום מקומית: ${pct}%`; } }, config, signal: state.aiAbortCtrl.signal });
         } catch (err) {
@@ -1460,8 +1536,10 @@ async function runBatchAiTranslation() {
           // Classic reserves an anonymous free slot every 45 seconds. Only a short,
           // explicit Retry-After allows one wait per batch. Never use its payment offer.
           if (err?.kind === "classic_wait" && !classicWaitUsed && config.provider === "classic"
-              && (stepIdx === 0 || fallbackStillApproved(runnable[stepIdx]))) {
+              && fallbackStillApproved(runnable[stepIdx])) {
             classicWaitUsed = true;
+            // A rejected attempt did not consume a slot. Honor the server's next free time.
+            lastClassicSend = null;
             const waitMs = Math.max(1200, err.retryAfterMs) + 200;
             $("aiProgressLog").textContent = `⏳ חלון Classic חינמי נוסף בעוד ${Math.ceil(waitMs / 1000)} שניות. אפשר לעצור.`;
             await waitForAiRetry(waitMs, state.aiAbortCtrl.signal);
@@ -1478,11 +1556,7 @@ async function runBatchAiTranslation() {
           }
           const reason = shortFailReason(err);
           const failedLabel = aiModelLabel(config);
-          const rejectedProvider = ["auth", "billing", "account_quota", "catalog", "free_key"].includes(err?.kind) ? config.provider : "";
-          stepIdx++;
-          // The same rejected key/account is shared by the provider's other models.
-          while (rejectedProvider && runnable[stepIdx]?.provider === rejectedProvider) stepIdx++;
-          if (stepIdx < runnable.length && !fallbackStillApproved(runnable[stepIdx])) stepIdx = runnable.length;
+          stepIdx = nextPlanStepIndex(runnable, stepIdx, fallbackFailureKind(err), (step) => loadAiSettings().autoFallback && fallbackStillApproved(step), blockedProviders);
           if (stepIdx >= runnable.length) {
             noteSwitch(failedLabel, reason, "");
             throw new Error(`${failedLabel}: ${reason}. ${opts.onlyUntranslated ? "הרצה חוזרת תדלג על השורות שכבר תורגמו." : "כדי להמשיך בלי לתרגם שוב, סמן דילוג על שורות שכבר תורגמו."}${err?.kind === "quota" ? " אפשר לחכות לחידוש המכסה או לבחור מודל או ספק אחר בעצמך." : ""}`);
@@ -1654,7 +1728,10 @@ function renderExportModalState() {
 
 function getMainSubExportPayload(ext) {
   const rtl = $("expFixRtlMarks")?.checked !== false;
-  if (ext === "ass") return state.assDoc ? exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: rtl }) : exportToAss(state.cues, state.globalStyle, { fixRtlMarks: rtl });
+  if (ext === "ass") {
+    const options = { fixRtlMarks: rtl, typography: selectedAssTypography(), legacyRtl: $("expAssLegacyRtl").checked };
+    return state.assDoc ? exportAssDocument(state.assDoc, state.cues, state.globalStyle, options) : exportToAss(state.cues, state.globalStyle, options);
+  }
   if (ext === "vtt") return exportToVtt(state.cues, { fixRtlMarks: rtl });
   return exportToSrt(state.cues, { fixRtlMarks: rtl });
 }
@@ -1813,6 +1890,8 @@ function bindEvents() {
   $("videoStage").addEventListener("click", (event) => {
     const canvas = event.target.closest(".JASSUB canvas");
     if (!canvas || !assReady) return;
+    const shell = $("playerShell");
+    if (shell.classList.contains("is-full-view") && !shell.classList.contains("fullscreen-subtitles-open")) return clickVideo();
     const r = canvas.getBoundingClientRect();
     if (!r.width || !r.height) return clickVideo();
     const x = Math.floor((event.clientX - r.left) * canvas.width / r.width);
@@ -1843,11 +1922,27 @@ function bindEvents() {
   const playerShell = $("playerShell");
   const fullscreenButton = $("btnFullscreen");
   const fullscreenActive = () => document.fullscreenElement === playerShell || playerShell.classList.contains("player-expanded");
-  function updateFullscreen() {
-    fullscreenButton.setAttribute("aria-pressed", String(fullscreenActive()));
-    fullscreenButton.setAttribute("aria-label", fullscreenActive() ? "צא ממסך מלא" : "מסך מלא");
+  const fullscreenSubtitles = $("btnFullscreenSubtitles");
+  function setFullscreenSubtitles(open) {
+    const show = fullscreenActive() && open;
+    if (!show && fullscreenActive() && state.editingCueId) closeOnVideoEditor(false, true, true);
+    playerShell.classList.toggle("fullscreen-subtitles-open", show);
+    fullscreenSubtitles.setAttribute("aria-expanded", String(show));
+    fullscreenSubtitles.textContent = show ? "הסתר עריכה" : "כתוביות";
     positionSubtitleOverlay();
   }
+  function updateFullscreen() {
+    const active = fullscreenActive();
+    const changed = playerShell.classList.contains("is-full-view") !== active;
+    playerShell.classList.toggle("is-full-view", active);
+    fullscreenSubtitles.hidden = !active;
+    fullscreenButton.setAttribute("aria-pressed", String(active));
+    fullscreenButton.setAttribute("aria-label", active ? "צא ממסך מלא" : "מסך מלא");
+    fullscreenButton.title = active ? "צא ממסך מלא (F)" : "מסך מלא (F)";
+    if (changed) setFullscreenSubtitles(false);
+    positionSubtitleOverlay();
+  }
+  fullscreenSubtitles.onclick = () => setFullscreenSubtitles(!playerShell.classList.contains("fullscreen-subtitles-open"));
   function expandInPage(expanded) {
     playerShell.classList.toggle("player-expanded", expanded);
     document.body.classList.toggle("player-expanded", expanded);
@@ -2026,7 +2121,7 @@ function bindEvents() {
   $("btnOveSaveResume").onclick = () => closeOnVideoEditor(true, false, false, true);
   document.addEventListener("click", (event) => {
     const editor = $("onVideoEditor");
-    if (editor.classList.contains("hidden") || event.composedPath().includes(editor)) return;
+    if (editor.classList.contains("hidden") || event.composedPath().includes(editor) || event.composedPath().includes($("btnFullscreenSubtitles")) || event.composedPath().includes($("btnFullscreen"))) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     const cueId = state.editingCueId;
@@ -2103,15 +2198,19 @@ function bindEvents() {
   async function runAiTest(button, status, getConfig) {
     resetAiTest();
     const ctrl = aiTestController = new AbortController();
+    let label = "";
     try {
       const config = getConfig();
       button.disabled = true;
-      const label = aiModelLabel(config);
+      label = aiModelLabel(config);
       status.textContent = `⏳ בודק את ${label}...`;
       const sample = await testAiConnection(config, ctrl.signal, (pct) => { status.textContent = `מוריד חבילת תרגום מקומית: ${pct}%`; });
       if (!ctrl.signal.aborted) status.textContent = `${label} החזיר תרגום: "${sample}". נבדק רק המודל הנבחר, ללא גיבוי.`;
     } catch (err) {
-      if (!ctrl.signal.aborted) status.textContent = `בדיקת מודל יחיד נכשלה: ${err.message} לא הופעל גיבוי.`;
+      if (!ctrl.signal.aborted) {
+        const model = label && !err.message.includes(label) ? ` (${label})` : "";
+        status.textContent = `בדיקת מודל יחיד נכשלה${model}: ${err.message} לא הופעל גיבוי.`;
+      }
     } finally { button.disabled = false; }
   }
   $("aiProviderQuick").onchange = () => {
@@ -2140,6 +2239,43 @@ function bindEvents() {
   $("setModelSearch")?.addEventListener("input", () => redrawModelPicker(SETTINGS_MODEL, $("setAiProvider").value, readModelPicker(SETTINGS_MODEL, $("setAiProvider").value), $("setModelSearch").value));
   $("btnLoadModelsQuick")?.addEventListener("click", () => loadModelCatalog($("aiProviderQuick").value, { force: true }));
   $("btnLoadModelsSettings")?.addEventListener("click", () => loadModelCatalog($("setAiProvider").value, { force: true }));
+  $("btnAiJumpOrder").onclick = () => $("aiOrderTitle").scrollIntoView({ block: "start" });
+  $("aiUseRanked").onchange = (e) => syncQuickAi(saveAiSettings({ rankedMode: e.target.checked }));
+  $("btnAiOrderAdd").onclick = () => {
+    const settings = loadAiSettings(), provider = $("aiProviderQuick").value;
+    const model = provider === "local" ? "" : readModelPicker(QUICK_MODEL, provider);
+    const next = sanitizeModelOrder([...settings.modelOrder, { provider, model }]);
+    if (next.length === settings.modelOrder.length) {
+      $("aiOrderStatus").textContent = settings.modelOrder.length >= MAX_MODEL_ORDER ? "הרשימה הגיעה למגבלת 40 מודלים." : "המודל כבר ברשימה או שהמזהה אינו מתאים למסלול החינמי.";
+      return;
+    }
+    renderModelOrder(saveAiSettings({ modelOrder: next }));
+    $("aiOrderStatus").textContent = "המודל נוסף לסוף הרשימה.";
+    renderChainPreview();
+  };
+  $("btnAiOrderReset").onclick = () => {
+    if (!confirm("להחליף את הרשימה שלך בסדר הפתיחה המוצע? המפתחות והוראות התרגום לא ישתנו.")) return;
+    renderModelOrder(saveAiSettings({ modelOrder: DEFAULT_MODEL_ORDER }));
+    $("aiOrderStatus").textContent = "סדר הפתיחה שוחזר.";
+    renderChainPreview();
+  };
+  $("aiOrderList").onclick = (e) => {
+    const el = e.target.closest("button[data-order-action]");
+    if (!el) return;
+    const { orderAction: action, orderIndex } = el.dataset;
+    const settings = loadAiSettings(), order = settings.modelOrder, index = Number(orderIndex);
+    if (!order[index]) return;
+    let dest = index;
+    if (action === "remove") { order.splice(index, 1); dest = Math.min(index, order.length - 1); }
+    else {
+      dest += action === "up" ? -1 : 1;
+      if (!order[dest]) return;
+      [order[index], order[dest]] = [order[dest], order[index]];
+    }
+    renderModelOrder(saveAiSettings({ modelOrder: order }), { index: dest, action });
+    $("aiOrderStatus").textContent = action === "remove" ? "המודל הוסר." : `המודל עבר למקום ${dest + 1}.`;
+    renderChainPreview();
+  };
   // הגדרות מעבר אוטומטי — נשמרות מיד בהגדרות ה-AI ומשתקפות בתצוגת הסדר
   $("aiCheckAutoFallback")?.addEventListener("change", (e) => { saveAiSettings({ autoFallback: e.target.checked }); persistAutosave(false); renderChainPreview(); });
   $("aiCheckCrossCloud").addEventListener("change", (e) => { saveAiSettings({ crossCloudV182: e.target.checked }); renderChainPreview(); });
@@ -2323,6 +2459,18 @@ function bindEvents() {
   $("mkvIncludeOrigEn").onchange = renderExportModalState;
   $("mkvDefaultAudioSel").onchange = (e) => { e.currentTarget.dataset.changed = "yes"; };
 
+  const profile = $("expAssTypography"), legacyRtl = $("expAssLegacyRtl");
+  try {
+    profile.value = assTemplateMode(localStorage.getItem(ASS_TEMPLATE_KEY) ?? "may");
+    legacyRtl.checked = localStorage.getItem(ASS_LEGACY_RTL_KEY) === "true";
+  } catch {}
+  profile.onchange = () => {
+    try { localStorage.setItem(ASS_TEMPLATE_KEY, selectedAssTypography()); } catch {}
+    renderActiveSubtitleOnVideo();
+  };
+  legacyRtl.onchange = () => {
+    try { localStorage.setItem(ASS_LEGACY_RTL_KEY, String(legacyRtl.checked)); } catch {}
+  };
   $("btnExportAss").onclick = () => {
     if (!state.cues.length) return showToast("אין כתוביות לייצוא", "error");
     triggerBlobDownload(getMainSubExportPayload("ass"), `${$("expBaseName").value.trim() || "subtitles_he"}.ass`, "text/plain;charset=utf-8");
@@ -2446,6 +2594,14 @@ function bindEvents() {
 
   // הגדרות
   let settingsDraft;
+  function showSettingsProvider(provider) {
+    $("setModelScopeKeyGroup").hidden = provider !== "modelscope";
+    $("setPollinationsKeyGroup").hidden = provider !== "pollinations";
+    $("setAiProviderHint").textContent = provider === "modelscope" ? "רק מפתח ModelScope ישמש לבדיקה הזו."
+      : provider === "pollinations" ? "רק מפתח Pollinations מוגבל ל-Quest ישמש לבדיקה הזו."
+      : "ספק זה אינו דורש מפתח. מפתחות של ספקים אחרים לא יישלחו אליו.";
+    $("setCatalogStatus").textContent = "";
+  }
   const openSettingsModal = async () => {
     const s = loadAiSettings();
     $("setModelScopeKey").value = s.modelscopeKey;
@@ -2454,6 +2610,7 @@ function bindEvents() {
     settingsDraft = { ...s };
     redrawModelPicker(SETTINGS_MODEL, s.provider, s[`${s.provider}Model`]);
     $("setAiProvider").value = s.provider;
+    showSettingsProvider(s.provider);
     resetAiTest();
     await renderSavedProjectsList();
     $("settingsModal").classList.remove("hidden");
@@ -2509,14 +2666,21 @@ function bindEvents() {
   $("setAiProvider").onchange = () => {
     resetAiTest();
     const provider = settingsDraft.provider = $("setAiProvider").value;
+    showSettingsProvider(provider);
     $(SETTINGS_MODEL.search).value = "";
     redrawModelPicker(SETTINGS_MODEL, provider, settingsDraft[`${provider}Model`]);
   };
   $("setModelScopeKey").oninput = $("setPollinationsKey").oninput = resetAiTest;
+  function settingsFormKeys() {
+    return { modelscopeKey: $("setModelScopeKey").value, pollinationsKey: $("setPollinationsKey").value };
+  }
+  function settingsFormConfig() {
+    return configFromPicker(SETTINGS_MODEL, $("setAiProvider").value, { ...settingsDraft, ...settingsFormKeys() });
+  }
   function saveSettingsForm() {
-    const keys = { modelscopeKey: $("setModelScopeKey").value, pollinationsKey: $("setPollinationsKey").value };
-    const provider = $("setAiProvider").value;
-    const config = configFromPicker(SETTINGS_MODEL, provider, { ...settingsDraft, ...keys });
+    const keys = settingsFormKeys();
+    const config = settingsFormConfig();
+    const { provider } = config;
     if (provider !== "local") settingsDraft[`${provider}Model`] = config.model;
     // This form owns models/keys only. Do not overwrite privacy decisions from a stale draft.
     validateAiConfig({ ...config, key: config.key || (provider === "pollinations" ? "sk_not_a_request" : provider === "modelscope" ? "not-a-request" : "") });
@@ -2528,7 +2692,7 @@ function bindEvents() {
     try { saveSettingsForm(); showToast("💾 הגדרות ה-AI נשמרו!", "success"); }
     catch (err) { $("aiTestResult").textContent = `❌ ${err.message}`; }
   };
-  $("btnTestAiKey").onclick = (e) => runAiTest(e.currentTarget, $("aiTestResult"), saveSettingsForm);
+  $("btnTestAiKey").onclick = (e) => runAiTest(e.currentTarget, $("aiTestResult"), settingsFormConfig);
   $("btnResetRecommended").onclick = () => {
     if (state.aiAbortCtrl || state.singleAiController || comparisonController) {
       $("aiTestResult").textContent = "המתן לסיום התרגום או ההשוואה לפני איפוס ההגדרות.";
@@ -2536,9 +2700,10 @@ function bindEvents() {
     }
     if (!confirm("להחזיר מודלים, אפשרויות תרגום וניגון להגדרות המומלצות ולכבות שיתוף אוטומטי עם ספקים אחרים? מפתחות, שם היצירה, מילון, וידאו, תזמונים, עיצוב וכתוביות יישארו כפי שהם.")) return;
     resetAiTest();
-    // Preserve existing keys and any new, unsaved key text in the form. Save new keys only on explicit Save/Test.
+    // Preserve existing keys and any new, unsaved key text in the form. Save new keys only on explicit Save.
     settingsDraft = resetRecommendedAiSettings();
     $("setAiProvider").value = settingsDraft.provider;
+    showSettingsProvider(settingsDraft.provider);
     $(SETTINGS_MODEL.search).value = "";
     $(QUICK_MODEL.search).value = "";
     redrawModelPicker(SETTINGS_MODEL, settingsDraft.provider, settingsDraft[`${settingsDraft.provider}Model`]);
@@ -2606,7 +2771,7 @@ function bindEvents() {
       $("aiContextGenre").value = parsed.aiContext.genre;
       $("aiGlossaryInput").value = parsed.aiContext.glossary;
       // גיבוי ישן בלי הוראות מקבל את ברירת המחדל החדשה.
-      if ($("aiCustomInstructions")) $("aiCustomInstructions").value = parsed.aiContext.customInstructions || DEFAULT_AI_CUSTOM_INSTRUCTIONS;
+      if ($("aiCustomInstructions")) $("aiCustomInstructions").value = migrateInstructions(parsed.aiContext.customInstructionsPresent ? parsed.aiContext.customInstructions : undefined);
       $("aiCheckCriticPass").checked = parsed.aiContext.criticPass;
       $("aiCheckNikud").checked = parsed.aiContext.nikud;
       $("aiCheckOnlyUntranslated").checked = parsed.aiContext.onlyUntranslated;
@@ -2672,7 +2837,11 @@ function bindEvents() {
     else if (e.key === "[") $("btnPrevCue").click();
     else if (e.key === "]") $("btnNextCue").click();
     else if (e.key.toLowerCase() === "e") { e.preventDefault(); openOnVideoEditor(); }
-    else if (e.key.toLowerCase() === "l") { e.preventDefault(); setDrawerOpen(!state.drawerOpen); }
+    else if (e.key.toLowerCase() === "l") {
+      e.preventDefault();
+      if (fullscreenActive()) fullscreenSubtitles.click();
+      else setDrawerOpen(!state.drawerOpen);
+    }
     else if (e.key.toLowerCase() === "f") { e.preventDefault(); $("btnFullscreen").click(); }
     else if (e.key.toLowerCase() === "m" && !e.repeat) { e.preventDefault(); $("btnMuteVideo").click(); }
     else if (e.key === "ArrowUp" && fullscreenActive()) { e.preventDefault(); mediaControls.adjustVolume(0.05); }

@@ -5,14 +5,14 @@ import { catalogs, safeKey, urls } from './fixtures.mjs';
 import { applyAiTranslation, hasAiTranslation, removeAiTranslation, setManualCueText } from '../ai-cue-history.js';
 import { exportAssDocument, parseAssDocument } from '../subtitle-engine.js';
 import { readProjectBackup } from '../project-backup.js';
-import { AI_MODELS, buildTranslationPlan, loadAiSettings, resetRecommendedAiSettings, saveAiSettings, translateCueBatch, fetchProviderModels, testAiConnection, legacyAiSettingsPresent, resolveAiConfig } from '../translator-engine.js';
+import { DEFAULT_MODEL_ORDER, AI_MODELS, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, loadAiSettings, resetRecommendedAiSettings, saveAiSettings, translateCueBatch, fetchProviderModels, testAiConnection, legacyAiSettingsPresent, resolveAiConfig } from '../translator-engine.js';
 
 const mem = new Map();
 globalThis.localStorage = { getItem: (k) => mem.get(k), setItem: (k, v) => mem.set(k, v) };
 const oldKey = 'meir_substudio_settings_v1';
 const newKey = 'meir_substudio_settings_free_v1';
 const primary = AI_MODELS.modelscope[0], second = AI_MODELS.modelscope[1], third = AI_MODELS.modelscope[2];
-const defaults = { provider: 'modelscope', modelscopeKey: '', pollinationsKey: '', ...Object.fromEntries(Object.entries(AI_MODELS).filter(([p])=>p!=='local').map(([p, list])=>[`${p}Model`,list[0]])), autoFallback: true, crossCloudV182: false, localLast: false }; 
+const defaults = { provider: 'modelscope', modelscopeKey: '', pollinationsKey: '', ...Object.fromEntries(Object.entries(AI_MODELS).filter(([p])=>p!=='local').map(([p, list])=>[`${p}Model`,list[0]])), autoFallback: true, rankedMode: true, modelOrder: DEFAULT_MODEL_ORDER, crossCloudV182: false, localLast: false };
 const savedLegacy = JSON.stringify({ provider: 'gemini', autoFallback: true, crossProvider: true, freeLast: true,
   fallbackApprovedV2: true, geminiKey: 'legacy-gemini', groqKey: 'legacy-groq', openRouterKey: 'legacy-or' });
 mem.set(oldKey, savedLegacy);
@@ -117,8 +117,26 @@ postReply = () => respond({error:{code:'payment_required', message:'private-secr
 await assert.rejects(translateCueBatch({items,config}), e => e.kind === 'billing' && !e.message.includes('private-secret'));
 postReply = () => respond({choices:[{message:{content:'[{"i":0,"he":"This is not Hebrew"}]'}}]});
 await assert.rejects(translateCueBatch({items,config}), {kind:'bad_response'});
+postReply = () => respond({error:{code:'model_not_found',message:'test-only credential text never echoed'}},403);
+let before403 = calls.length;
+await assert.rejects(testAiConnection(config), e => e.kind === 'auth' && e.status === 403 && !e.retryable && /Access Token/.test(e.message) && /Alibaba Cloud/.test(e.message) && !e.message.includes('credential text'));
+assert.equal(calls.length,before403+1,'single-model test has exactly one post, no fallback');
+const denialOrder = [{provider:'modelscope',model:primary},{provider:'modelscope',model:second},{provider:'classic',model:'openai-fast'},{provider:'ovh',model:'DeepSeek-V4.1-Flash-1017'}];
+const denialPlan = buildRankedTranslationPlan({...multi,autoFallback:true,modelOrder:denialOrder},{crossCloud:true});
+const autoBlocked = new Set();
+assert.equal(nextPlanStepIndex(denialPlan,0,'auth',s=>s.provider==='ovh',autoBlocked),3,'403 skips same provider plus unapproved cloud');
+assert(autoBlocked.has('modelscope'));
+assert.equal(fallbackFailureKind({kind:'ratelimit',status:429,retryAfterMs:1669459000}),'provider_cooldown');
+assert.equal(fallbackFailureKind({kind:'ratelimit',status:429,retryAfterMs:2500}),'ratelimit');
+assert.equal(nextPlanStepIndex(denialPlan,0,'provider_cooldown',s=>s.provider==='ovh'),3);
+assert.equal(nextPlanStepIndex(denialPlan,0,'quota',()=>true),1,'per-model quota allows another model in same provider');
+assert.equal(nextPlanStepIndex(denialPlan,0,'auth',()=>false),denialPlan.length,'403 with no approved alternative stops');
 postReply = () => respond(success);
 assert.match(await testAiConnection(config),/שורה/);
+assert.match(JSON.parse(calls.at(-1).init.body).messages[0].content,/Never return a bare caption/);
+postReply = () => respond({choices:[{message:{content:'שורה קצרה.'}}]});
+await assert.rejects(testAiConnection(config),{kind:'bad_response'});
+postReply = () => respond(success);
 const withoutCustom = calls.length;
 await translateCueBatch({items,config,opts:{customInstructions:'CUSTOM_MARKER_ALWAYS_CHECK_GENDER'}});
 assert(JSON.parse(calls.at(-1).init.body).messages[0].content.includes('CUSTOM_MARKER_ALWAYS_CHECK_GENDER'));
@@ -164,14 +182,25 @@ globalThis.fetch = async (url,init) => {
 };
 const cfg = (provider,key='')=>({provider,key,model:AI_MODELS[provider][0]});
 const pconfig = cfg('pollinations','sk_synthetic');
-for (const invalid of [null,{...safeKey,questPollenOnly:false},{...safeKey,questPollenOnly:'true'},{...safeKey,byopApp:{}},{...safeKey,permissions:{account:['keys']}}]) {
+for (const [invalid,expectedMessage] of [
+  [null,/אימות מלא/], [{...safeKey,valid:false},/שהמפתח פעיל/],
+  [{...safeKey,type:'publishable'},/Publishable/],
+  [{...safeKey,questPollenOnly:false},/Quest balance only/],
+  [{...safeKey,questPollenOnly:'true'},/אימות מלא/],
+  [{...safeKey,byopApp:undefined},/אימות מלא/],
+  [{...safeKey,byopApp:{name:'never show app name'}},/אפליקציה חיצונית/],
+  [{...safeKey,permissions:{}},/אימות מלא/],
+  [{...safeKey,permissions:{account:['never echo this scope']}},/הרשאות חשבון/]
+]) {
   quest = invalid;
-  await assert.rejects(translateCueBatch({items,config:pconfig}),{kind:'free_key'});
+  await assert.rejects(translateCueBatch({items,config:pconfig}),e=>e.kind==='free_key' && expectedMessage.test(e.message) && /לא נשלחו כתוביות/.test(e.message) && !e.message.includes('never'));
 }
 assert(!newCalls.some(x=>x.url===urls.pollChat));
 quest = safeKey;
 assert.match(await testAiConnection(pconfig),/שורה/);
 assert(newCalls.some(x=>x.url===urls.pollChat));
+quest = {...safeKey,permissions:{...safeKey.permissions, account:[]}};
+assert.match(await testAiConnection(pconfig),/שורה/);
 quest={...safeKey,questPollenOnly:false};
 await assert.rejects(translateCueBatch({items,config:pconfig}),{kind:'free_key'});
 for (const [p,model] of [['pollinations','paid/Flash'],['pollinations','unknown/MissingFlag'],['pollinations','someone/community'],['ovh','PaidOnly']]) {

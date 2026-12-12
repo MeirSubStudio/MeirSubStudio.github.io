@@ -45,7 +45,7 @@ function assEvent(v) {
     if (/[\r\n]/.test(v)) reject("שדה ASS");
     return v;
   };
-  return { columns, fields: v.fields.map(singleLine), raw: singleLine(v.raw), plain: text(v.plain, 32768, "טקסט ASS"),
+  return { columns, fields: v.fields.map(singleLine), ...(v.prefix != null ? { prefix: singleLine(v.prefix) } : {}), raw: singleLine(v.raw), plain: text(v.plain, 32768, "טקסט ASS"),
     order: number(v.order, 0, CUE_MAX * 2, "סדר ASS"), layer: Number.isFinite(v.layer) ? v.layer : 0, style: style(v.style) };
 }
 
@@ -133,7 +133,7 @@ export function readProjectBackup(p) {
     cues, assDoc, assFonts: p.version === 4 ? decodeFonts(p.assFontsBase64) : [], extraSubTracks,
     subFileName: text(p.subFileName, 512, "שם כתוביות"), expBaseName: text(p.expBaseName, 255, "שם ייצוא", "subtitles_he"),
     globalStyle,
-    aiContext: { title: text(ai.title, 2000, "שם סרט"), glossary: text(ai.glossary, 100000, "מילון תרגום"), customInstructions: text(ai.customInstructions, 20000, "הוראות תרגום"), genre: GENRES.has(ai.genre) ? ai.genre : "natural",
+    aiContext: { title: text(ai.title, 2000, "שם סרט"), glossary: text(ai.glossary, 100000, "מילון תרגום"), customInstructions: text(ai.customInstructions, 20000, "הוראות תרגום"), customInstructionsPresent: typeof ai.customInstructions === "string", genre: GENRES.has(ai.genre) ? ai.genre : "natural",
       criticPass: bool(ai.criticPass, true), nikud: bool(ai.nikud), onlyUntranslated: bool(ai.onlyUntranslated, true), autoRtl: bool(ai.autoRtl, true),
       romajiSkip: ["top", "all", "off"].includes(ai.romajiSkip) ? ai.romajiSkip : "top",
       batchSize: ["20", "35", "50"].includes(String(ai.batchSize)) ? String(ai.batchSize) : "35" }
