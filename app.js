@@ -4,9 +4,9 @@ import {
   fixHebrewTypography, smartWrapHebrew,
   exportToSrt, exportToAss, exportToVtt,
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit,
-  looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, planOverlapFixes
+  looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, planOverlapFixes
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels } from "./translator-engine.js?v=1.8.7";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels } from "./translator-engine.js?v=1.8.8";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -38,14 +38,17 @@ const ASS_TEMPLATE_KEY = "meir_substudio_ass_typography_v184";
 const ASS_LEGACY_RTL_KEY = "meir_substudio_ass_legacy_visual_rtl_v184";
 const OLD_ENGLISH_LYRIC_RULE = "Translate all requested OP/ED lyrics in rhythmic, poetic Hebrew and keep all meaning.";
 const ENGLISH_LYRIC_RULE = "Translate requested English OP/ED lyrics in rhythmic, poetic Hebrew. Leave romanized Japanese phrases as written.";
-const DEFAULT_AI_CUSTOM_INSTRUCTIONS = [
+const V187_AI_CUSTOM_INSTRUCTIONS = [
   "Translate every requested cue into fluent, natural Israeli Hebrew. Translate intent, humor and idioms, not words. Match the speaker's age, relationship, register and emotion; do not add facts, cut clauses or lose interjections. " + ENGLISH_LYRIC_RULE,
   "Read the surrounding 3–4 cues in both directions when available. Track who is speaking and who is addressed; inflect Hebrew verbs, pronouns and adjectives for the evidenced gender and number. Use natural neutral phrasing rather than guessing. In the relevant story only: Masato is male; Mamako, Wise, Medhi and Shirase are female. Use the Hebrew grammatical gender for creatures and objects. Use masculine plural when the dialogue expressly addresses a mixed group.",
   "Use consistent phonetic spellings and preserve Japanese honorifics with a hyphen (-san, -sama, -kun). For the relevant names and senses: Mom/Mother = אמא, Masato = מאסאטו, Mamako = מאמאקו, Medhi = מדהי, Wise = ווייז; salesman = סוכן מכירות; traveling merchant = סוחר נוסע or סוכן נוסע; RPG party = קבוצה or פארטי, never מפלגה; skill = יכולת and buff = באף. Use the project glossary where it resolves the context.",
   "Keep all cue indices and meaning in their own cues; never merge or invent timed cues. Keep intended line breaks and clearly distinct speaker turns. Prefer logical Hebrew and normal punctuation; keep apostrophes inside words, decimal/thousands punctuation, internal commas, clocks and Latin acronyms. Preserve Hebrew prefixes on retained foreign words. Do not move punctuation across line breaks. Use a speaker dash only when needed to distinguish turns.",
   "Return only the requested Hebrew JSON, without citations, commentary, format tags, code fences or visual reversal. SubStudio handles ASS formatting: May uses Narkisim 66 for spoken styles and 75 for special styles, preserving other style fields; April is an alternative with bold and outline 3. The app preserves timestamps, merges untimed continuations into the preceding cue, and applies optional legacy RTL only when exporting. Do not put those changes in the returned text."
 ].join("\n\n");
-const migrateInstructions = (value) => value == null || value === V183_AI_DEFAULT || value === DEFAULT_AI_CUSTOM_INSTRUCTIONS.replace(ENGLISH_LYRIC_RULE, OLD_ENGLISH_LYRIC_RULE)
+const DEFAULT_AI_CUSTOM_INSTRUCTIONS = V187_AI_CUSTOM_INSTRUCTIONS
+  .replace("Track who is speaking and who is addressed; inflect Hebrew verbs, pronouns and adjectives for the evidenced gender and number. Use natural neutral phrasing rather than guessing. In the relevant story only: Masato is male; Mamako, Wise, Medhi and Shirase are female.",
+    "Track the speaker, the addressee and referenced characters separately. Inflect for each role's evidenced gender and number. Use neutral phrasing where the evidence is unclear. Put facts about specific characters in the project glossary instead of inferring them from names.");
+const migrateInstructions = (value) => value == null || value === V183_AI_DEFAULT || value === V187_AI_CUSTOM_INSTRUCTIONS || value === V187_AI_CUSTOM_INSTRUCTIONS.replace(ENGLISH_LYRIC_RULE, OLD_ENGLISH_LYRIC_RULE)
   ? DEFAULT_AI_CUSTOM_INSTRUCTIONS : value;
 
 
@@ -514,7 +517,7 @@ function findCueAtTime(t) {
   return active.find((c) => Number(c.style?.align || 2) <= 3) || active[0] || null;
 }
 
-let mediaControls, assPreview, previewSource, assContent = null;
+let mediaControls, assPreview, previewSource, assContent = null, assCueIds = [];
 let localAssFonts = [], previewFonts = [];
 function syncPreviewFonts() { previewFonts = [...state.assFonts, ...localAssFonts]; }
 let lastFallback = "", previewTimer = null, assReady = false;
@@ -526,11 +529,13 @@ function updateAssPreview() {
   previewSource = state.assDoc;
   const mode = selectedAssTypography();
   if (state.cues.length && state.videoFile && video.videoWidth && (state.assDoc || mode !== "source")) {
+    assCueIds = state.cues.map((cue) => cue.id);
+    const previewIds = new Map(state.cues.map((cue, index) => [cue, index + 1]));
     assContent = state.assDoc
-      ? exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, cleanRomaji: $("expCleanRomaji").checked })
-      : exportToAss(state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode });
-  } else assContent = null;
-  assReady = assPreview.update(assContent, previewFonts, state.subVisible && !state.editingCueId, newDocument);
+      ? exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, cleanRomaji: $("expCleanRomaji").checked, previewIds })
+      : exportToAss(state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, previewIds });
+  } else { assContent = null; assCueIds = []; }
+  assReady = assPreview.update(assContent, previewFonts, state.subVisible && !state.editingCueId, newDocument, assCueIds);
 }
 
 function renderActiveSubtitleOnVideo(tick = false) {
@@ -581,8 +586,9 @@ function renderActiveSubtitleOnVideo(tick = false) {
       const node = document.createElement("button");
       node.type = "button";
       node.className = "sub-live-box";
-      node.classList.toggle("has-bg", Boolean(gs.bgBox));
-      node.title = "לחץ לעריכת השורה";
+      node.classList.toggle("has-bg", Boolean(gs.bgBox) && /\S/u.test(cue.text ?? cue.original ?? ""));
+      node.dataset.visibleCue = cue.id;
+      node.setAttribute("aria-label", `${cue.text || cue.original || ""} (לחץ לעריכת השורה)`);
       const paragraph = cue.text ?? cue.original ?? "";
       paragraph.split("\n").forEach((line) => {
         const row = document.createElement("span");
@@ -605,7 +611,6 @@ function renderActiveSubtitleOnVideo(tick = false) {
       node.style.transform = st.rotate ? `rotate(${-Number(st.rotate)}deg)` : "";
       const outline = st.outlineColor || gs.outlineColor || "#000000";
       node.style.textShadow = `0 2px 6px ${outline}, -1.5px -1.5px 0 ${outline}, 1.5px -1.5px 0 ${outline}, -1.5px 1.5px 0 ${outline}, 1.5px 1.5px 0 ${outline}`;
-      node.onclick = () => openOnVideoEditor(cue.id);
       group.append(node);
     }
     box.replaceChildren(...groups.values());
@@ -1040,7 +1045,10 @@ async function loadModelCatalog(provider, { force = false } = {}) {
     say(err?.status === 403 ? err.message : "לא ניתן לאמת את קטלוג הספק. הרשימה המובנית מוצגת, אבל כתוביות לא יישלחו בלי קטלוג תקין.");
   }
   const quickProvider = $("aiProviderQuick")?.value;
-  if (quickProvider === provider) redrawModelPicker(QUICK_MODEL, provider, readModelPicker(QUICK_MODEL, provider), $(QUICK_MODEL.search)?.value);
+  if (quickProvider === provider) {
+    redrawModelPicker(QUICK_MODEL, provider, readModelPicker(QUICK_MODEL, provider), $(QUICK_MODEL.search)?.value);
+    syncProviderAccess(provider);
+  }
 }
 
 function aiPlan(settings = loadAiSettings(), opts = getCurrentAiTranslateOpts()) {
@@ -1123,19 +1131,57 @@ const PROVIDER_ACCESS = {
   local: { type: "מקומי · ללא מפתח", hint: "הכתוביות לא נשלחות לספק. בדיקת מודל יכולה להכין חבילת שפה בדפדפן תומך." },
 };
 const credentialInput = (provider) => provider === "modelscope" ? $("setModelScopeKey") : provider === "pollinations" ? $("setPollinationsKey") : null;
+let aiRouteCheck = null;
+function selectedAiRoute(provider = $("aiProviderQuick").value) {
+  return `${provider}:${readModelPicker(QUICK_MODEL, provider)}`;
+}
+function showAiRouteCheck(provider, saved) {
+  const input = credentialInput(provider), button = $("btnQuickAiTest");
+  const host = $(input ? "aiAccessTestSlot" : "aiNoKeyTestSlot");
+  if ($("aiRouteTest").parentElement !== host) host.append($("aiRouteTest"));
+  host.hidden = false;
+  $(input ? "aiNoKeyTestSlot" : "aiAccessTestSlot").hidden = true;
+  const check = aiRouteCheck?.route === selectedAiRoute(provider) ? aiRouteCheck : null;
+  button.textContent = input ? "בדוק מפתח שמור במודל הנבחר" : "בדוק מודל יחיד";
+  button.disabled = Boolean((input && !saved) || check?.state === "testing");
+  $("aiTestHint").textContent = input
+    ? "נשלח משפט דוגמה בלבד עם המפתח השמור, ללא גיבוי. מפתח חדש צריך לשמור לפני הבדיקה."
+    : "בדיקה של הבחירה הנוכחית עם משפט דוגמה בלבד, ללא גיבוי.";
+  const result = $("aiQuickResult");
+  result.dataset.state = check?.state || "";
+  result.textContent = check?.text || (input && saved ? "המפתח השמור טרם נבדק במודל הנבחר." : "");
+}
+function describeAiTestError(err) {
+  if (err?.status === 403) return "הספק לא אישר גישה. ייתכן שנדרש אימות חשבון, הרשאה או מכסה; אי אפשר לקבוע שהמפתח שגוי.";
+  if (err?.kind === "auth") return "הספק דיווח שהמפתח נדחה או פג. בדוק שהמפתח שייך לספק הזה.";
+  if (["quota", "account_quota", "ratelimit", "billing", "classic_wait"].includes(err?.kind)) return "הספק דיווח על מגבלת בקשות, מכסה או יתרה. הבדיקה לא קובעת שהמפתח שגוי.";
+  if (["network", "timeout"].includes(err?.kind)) return "לא התקבלה תשובה מהספק. בדוק את החיבור או נסה שוב מאוחר יותר.";
+  if (err?.kind === "model_gone") return "המודל לא זמין או שהספק לא אישר גישה אליו.";
+  if (err?.kind === "server") return "הספק לא זמין כרגע. נסה שוב מאוחר יותר.";
+  if (err?.kind === "bad_response") return "הספק ענה, אבל לא החזיר דוגמת תרגום תקינה.";
+  // These descriptions come from local config checks and omit any provider response body.
+  if (["config", "local", "free_key", "catalog"].includes(err?.kind)) return err.message;
+  return "לא התקבלה דוגמת תרגום תקינה במסלול שנבחר. בדוק את ההרשאות וההגדרות של הספק.";
+}
 function syncProviderAccess(provider, settings = loadAiSettings()) {
   const info = PROVIDER_ACCESS[provider];
   const input = credentialInput(provider);
+  if (input && !CSS.supports("-webkit-text-security", "disc")) {
+    input.type = "password"; // Prefer masking over password-manager hints on older browsers.
+    input.autocomplete = "new-password";
+  }
   const saved = Boolean(input && settings[`${provider}Key`]);
   $("setModelScopeKeyGroup").hidden = provider !== "modelscope";
   $("setPollinationsKeyGroup").hidden = provider !== "pollinations";
   $("aiSaveCredentialActions").hidden = !input;
   $("btnAiRemoveCredential").hidden = !saved;
-  if (input) input.placeholder = saved ? "שמור כבר; הדבק כאן רק כדי להחליף" : provider === "modelscope" ? "הדבק Access Token" : "הדבק מפתח sk_…";
-  $("aiAccessBadge").textContent = saved ? "מפתח שמור · טרם אומת בבדיקה" : info.type;
+  if (input) input.placeholder = saved ? "הדבק מפתח חדש רק להחלפה" : provider === "modelscope" ? "הדבק Access Token" : "הדבק מפתח sk_…";
+  $("aiSavedCredential").hidden = !saved;
+  $("aiAccessBadge").textContent = input ? (saved ? "שמור בדפדפן" : "לא שמור מפתח") : info.type;
   $("aiAccessBadge").classList.toggle("badge-ok", !input || saved);
   $("aiAccessHint").textContent = info.hint;
   $("aiCredentialPrivacy").hidden = !input;
+  showAiRouteCheck(provider, saved);
 }
 
 function syncQuickAi(settings = loadAiSettings()) {
@@ -1213,15 +1259,15 @@ function prepareQualityComparison() {
     const first = candidates.findIndex(({ c }) => c.end > now);
     if (first < 0) throw new Error("אין כתוביות מקור באנגלית מנקודת הצפייה. בחר קטע מוקדם יותר או טען כתוביות מקור.");
     const selected = candidates.slice(first, first + 6).filter(({ c }) => c.start <= candidates[first].c.start + 20);
-    const scene = prepareTranslationScene(cues, selected.map(({ idx }) => idx), opts);
+    const scene = prepareTranslationScene(cues, selected.map(({ idx }) => idx), { ...opts, useContinuity: false });
     comparison = { scene, opts, configA: { provider: configA.provider, model: configA.model }, results: [null, null] };
-    $("aiQuickResult").textContent = "";
+    $("aiPanelNotice").textContent = "";
     $("aiCompareStatus").textContent = "";
     $("aiCompareProvider").value = configA.provider;
     $("aiCompareProvider").onchange();
     $("aiCompareSecond").textContent = "מודל ב׳";
     renderQualityComparison();
-  } catch (err) { $("aiQuickResult").textContent = err.message; }
+  } catch (err) { $("aiPanelNotice").textContent = err.message; }
 }
 async function runQualityComparison() {
   if (comparisonController || !comparison) return;
@@ -1291,7 +1337,7 @@ function resetAiTranslations() {
   const eligible = state.cues.filter((cue) => hasAiTranslation(cue)
     && cue.id !== state.editingCueId && !state.editorDrafts.has(cue.id));
   if (!eligible.length) {
-    $("aiQuickResult").textContent = "אין שורות AI שניתן לבטל בבטחה. עריכות ידניות, טיוטות ותרגומים מגרסאות קודמות לא שונו.";
+    $("aiPanelNotice").textContent = "אין שורות AI שניתן לבטל בבטחה. עריכות ידניות, טיוטות ותרגומים מגרסאות קודמות לא שונו.";
     return;
   }
   if (!confirm(`לבטל תרגום AI ב-${eligible.length} שורות ולהחזיר את הטקסט שלפני התרגום? תזמונים, עיצוב ועריכות ידניות לא ישתנו. אפשר לשחזר את התרגום עם כפתור הביטול.`)) return;
@@ -1302,8 +1348,8 @@ function resetAiTranslations() {
   $("aiProgressBox").classList.add("hidden");
   renderFallbackEvents([]);
   updateAiRunIndicators({ running: false });
-  $("aiQuickResult").textContent = `התרגום בוטל ב-${eligible.length} שורות. אפשר לבחור מודל ולהתחיל שוב, או לבטל את הפעולה מהנגן.`;
-  showToast($("aiQuickResult").textContent, "success");
+  $("aiPanelNotice").textContent = `התרגום בוטל ב-${eligible.length} שורות. אפשר לבחור מודל ולהתחיל שוב, או לבטל את הפעולה מהנגן.`;
+  showToast($("aiPanelNotice").textContent, "success");
 }
 
 async function translateSingleCueById(cueId, btnEl = null) {
@@ -1343,7 +1389,7 @@ async function translateSingleCueById(cueId, btnEl = null) {
     const config = configFromPicker(QUICK_MODEL, $("aiProviderQuick").value);
     inlineStatus(`מתרגם עם ${aiModelLabel(config)}…`);
     const res = await translateCueBatch({
-      ...prepareTranslationScene(state.cues, [idx], { ...opts, omitCue: (item) => item !== cue && item.id === state.editingCueId }),
+      ...prepareTranslationScene(state.cues, [idx], { ...opts, useContinuity: false, omitCue: (item) => item !== cue && item.id === state.editingCueId }),
       opts: { ...opts, allowLocalDownload: config.provider === "local" }, signal: ctrl.signal, config
     });
     if (res?.[0]?.he) {
@@ -1466,7 +1512,7 @@ async function runBatchAiTranslation({ resume = false } = {}) {
   const otherClouds = [...new Set(plan.filter((s) => !s.skipped && s.provider !== "local" && s.provider !== primaryProvider).map((s) => s.provider))];
   const approvedClouds = new Set();
   if (otherClouds.length) {
-    if (confirm(`לאפשר בהרצה הזו בלבד לשלוח כתוביות, שורות סמוכות, שם יצירה, מילון והוראות גם ל-${otherClouds.map((p) => AI_LABELS[p]).join(", ")}? בלי אישור, הספקים האלה ידולגו.`)) {
+    if (confirm(`לאפשר בהרצה הזו בלבד לשלוח כתוביות, שורות סמוכות, דוגמאות רלוונטיות של דיבור ותרגומים שכבר נשמרו, שם יצירה, מילון והוראות גם ל-${otherClouds.map((p) => AI_LABELS[p]).join(", ")}? בלי אישור, הספקים האלה ידולגו.`)) {
       otherClouds.forEach((p) => approvedClouds.add(p));
     } else plan = aiPlan(settings, { ...opts, crossCloud: false });
   }
@@ -1938,34 +1984,57 @@ function bindEvents() {
     });
     else video.pause();
   };
-  function clickVideo(event) {
-    if (!$("onVideoEditor").classList.contains("hidden")) return;
-    if (fullscreenActive() && (event?.pointerType === "touch" || event?.pointerType === "pen" || event?.sourceCapabilities?.firesTouchEvents)) {
-      // A tap brings up controls without pausing/playing by accident.
-      if (fullControls.hidden) showFullscreenControls(); else hideFullscreenControls();
+  function captionTextHit(caption, event) {
+    if (event.detail === 0 || caption.classList.contains("has-bg")) return true;
+    // Without a visible backdrop, don't count button padding, empty lines, or unused line width.
+    const range = document.createRange();
+    for (const row of caption.children) {
+      const text = row.firstChild;
+      if (!text) continue;
+      for (const match of text.textContent.matchAll(/\S+/gu)) {
+        range.setStart(text, match.index);
+        range.setEnd(text, match.index + match[0].length);
+        if ([...range.getClientRects()].some((r) => event.clientX >= r.left && event.clientX < r.right &&
+          event.clientY >= r.top && event.clientY < r.bottom)) return true;
+      }
+    }
+    return false;
+  }
+  let lastTap = null;
+  const isTouch = (e) => e.pointerType === "touch" || e.pointerType === "pen" || e.sourceCapabilities?.firesTouchEvents;
+  $("videoStage").addEventListener("click", (event) => {
+    if (!$("onVideoEditor").classList.contains("hidden") || fullDialog.open) return;
+    const caption = event.target.closest("[data-visible-cue]");
+    const canvas = event.target.closest(".JASSUB canvas");
+    if (!caption && !canvas && event.target !== video) return;
+    const cueId = state.subVisible && (caption ? (captionTextHit(caption, event) && caption.dataset.visibleCue) :
+      assReady && canvas && assPreview.cueAt(event.clientX, event.clientY));
+    if (cueId && state.cues.some((cue) => cue.id === cueId)) {
+      lastTap = null;
+      if (fullscreenActive()) openFullscreenEditor(cueId);
+      else openOnVideoEditor(cueId);
+      return;
+    }
+    if (fullscreenActive() && isTouch(event)) {
+      const tap = { x: event.clientX, y: event.clientY, time: performance.now() };
+      if (lastTap && tap.time - lastTap.time < 350 && Math.hypot(tap.x - lastTap.x, tap.y - lastTap.y) < 32) {
+        lastTap = null;
+        fullscreenButton.click();
+        return;
+      }
+      lastTap = tap;
       return;
     }
     $("btnPlayPause").click();
-  }
-  video.addEventListener("click", clickVideo);
-  $("videoStage").addEventListener("click", (event) => {
+  });
+  $("videoStage").addEventListener("pointermove", (event) => {
     const canvas = event.target.closest(".JASSUB canvas");
-    if (!canvas || !assReady) return;
-    if (fullscreenActive()) return clickVideo(event);
-    const r = canvas.getBoundingClientRect();
-    if (!r.width || !r.height) return clickVideo();
-    const x = Math.floor((event.clientX - r.left) * canvas.width / r.width);
-    const y = Math.floor((event.clientY - r.top) * canvas.height / r.height);
-    const ctx = canvas.getContext("2d");
-    const tile = ctx?.getImageData(Math.max(0, x - 4), Math.max(0, y - 4), 9, 9).data;
-    if (!tile?.some((v, i) => i % 4 === 3 && v > 70)) return clickVideo();
-    const active = state.cues.filter((c) => c.start <= video.currentTime && video.currentTime < c.end && (c.text || c.original));
-    const row = Math.min(2, Math.floor((1 - y / canvas.height) * 3));
-    const pick = active.find((c) => Math.floor(((Number(c.style?.align) || 2) - 1) / 3) === row) || findCueAtTime(video.currentTime);
-    if (pick) openOnVideoEditor(pick.id);
+    if (!canvas || event.pointerType !== "mouse") return;
+    const hit = assPreview.cueAt(event.clientX, event.clientY);
+    canvas.style.cursor = hit ? "pointer" : "auto";
   });
   $("videoStage").addEventListener("dblclick", (event) => {
-    if (event.pointerType === "touch" || event.sourceCapabilities?.firesTouchEvents) return;
+    if (isTouch(event) || fullDialog.open) return;
     if (!event.target.closest("video, .JASSUB canvas")) return;
     if (!$("onVideoEditor").classList.contains("hidden")) return;
     $("btnFullscreen").click();
@@ -1983,8 +2052,12 @@ function bindEvents() {
   const playerShell = $("playerShell");
   const fullscreenButton = $("btnFullscreen");
   const fullscreenActive = () => document.fullscreenElement === playerShell || playerShell.classList.contains("player-expanded");
-  const fullControls = $("fullscreenControls"), fullDialog = $("fullscreenSubtitleDialog");
-  const fullscreenSubtitles = $("btnFullscreenSubtitles"), fullClose = $("btnCloseFullscreenSubtitles");
+  const fullDialog = $("fullscreenSubtitleDialog"), fullClose = $("btnCloseFullscreenSubtitles");
+  const playbackDocks = [
+    ...["btnPlayPause", "btnSeekBack", "btnSeekFwd"].map((id) => [$(id), "editorPlaybackTransport"]),
+    ...["btnMuteVideo", "playerVolume", "playerVolumePct", "playerHardwareVolumeHint", "playbackRateSel"].map((id) => [$(id), "editorPlaybackAv"]),
+    [playerShell.querySelector(".timeline-row"), "editorPlaybackTimeline"]
+  ];
   const stage = $("videoStage"), cueEditor = $("onVideoEditor"), drawer = $("subtitleDrawer");
   const utility = $("utilityModal"), dialogContent = $("fullscreenEditorContent");
   // Reuse controls, handlers and values. Placeholders restore every node to its exact windowed position.
@@ -2002,47 +2075,13 @@ function bindEvents() {
     home.replaceWith(node);
     docks.delete(node);
   }
-  let controlsTimer = 0, pointerOnControls = false, topEdgeArmed = true, wasPlayingBeforeDialog = false;
+  let wasPlayingBeforeDialog = false;
   function restoreEditorFocus() {
     if (fullDialog.open) fullClose.focus({ preventScroll: true });
-  }
-  function hideFullscreenControls() {
-    clearTimeout(controlsTimer);
-    fullControls.hidden = true;
-    pointerOnControls = false;
-  }
-  function delayHideFullscreenControls() {
-    clearTimeout(controlsTimer);
-    if (pointerOnControls || (fullControls.contains(document.activeElement) && document.activeElement.matches(":focus-visible"))) return;
-    controlsTimer = setTimeout(hideFullscreenControls, 4000);
-  }
-  function showFullscreenControls() {
-    if (!fullscreenActive() || fullDialog.open) return;
-    fullControls.hidden = false;
-    delayHideFullscreenControls();
   }
   function focusStage() { stage.focus({ preventScroll: true }); }
   stage.tabIndex = -1;
   stage.setAttribute("aria-label", "נגן וידאו");
-  stage.addEventListener("pointermove", (e) => {
-    if (!fullscreenActive() || e.pointerType !== "mouse" || fullDialog.open) return;
-    if (e.clientY - stage.getBoundingClientRect().top <= 54) {
-      if (topEdgeArmed) showFullscreenControls();
-    } else topEdgeArmed = true;
-  });
-  fullControls.addEventListener("pointerenter", (e) => {
-    if (e.pointerType !== "mouse") return;
-    pointerOnControls = true;
-    clearTimeout(controlsTimer);
-  });
-  fullControls.addEventListener("pointerleave", (e) => {
-    if (e.pointerType !== "mouse") return;
-    pointerOnControls = false;
-    delayHideFullscreenControls();
-  });
-  fullControls.addEventListener("focusin", delayHideFullscreenControls);
-  fullControls.addEventListener("focusout", () => queueMicrotask(delayHideFullscreenControls));
-  fullControls.addEventListener("pointerup", delayHideFullscreenControls);
 
   function setUtilityVisible(visible) {
     utility.classList.toggle("hidden", !visible);
@@ -2060,22 +2099,19 @@ function bindEvents() {
     setUtilityVisible(false);
     fullDialog.close();
     for (const node of [utility, drawer, cueEditor, $("subtitleStyleControls"), $("mediaTrackControls"),
-      $("subtitleEditCommands"), $("btnPrevCue"), $("btnNextCue"), $("btnToggleSubVisible")]) restoreDock(node);
+      $("subtitleEditCommands"), $("btnPrevCue"), $("btnNextCue"), $("btnToggleSubVisible"), ...playbackDocks.map(([node]) => node)]) restoreDock(node);
     drawer.classList.toggle("closed", !state.drawerOpen);
-    fullscreenSubtitles.setAttribute("aria-expanded", "false");
     $("fullscreenEditorToasts").replaceChildren();
     if (resume && wasPlayingBeforeDialog && state.videoFile) video.play().catch(() => {});
     if (focus) focusStage();
   }
-  function openFullscreenEditor(editCurrent = false) {
-    if (!fullscreenActive()) return;
+  function openFullscreenEditor(cueId) {
+    if (!fullscreenActive() || !cueId) return;
     if (!fullDialog.open) {
       wasPlayingBeforeDialog = !video.paused;
       video.pause();
-      hideFullscreenControls();
-      topEdgeArmed = false;
       $("fullscreenEditorContent").scrollTop = 0;
-      for (const id of ["fullscreenCueList", "fullscreenStyle", "fullscreenTracks"]) $(id).open = false;
+      for (const id of ["fullscreenCueList", "fullscreenStyle", "fullscreenTracks", "editorPlayback"]) $(id).open = false;
       dock($("subtitleEditCommands"), "fullscreenEditActions");
       dock($("btnPrevCue"), "fullscreenEditActions");
       dock($("btnNextCue"), "fullscreenEditActions");
@@ -2085,40 +2121,30 @@ function bindEvents() {
       dock($("subtitleStyleControls"), "fullscreenStyle");
       dock($("mediaTrackControls"), "fullscreenTracks");
       dock(utility, "fullscreenUtility");
+      playbackDocks.forEach(([node, dest]) => dock(node, dest));
       drawer.classList.remove("closed");
       fullDialog.showModal();
-      fullscreenSubtitles.setAttribute("aria-expanded", "true");
-      editCurrent ||= Boolean(findCueAtTime(video.currentTime || 0));
     }
-    if (editCurrent && !state.editingCueId && state.cues.length) openOnVideoEditor();
+    if (!state.editingCueId) openOnVideoEditor(cueId);
   }
   $("fullscreenCueList").addEventListener("toggle", (e) => {
     if (e.target.open && fullDialog.open) { renderDrawerList(); highlightActiveDrawerCue(); }
   });
-  fullscreenSubtitles.onclick = () => openFullscreenEditor();
   fullClose.onclick = () => closeFullscreenEditor();
   fullDialog.addEventListener("cancel", (e) => {
     e.preventDefault();
     if (!utility.classList.contains("hidden")) setUtilityVisible(false);
     else closeFullscreenEditor();
   });
-  $("btnExitFullscreen").onclick = () => fullscreenButton.click();
+  $("btnExitFullscreenEditor").onclick = () => fullscreenButton.click();
   function updateFullscreen() {
     const active = fullscreenActive();
     const changed = playerShell.classList.contains("is-full-view") !== active;
     if (changed && !active) closeFullscreenEditor({ focus: false });
     playerShell.classList.toggle("is-full-view", active);
-    $("activeSubDisplay").inert = active; // Captions remain visible, but not clickable or keyboard focus targets.
     fullscreenButton.setAttribute("aria-pressed", String(active));
     if (changed) {
-      hideFullscreenControls();
-      topEdgeArmed = true;
-      const moving = [
-        ...["btnPlayPause", "btnSeekBack", "btnSeekFwd"].map((id) => [$(id), "fullscreenTransport"]),
-        ...["btnMuteVideo", "playerVolume", "playerVolumePct", "playerHardwareVolumeHint", "playbackRateSel"].map((id) => [$(id), "fullscreenAv"]),
-        [playerShell.querySelector(".timeline-row"), "fullscreenTimeline"]
-      ];
-      moving.forEach(([node, dest]) => active ? dock(node, dest) : restoreDock(node));
+      lastTap = null;
       if (active) {
         if (state.editingCueId) closeOnVideoEditor(false, true, true);
         focusStage();
@@ -2384,29 +2410,37 @@ function bindEvents() {
     persistAutosave(false);
   };
   let aiTestController;
-  function resetAiTest() {
+  function resetAiTest({ keepFinished = false } = {}) {
     aiTestController?.abort();
     aiTestController = null;
-    $("btnQuickAiTest").disabled = false;
-    $("aiQuickResult").textContent = "";
+    if (!keepFinished || aiRouteCheck?.state === "testing") aiRouteCheck = null;
+    syncProviderAccess($("aiProviderQuick").value);
   }
-  async function runAiTest(button, status, getConfig) {
+  async function runAiTest() {
     resetAiTest();
+    const provider = $("aiProviderQuick").value, route = selectedAiRoute(provider);
+    const settings = loadAiSettings();
+    const input = credentialInput(provider);
+    if (input && !settings[`${provider}Key`]) return;
+    $("aiCredentialStatus").textContent = input?.value.trim() ? "המפתח החדש טרם נשמר. נבדק רק המפתח השמור." : "";
     const ctrl = aiTestController = new AbortController();
-    let label = "";
+    const update = (state, text) => {
+      if (ctrl.signal.aborted || route !== selectedAiRoute()) return;
+      aiRouteCheck = { state, route, text };
+      syncProviderAccess(provider);
+    };
+    let label = AI_LABELS[provider];
     try {
-      const config = getConfig();
-      button.disabled = true;
+      const config = configFromPicker(QUICK_MODEL, provider, settings);
       label = aiModelLabel(config);
-      status.textContent = `⏳ בודק את ${label}...`;
-      const sample = await testAiConnection(config, ctrl.signal, (pct) => { status.textContent = `מוריד חבילת תרגום מקומית: ${pct}%`; });
-      if (!ctrl.signal.aborted) status.textContent = `${label} החזיר תרגום: "${sample}". נבדק רק המודל הנבחר, ללא גיבוי.`;
+      update("testing", `בודק עכשיו: ${label}…`);
+      await testAiConnection(config, ctrl.signal, (pct) => update("testing", `מוריד חבילת תרגום מקומית: ${pct}%`));
+      const at = new Date().toLocaleString("he-IL", { dateStyle: "short", timeStyle: "short" });
+      update("passed", `בדיקה אחרונה עברה (${at}): ${label} החזיר תרגום לדוגמה. זו לא בדיקת זמינות בזמן אמת.`);
     } catch (err) {
-      if (!ctrl.signal.aborted) {
-        const model = label && !err.message.includes(label) ? ` (${label})` : "";
-        status.textContent = `בדיקת מודל יחיד נכשלה${model}: ${err.message} לא הופעל גיבוי.`;
-      }
-    } finally { if (aiTestController === ctrl) { aiTestController = null; button.disabled = false; } }
+      const at = new Date().toLocaleString("he-IL", { dateStyle: "short", timeStyle: "short" });
+      update("failed", `בדיקה אחרונה נכשלה (${at}): ${label}. ${describeAiTestError(err)} לא הופעל גיבוי.`);
+    } finally { if (aiTestController === ctrl) aiTestController = null; }
   }
   function focusProviderAccess(provider) {
     if (!Object.hasOwn(PROVIDER_ACCESS, provider)) return;
@@ -2422,7 +2456,7 @@ function bindEvents() {
   $("aiProviderQuick").onchange = () => {
     resetAiTest();
     $("aiCatalogStatus").textContent = "";
-    $("aiCredentialStatus").textContent = "";
+    clearCredentialDrafts();
     $(QUICK_MODEL.search).value = "";
     syncQuickAi(saveAiSettings({ provider: $("aiProviderQuick").value }));
   };
@@ -2430,9 +2464,8 @@ function bindEvents() {
     for (const provider of Object.keys(AI_KEY_LINKS)) credentialInput(provider).value = "";
     $("aiCredentialStatus").textContent = "";
   };
-  $("setModelScopeKey").oninput = $("setPollinationsKey").oninput = () => {
-    resetAiTest();
-    $("aiCredentialStatus").textContent = "המפתח שהוקלד טרם נשמר. הוא לא ישמש לתרגום עד שמירתו.";
+  $("setModelScopeKey").oninput = $("setPollinationsKey").oninput = (e) => {
+    $("aiCredentialStatus").textContent = e.target.value.trim() ? "המפתח החדש טרם נשמר. הבדיקה והתרגום ישתמשו רק במפתח השמור." : "";
   };
   $("btnSaveSettings").onclick = () => {
     const provider = $("aiProviderQuick").value;
@@ -2444,6 +2477,7 @@ function bindEvents() {
       // Validate credential form independently from the selected model field.
       validateAiConfig(resolveAiConfig({ ...settings, [`${provider}Model`]: AI_MODELS[provider][0], [`${provider}Key`]: key }, provider));
       const saved = saveAiSettings({ [`${provider}Key`]: key });
+      resetAiTest();
       input.value = "";
       syncProviderAccess(provider, saved);
       renderChainPreview();
@@ -2462,8 +2496,14 @@ function bindEvents() {
     $("aiCredentialStatus").textContent = "המפתח הוסר מהמכשיר. מפתחות של ספקים אחרים לא השתנו.";
   };
   new MutationObserver(() => {
-    if ($("aiTranslateModal").classList.contains("hidden")) { clearCredentialDrafts(); resetAiTest(); }
+    if ($("aiTranslateModal").classList.contains("hidden")) { clearCredentialDrafts(); resetAiTest({ keepFinished: true }); }
   }).observe($("aiTranslateModal"), { attributes: true, attributeFilter: ["class"] });
+  window.addEventListener("storage", (event) => {
+    if (event.storageArea === localStorage && (!event.key || event.key === "meir_substudio_settings_free_v1")) {
+      resetAiTest();
+      if (!$("aiTranslateModal").classList.contains("hidden")) syncQuickAi();
+    }
+  });
   const saveQuickModel = () => {
     resetAiTest();
     const provider = $("aiProviderQuick").value;
@@ -2543,13 +2583,54 @@ function bindEvents() {
     showToast(`↩️ שוחזרו ${restorable.length} שורות רומאג'י למקור. אפשר לבטל את השחזור.`, "success");
   });
   $("aiContextGenre")?.addEventListener("change", renderDrawerList);
-  $("btnQuickAiTest").onclick = (e) => runAiTest(e.currentTarget, $("aiQuickResult"), () => {
-    const provider = $("aiProviderQuick").value;
-    const input = credentialInput(provider);
-    const typed = input?.value.trim();
-    const settings = typed ? { ...loadAiSettings(), [`${provider}Key`]: typed } : loadAiSettings();
-    return configFromPicker(QUICK_MODEL, provider, settings);
-  });
+  $("btnQuickAiTest").onclick = runAiTest;
+
+  // Repair a project from its original source without replacing existing translations or editing them in place.
+  const recoveryBusy = () => state.aiAbortCtrl || state.singleAiController || comparisonController || state.isMuxing;
+  $("btnRecoverAssLines").onclick = () => {
+    if (recoveryBusy()) return showToast("עצור את הפעולה הנוכחית לפני שחזור שורות.");
+    if (!state.assDoc || !state.cues.length) return showToast("שחזור זמין בפרויקט שמקורו בקובץ ASS/SSA.");
+    $("fileInputRecoverAss").click();
+  };
+  let recoveryReadId = 0;
+  $("fileInputRecoverAss").onchange = async (event) => {
+    const input = event.currentTarget, file = input.files?.[0];
+    input.value = "";
+    if (!file || recoveryBusy() || !state.assDoc) return;
+    const capturedDoc = state.assDoc, loadRevision = subLoadRevision, readId = ++recoveryReadId;
+    const stillCurrent = () => state.assDoc === capturedDoc && readId === recoveryReadId && loadRevision === subLoadRevision && !recoveryBusy();
+    try {
+      const source = parseAssDocument(await readSubtitleFileSmart(file));
+      if (!stillCurrent()) return showToast("הפרויקט השתנה. בחר שוב את קובץ המקור.");
+      const { missing, matched, total } = findMissingAssDialogue(source, committedCues());
+      const cols = (doc) => doc.eventCols.map((c) => c.trim().toLowerCase().replace(/^actor$/, "name")).join(",");
+      if (!total || matched < Math.min(3, total) || matched / total < .80 || cols(source) !== cols(capturedDoc) || source.playResY !== capturedDoc.playResY) {
+        return showToast("אין מספיק התאמות לפרויקט הזה. בחר את אותה רצועת ASS שממנה נוצר הפרויקט, עם התזמון המקורי.");
+      }
+      if (!missing.length) return showToast("לא נמצאו שורות דיבור באנגלית שחסרות ביחס למקור.", "info");
+      $("utilModalTitle").textContent = "שחזור שורות חסרות מהמקור";
+      $("utilModalBody").innerHTML = `
+        <p class="small-note muted">${matched} מתוך ${total} שורות באנגלית תואמות למקור. סמן רק את השורות שהתכוונת להחזיר. שורות קיימות, תרגומים וטיוטות לא יידרסו.</p>
+        <div class="ass-recovery-list">${missing.map((cue, i) => `
+          <label class="ass-recovery-row"><input type="checkbox" data-recover-ass="${i}"><span>
+            <small dir="ltr">${formatSrtTime(cue.start)} – ${formatSrtTime(cue.end)}</small>
+            <b dir="auto">${escapeHtml(cue.original)}</b></span></label>`).join("")}</div>`;
+      $("btnUtilApply").onclick = () => {
+        if (!stillCurrent()) { setUtilityVisible(false); return showToast("הפרויקט השתנה; לא שוחזרו שורות."); }
+        const presentNow = new Set(findMissingAssDialogue(source, committedCues()).missing);
+        const chosen = Array.from($("utilModalBody").querySelectorAll("[data-recover-ass]:checked"))
+          .map((el) => missing[Number(el.dataset.recoverAss)]).filter((cue) => presentNow.has(cue));
+        if (!chosen.length) return showToast("סמן לפחות שורה אחת שעדיין חסרה.");
+        pushUndo();
+        state.cues = [...state.cues, ...chosen].sort((a, b) => a.start - b.start);
+        persistAutosave(true);
+        refreshAllViews();
+        setUtilityVisible(false);
+        showToast(`נוספו ${chosen.length} שורות מהמקור. אפשר לבחור «המשך שורות חסרות» לתרגום.`, "success");
+      };
+      setUtilityVisible(true);
+    } catch { showToast("לא ניתן לקרוא את קובץ ה-ASS שנבחר.", "error"); }
+  };
 
   // סנכרון זמן גלובלי (כולל חישוב אוטומטי ממיקום הווידאו הנוכחי!) + חיפוש והחלפה
   $("btnDrawerShiftTime").onclick = () => {
@@ -3048,7 +3129,6 @@ function bindEvents() {
         else closeFullscreenEditor();
         return;
       }
-      if (fullscreenActive() && !fullControls.hidden) { e.preventDefault(); hideFullscreenControls(); focusStage(); return; }
       if (playerShell.classList.contains("player-expanded")) { expandInPage(false); return; }
       if (!$("onVideoEditor").classList.contains("hidden")) { closeOnVideoEditor(false, true); return; }
       document.querySelectorAll(".modal-overlay:not(.hidden)").forEach((m) => m.classList.add("hidden"));
@@ -3061,16 +3141,12 @@ function bindEvents() {
       e.preventDefault(); redo(); return;
     }
     if (fullDialog.open) return;
-    if (fullscreenActive() && e.key === "Tab" && fullControls.contains(document.activeElement)) {
-      const buttons = [...fullControls.querySelectorAll("button:not(:disabled), input:not(:disabled), select:not(:disabled)")]
-        .filter((node) => node.getClientRects().length);
-      if ((!e.shiftKey && document.activeElement === buttons.at(-1)) || (e.shiftKey && document.activeElement === buttons[0])) {
-        e.preventDefault(); hideFullscreenControls(); focusStage(); return;
-      }
-    }
-    if (e.key === "Tab" && fullscreenActive() && !fullControls.contains(document.activeElement)) {
-      e.preventDefault(); showFullscreenControls();
-      (e.shiftKey ? $("videoScrubber") : fullscreenSubtitles).focus(); return;
+    if (fullscreenActive() && e.key === "Tab") {
+      // Keep keyboard focus on the stage and on the visible DOM captions, not in the app behind it.
+      const order = [stage, ...$("activeSubDisplay").querySelectorAll("button")].filter((node) => node.getClientRects().length);
+      const active = order.indexOf(document.activeElement);
+      const i = active === -1 ? 0 : (active + (e.shiftKey ? -1 : 1) + order.length) % order.length;
+      e.preventDefault(); order[i]?.focus({ preventScroll: true }); return;
     }
     if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
     if (document.querySelector(".modal-overlay:not(.hidden)")) return;
@@ -3081,11 +3157,9 @@ function bindEvents() {
     else if (e.key === "ArrowRight") { e.preventDefault(); $("btnSeekFwd").click(); }
     else if (e.key === "[") $("btnPrevCue").click();
     else if (e.key === "]") $("btnNextCue").click();
-    else if (e.code === "KeyE") { e.preventDefault(); if (fullscreenActive()) openFullscreenEditor(true); else openOnVideoEditor(); }
-    else if (e.code === "KeyL" && !e.repeat) {
-      e.preventDefault();
-      if (fullscreenActive()) fullscreenSubtitles.click();
-      else setDrawerOpen(!state.drawerOpen);
+    else if (e.code === "KeyE" && !fullscreenActive()) { e.preventDefault(); openOnVideoEditor(); }
+    else if (e.code === "KeyL" && !e.repeat && !fullscreenActive()) {
+      e.preventDefault(); setDrawerOpen(!state.drawerOpen);
     }
     else if (e.code === "KeyF") { e.preventDefault(); $("btnFullscreen").click(); }
     else if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); $("btnMuteVideo").click(); }

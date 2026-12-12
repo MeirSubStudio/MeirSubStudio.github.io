@@ -239,8 +239,8 @@ class o extends EventTarget {
    * Overwrites the current subtitle content.
    * @param  {String} content Content of the ASS file.
    */
-  setTrack(e) {
-    this.sendMessage("setTrack", { content: e }), this._reAttachOffscreen(), this._ctx && (this._ctx.filter = "none");
+  setTrack(e, revision = 0) {
+    this.sendMessage("setTrack", { content: e, revision }), this._reAttachOffscreen(), this._ctx && (this._ctx.filter = "none");
   }
   /**
    * Free currently used subtitle track.
@@ -473,10 +473,11 @@ class o extends EventTarget {
   _verifyColorSpace({ subtitleColorSpace: e, videoColorSpace: t = this._videoColorSpace }) {
     !e || !t || e !== t && (this._detachOffscreen(), this._ctx.filter = `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'><filter id='f'><feColorMatrix type='matrix' values='${f[e][t]} 0 0 0 0 0 1 0'/></filter></svg>#f")`);
   }
-  _render({ images: e, asyncRender: t, times: s, width: r, height: n, colorSpace: a }) {
+  _render({ images: e, asyncRender: t, times: s, width: r, height: n, colorSpace: a, revision }) {
     this._unbusy(), this.debug && (s.IPCTime = Date.now() - s.JSRenderTime), (this._canvasctrl.width !== r || this._canvasctrl.height !== n) && (this._canvasctrl.width = r, this._canvasctrl.height = n, this._verifyColorSpace({ subtitleColorSpace: a })), this._ctx.clearRect(0, 0, this._canvasctrl.width, this._canvasctrl.height);
     for (const i of e)
       i.image && (t ? (this._ctx.drawImage(i.image, i.x, i.y), i.image.close()) : (this._bufferCanvas.width = i.w, this._bufferCanvas.height = i.h, this._bufferCtx.putImageData(new ImageData(this._fixAlpha(new Uint8ClampedArray(i.image)), i.w, i.h), 0, 0), this._ctx.drawImage(this._bufferCanvas, i.x, i.y)));
+    this.onSubtitleFrame?.({ images: e, width: r, height: n, revision });
     if (this.debug) {
       s.JSRenderTime = Date.now() - s.JSRenderTime - s.IPCTime;
       let i = 0;

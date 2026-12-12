@@ -506,7 +506,7 @@ kbd {
 .api-key-link:hover, .api-key-link:focus-visible { color: #fde68a; }
 
 
-/* Fullscreen always gives the stage the full viewport. Both interfaces overlay it. */
+/* Fullscreen gives the stage the viewport. Controls only appear inside the subtitle dialog. */
 .player-volume { width: clamp(60px, 14vw, 122px); accent-color: var(--accent); cursor: pointer; }
 #playerVolumePct { min-width: 4ch; text-align: end; }
 #playerShell:fullscreen, #playerShell.player-expanded { padding: 0; gap: 0; background: #000; display: flex; }
@@ -515,25 +515,13 @@ html:has(body.player-expanded), body.player-expanded { overflow: hidden; scrollb
 #playerShell.player-expanded { position: fixed; inset: 0; z-index: 1300; }
 #playerShell.is-full-view .video-stage { min-height: 0; border: 0; border-radius: 0; box-shadow: none; touch-action: manipulation; }
 #playerShell.is-full-view > .player-controls,
-#playerShell.is-full-view :is(#aiVideoStatus, #dragOverlay) { display: none; }
+#playerShell.is-full-view :is(#aiVideoStatus, #dragOverlay, #emptyDropZone, #onVideoEditor:not(dialog *)) { display: none; }
 body.player-expanded > :is(.toast-container, .ai-bg-status, .global-loader) { visibility: hidden; }
 body.player-expanded > .toast-container .toast { pointer-events: none; }
-#playerShell.is-full-view :is(.sub-live-box, .JASSUB canvas) { pointer-events: none !important; }
-#playerShell.is-full-view .sub-live-box { cursor: inherit; outline: none; }
-#playerShell.is-full-view #videoStage { cursor: none; }
-#playerShell.is-full-view:has(.fullscreen-controls:not([hidden])) #videoStage,
-#playerShell.is-full-view:has(.fullscreen-subtitle-dialog[open]) #videoStage { cursor: auto; }
-
-.fullscreen-controls {
-  position: absolute; z-index: 90; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
-  width: min(calc(100% - max(24px, calc(env(safe-area-inset-left) + env(safe-area-inset-right) + 12px))), 850px); padding: 9px 12px; border-radius: 15px; border: 1px solid var(--border-strong);
-  background: rgba(10,15,26,.95); box-shadow: var(--shadow);
-}
-.fullscreen-controls-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; }
-#fullscreenTimeline { margin-block: 12px 6px; }
-#fullscreenTimeline .scrubber { height: 16px; }
-.fullscreen-controls button { min-height: 34px; }
-#fullscreenAv label { display: none; }
+#playerShell.is-full-view .sub-live-box:hover:not(:focus-visible) { outline: none; }
+.editor-playback-controls { display: grid; gap: 8px; padding: 0 12px 12px; }
+.editor-playback-controls > button { justify-self: start; }
+#editorPlaybackTimeline .scrubber { height: 14px; }
 
 .fullscreen-subtitle-dialog {
   margin: auto; color: var(--text); background: #101726; box-shadow: 0 20px 70px rgba(0,0,0,.58);
@@ -568,8 +556,7 @@ body.player-expanded > .toast-container .toast { pointer-events: none; }
 .fs-editor-toasts { position: absolute; inset-block-end: 12px; inset-inline-end: 12px; z-index: 220; pointer-events: none; max-width: calc(100% - 24px); }
 .fs-editor-toasts .toast { pointer-events: none; }
 @media (max-width: 520px) {
-  .fullscreen-controls button, .fs-editor-header button, .fs-edit-section > summary { min-height: 42px; }
-  .fullscreen-controls-row { justify-content: space-between; }
+  .fs-editor-header button, .fs-edit-section > summary { min-height: 42px; }
   .fs-editor-content { padding: 10px; }
   #fullscreenCueEditor .on-video-editor { padding: 9px; }
   #fullscreenCueEditor .ove-style-bar { padding: 5px; }
@@ -640,7 +627,7 @@ body.player-expanded > .toast-container .toast { pointer-events: none; }
 .ai-provider-access .api-key-header { row-gap: 2px; }
 .ai-provider-access .api-key-link { line-height: 1.3; }
 .ai-provider-access .badge { white-space: normal; }
-.ai-workspace :is(#aiBatchNotice, #aiQuickNotice, #aiQuickResult, #aiCredentialStatus, #aiCatalogStatus):empty { display: none; }
+.ai-workspace :is(#aiBatchNotice, #aiPanelNotice, #aiQuickNotice, #aiQuickResult, #aiCredentialStatus, #aiCatalogStatus):empty { display: none; }
 .ai-workspace :is(#aiBatchNotice, #aiCredentialStatus, #aiQuickResult) { color: #f9d796; overflow-wrap: anywhere; }
 .ai-group { flex: none; border: 1px solid var(--border); border-radius: 11px; background: #161f32; }
 .ai-group > summary { cursor: pointer; padding: 9px 12px; font-size: .9rem; font-weight: 750; }
@@ -670,3 +657,18 @@ body.player-expanded > .toast-container .toast { pointer-events: none; }
   .ai-workspace-footer { padding: 7px; gap: 5px; }
   .ai-workspace-footer .btn { min-height: 42px; padding-inline: 8px; }
 }
+
+.ai-saved-credential { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: .79rem; padding: 6px 9px; border: 1px solid #4a5872; border-radius: 7px; background: #131d31; }
+.ai-saved-credential b { letter-spacing: .15em; }
+.ai-provider-access input:is(#setModelScopeKey, #setPollinationsKey) { -webkit-text-security: disc; }
+.ai-provider-access input::placeholder { -webkit-text-security: none; }
+.ai-route-test { display: grid; justify-items: start; gap: 5px; }
+.ai-route-test p { margin: 0; }
+.ai-route-test #aiQuickResult[data-state="passed"] { color: #9ee9bb; }
+.ai-route-test #aiQuickResult[data-state="failed"] { color: #ffb5ad; }
+
+.ass-recovery-list { display: grid; gap: 6px; max-height: min(42dvh, 300px); overflow: auto; margin-top: 8px; }
+.ass-recovery-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px; background: rgba(255,255,255,.05); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.ass-recovery-row > span { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.ass-recovery-row small { color: #b9c6da; }
+.ass-recovery-row b { font-weight: 600; font-size: .82rem; }

@@ -314,6 +314,30 @@ export function parseAssDocument(text) {
     cues: cues.sort((a, b) => a.start - b.start || a.ass.order - b.ass.order) };
 }
 
+// Compare source dialogue only. Never replace the text, timing or style of an existing project row.
+export function findMissingAssDialogue(doc, current) {
+  if (!doc?.cues?.length || !current.length) return { missing: [], matched: 0, total: 0 };
+  const protectedLyrics = findPreservedRomaji(doc.cues, { scriptHeight: doc.playResY });
+  const sourceKey = (text) => String(text || "").normalize("NFKC").replace(RTL_FORMATTING, "").replace(/\s+/g, " ").trim();
+  const indexByText = new Map();
+  for (const cue of current) {
+    for (const key of new Set([cue.ass?.plain, cue.original, cue.text].map(sourceKey).filter(Boolean))) {
+      if (!indexByText.has(key)) indexByText.set(key, []);
+      indexByText.get(key).push(cue);
+    }
+  }
+  const dialogue = doc.cues.filter((cue) => !protectedLyrics.has(cue) && looksUntranslatedEnglish(cue.original));
+  // Require lots of exact source-and-time matches, even if some rows were retimed or edited.
+  const isNear = (a, b, tolerance) => Math.abs(a.start - b.start) <= tolerance && Math.abs(a.end - b.end) <= tolerance;
+  const actor = (cue) => cue.ass?.fields[cue.ass.columns.findIndex((col) => /^(?:actor|name)$/i.test(col))] || "";
+  const sameLane = (a, b) => !b.ass || a.ass.layer === b.ass.layer && actor(a) === actor(b) &&
+    subtitlePositionGroup(a) === subtitlePositionGroup({ style: b.ass.style || b.style });
+  const matched = dialogue.filter((cue) => indexByText.get(sourceKey(cue.original))?.some((other) => isNear(cue, other, .06))).length;
+  const missing = dialogue.filter((cue) => !(indexByText.get(sourceKey(cue.original)) || []).some((other) =>
+    (isNear(cue, other, .25) && sameLane(cue, other)) || (cue.ass?.order === other.ass?.order && cue.ass?.raw === other.ass?.raw)));
+  return { missing, matched, total: dialogue.length };
+}
+
 function parseAss(text) { return parseAssDocument(text).cues; }
 
 function assPlainText(text, spaced = false) {
@@ -358,11 +382,13 @@ function layoutUpperRomaji(doc, romaji, typography) {
   return result;
 }
 
-export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = false, typography = "source", legacyRtl = false, cleanRomaji = false } = {}) {
-  if (!doc?.header || !Array.isArray(doc.eventCols)) return exportToAss(cues, globalStyle, { fixRtlMarks, typography, legacyRtl });
+export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = false, typography = "source", legacyRtl = false, cleanRomaji = false, previewIds } = {}) {
+  if (!doc?.header || !Array.isArray(doc.eventCols)) return exportToAss(cues, globalStyle, { fixRtlMarks, typography, legacyRtl, previewIds });
   const mode = assTemplateMode(typography);
   if (legacyRtl) fixRtlMarks = false;
-  const columns = doc.eventCols;
+  // Name/Actor is inert libass metadata. Use a private index for playback only; preserve source names on export.
+  const columns = previewIds && !doc.eventCols.some((key) => /^(?:actor|name)$/i.test(key))
+    ? [...doc.eventCols.slice(0, -1), "Name", doc.eventCols.at(-1)] : doc.eventCols;
   const generated = exportToAss([], globalStyle, { fixRtlMarks: false });
   const generatedStyle = (generated.match(/^Style: Default,(.*)$/m)?.[1] || "").trimEnd()
     .replace(/^[^,]+,[^,]+,/, `${String(globalStyle.fontFamily || "Liberation Sans").replace(/[,\r\n]/g, " ")},${Math.round((Number(globalStyle.fontSize) || 28) * (Number(doc.playResY) || 288) / 500)},`);
@@ -443,12 +469,13 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
     else if (alias) row.style = "Default";
     const prefix = cue.ass?.prefix;
     const matchingCols = cue.ass?.columns?.length === columns.length && cue.ass.columns.every((k, i) => k.toLowerCase() === columns[i].toLowerCase());
-    if (!sourceFx && !alias && preserveStart && preserveEnd && matchingCols && typeof prefix === "string" && /^\s*Dialogue:/i.test(prefix)
+    if (!previewIds && !sourceFx && !alias && preserveStart && preserveEnd && matchingCols && typeof prefix === "string" && /^\s*Dialogue:/i.test(prefix)
         && !/[\r\n]/.test(prefix) && prefix.endsWith(",")) {
       const fields = splitAssFields(prefix.trimStart().replace(/^Dialogue:\s*/i, ""), columns.length);
       if (fields && fields.slice(0,-1).every((v,i) => v === cue.ass.fields[i])) return `${layoutCue?.duplicate ? prefix.replace(/Dialogue:/i, "Comment:") : prefix}${body}`;
     }
     if (!cue.ass) Object.assign(row, { layer: "0", marked: "Marked=0", style: appStyle, marginl: "0", marginr: "0", marginv: "0" });
+    if (previewIds) row.name = row.actor = /\S/u.test(currentText) ? previewIds.get(cue) || 0 : 0;
     return `${layoutCue?.duplicate ? "Comment" : "Dialogue"}: ${columns.map((key) => row[key.toLowerCase()] ?? "").join(",")}`;
   });
   return `${header.trimEnd()}\n\n[Events]\nFormat: ${columns.join(", ")}\n${events.join("\n")}\n`;
@@ -791,7 +818,7 @@ export function exportToVtt(cues, { useOriginal = false, fixRtlMarks = true } = 
 }
 
 // ייצוא ל-ASS (משמר 100% צבעים, זוויות/הטיה, נטוי, מודגש, גופן ומיקום 9 נקודות)
-export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRtlMarks = true, typography = "source", legacyRtl = false } = {}) {
+export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRtlMarks = true, typography = "source", legacyRtl = false, previewIds } = {}) {
   const mode = useOriginal ? "source" : assTemplateMode(typography);
   if (legacyRtl) fixRtlMarks = false;
   const font = globalStyle.fontFamily || "Heebo";
@@ -854,7 +881,8 @@ export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRt
       const bidiText = (!useOriginal && fixRtlMarks) ? applyRtlBidiMarks(raw || "") : String(raw || "");
       const plain = assPlainText(bidiText, mode === "may");
       const assText = !useOriginal && legacyRtl ? legacyVisualAssText(`${prefix}${plain}`) : `${prefix}${plain}`;
-      return `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},Default,,0,0,0,,${assText}`;
+      const name = previewIds ? (/\S/u.test(raw || "") ? previewIds.get(cue) || 0 : 0) : "";
+      return `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},Default,${name},0,0,0,,${assText}`;
     });
 
   return "\uFEFF" + [applyAssTypography(header.join("\n"), mode, ASS_STYLE_COLUMNS), ...lines].join("\n").replace(/\n/g, "\r\n") + "\r\n";

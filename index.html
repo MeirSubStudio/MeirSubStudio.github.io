@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.7" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.8" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -206,7 +206,7 @@
               <option value="2">2.0x</option>
             </select>
             <button type="button" id="btnToggleSubVisible" class="icon-btn active-soft" title="הצג / הסתר כתוביות על המסך">💬</button>
-            <button type="button" id="btnFullscreen" class="icon-btn" aria-label="מסך מלא" aria-pressed="false" title="מסך מלא (F). להצגת הפקדים: הזז את העכבר לקצה העליון או הקש על הווידאו.">⛶</button>
+            <button type="button" id="btnFullscreen" class="icon-btn" aria-label="מסך מלא" aria-pressed="false" title="מסך מלא (F). לחץ על כתובית שמוצגת כדי לערוך.">⛶</button>
           </div>
         </div>
 
@@ -291,16 +291,6 @@
         </div>
       </section>
 
-      <section id="fullscreenControls" class="fullscreen-controls" aria-label="פקדי מסך מלא" hidden>
-        <div class="fullscreen-controls-row">
-          <button type="button" id="btnFullscreenSubtitles" class="btn btn-sm btn-accent" aria-haspopup="dialog" aria-controls="fullscreenSubtitleDialog" aria-expanded="false" title="פתח עריכת כתוביות (L)">כתוביות</button>
-          <div id="fullscreenTransport" class="ctrl-group"></div>
-          <div id="fullscreenAv" class="ctrl-group"></div>
-          <button type="button" id="btnExitFullscreen" class="btn btn-sm btn-glass" title="יציאה ממסך מלא (F או Esc)">צא ממסך מלא</button>
-        </div>
-        <div id="fullscreenTimeline"></div>
-      </section>
-
       <dialog id="fullscreenSubtitleDialog" class="fullscreen-subtitle-dialog" aria-labelledby="fullscreenSubtitleTitle">
         <div class="fs-editor-header">
           <h3 id="fullscreenSubtitleTitle">עריכת כתוביות</h3>
@@ -318,6 +308,15 @@
           </details>
           <details id="fullscreenTracks" class="fs-edit-section">
             <summary>רצועות שמע וכתוביות</summary>
+          </details>
+          <details id="editorPlayback" class="fs-edit-section">
+            <summary>פקדי ניגון ויציאה ממסך מלא</summary>
+            <div class="editor-playback-controls">
+              <div id="editorPlaybackTimeline"></div>
+              <div id="editorPlaybackTransport" class="ctrl-group"></div>
+              <div id="editorPlaybackAv" class="ctrl-group"></div>
+              <button type="button" id="btnExitFullscreenEditor" class="btn btn-sm btn-glass">צא ממסך מלא</button>
+            </div>
           </details>
         </div>
         <div id="fullscreenUtility"></div>
@@ -350,6 +349,7 @@
           <button type="button" id="btnDrawerAddCue" class="btn btn-xs btn-primary">➕ שורה</button>
           <button type="button" id="btnDrawerShiftTime" class="btn btn-xs btn-glass" title="הזזת זמנים לכל השורות">⏱️ סנכרון זמן</button>
           <button type="button" id="btnDrawerFindReplace" class="btn btn-xs btn-glass">🔁 החלף</button>
+          <button type="button" id="btnRecoverAssLines" class="btn btn-xs btn-glass" title="השווה לקובץ ASS המקורי והוסף רק שורות שתבחר">שחזר שורות חסרות מ-ASS</button>
           <button type="button" id="btnDrawerAutoFollow" class="btn btn-xs btn-glass active-soft" title="עקוב אוטומטית אחרי השורה המתנגנת">🎯 עקוב</button>
         </div>
       </div>
@@ -366,7 +366,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.7</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.8</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -389,6 +389,7 @@
           <ul id="aiFallbackList" class="fallback-list hidden"></ul>
         </div>
         <p id="aiBatchNotice" class="small-note" role="status"></p>
+        <p id="aiPanelNotice" class="small-note" role="status"></p>
         <section class="ai-engine-panel" aria-labelledby="aiEngineTitle">
           <div class="ai-section-head"><div><h4 id="aiEngineTitle">ספק, מודל ומפתח</h4><p class="small-note muted">לבדיקה, לשורה אחת ולתרגום מלא כשסדר הגיבוי כבוי.</p></div></div>
           <div class="ai-engine-grid">
@@ -415,23 +416,24 @@
           <span id="aiCatalogStatus" class="small-note muted" role="status"></span>
         </div>
         <p id="aiQuickNotice" class="small-note muted" role="status"></p>
-              <button type="button" id="btnQuickAiTest" class="btn btn-sm btn-glass">בדוק מודל יחיד</button>
-              <p class="small-note muted">בדיקה שולחת משפט דוגמה בלבד. ללא גיבוי, ללא שמירה של המפתח שהוקלד.</p>
-              <p id="aiQuickResult" class="small-note ai-result" role="status"></p>
+              <div id="aiNoKeyTestSlot"></div>
             </div>
           <section class="ai-provider-access" aria-labelledby="aiAccessTitle">
             <div class="ai-access-head"><h4 id="aiAccessTitle">גישה לספק</h4><span id="aiAccessBadge" class="badge"></span></div>
             <p id="aiAccessHint" class="small-note muted"></p>
+            <div id="aiSavedCredential" class="ai-saved-credential" hidden>
+              <span class="muted">מפתח API שמור</span><b dir="ltr" aria-hidden="true">••••••••</b>
+            </div>
             <div id="setModelScopeKeyGroup" class="form-group" hidden>
               <div class="api-key-header"><label for="setModelScopeKey">ModelScope Access Token</label>
                 <a class="api-key-link" href="https://modelscope.cn/my/myaccesstoken" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">קבל טוקן מ-ModelScope ↗</a></div>
-              <input type="password" id="setModelScopeKey" autocomplete="new-password" spellcheck="false" autocapitalize="none" class="input-glass" dir="ltr" placeholder="הדבק טוקן חדש" />
+              <input type="text" id="setModelScopeKey" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" spellcheck="false" autocorrect="off" autocapitalize="none" class="input-glass" dir="ltr" placeholder="הדבק טוקן חדש" />
               <p class="small-note muted">העתק טוקן מחשבון ModelScope וקשר חשבון Alibaba Cloud מאומת לפי <a href="https://www.modelscope.cn/docs/model-service/API-Inference/limits" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">דרישות הספק</a>.</p>
             </div>
             <div id="setPollinationsKeyGroup" class="form-group" hidden>
               <div class="api-key-header"><label for="setPollinationsKey">Pollinations Quest Secret Key</label>
                 <a class="api-key-link" href="https://enter.pollinations.ai/keys" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">צור מפתח ב-Pollinations ↗</a></div>
-              <input type="password" id="setPollinationsKey" autocomplete="new-password" spellcheck="false" autocapitalize="none" class="input-glass" dir="ltr" placeholder="sk_…" />
+              <input type="text" id="setPollinationsKey" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" spellcheck="false" autocorrect="off" autocapitalize="none" class="input-glass" dir="ltr" placeholder="sk_…" />
               <p class="small-note muted">צור מפתח <b dir="ltr">Secret</b> אישי, הפעל <b dir="ltr">Quest balance only</b> והשאר הרשאות חשבון ריקות. השתמש ב<a href="https://enter.pollinations.ai/quests" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">נקודות Quest חינמיות</a> בלבד. אם אין נקודות, אל תקנה: בחר מסלול ללא מפתח.</p>
             </div>
             <div id="aiSaveCredentialActions" class="btn-row" hidden>
@@ -440,6 +442,13 @@
             </div>
             <p id="aiCredentialPrivacy" class="small-note muted" hidden>מפתח נשמר בדפדפן הזה בלבד ונשלח רק לספק שלו. אל תשתף אותו בצ׳אט, בקוד או ב-GitHub.</p>
             <p id="aiCredentialStatus" class="small-note" role="status"></p>
+            <div id="aiAccessTestSlot">
+              <div id="aiRouteTest" class="ai-route-test">
+                <button type="button" id="btnQuickAiTest" class="btn btn-sm btn-glass">בדוק מודל יחיד</button>
+                <p id="aiTestHint" class="small-note muted"></p>
+                <p id="aiQuickResult" class="small-note ai-result" role="status"></p>
+              </div>
+            </div>
           </section>
           </div>
         <p id="aiLegacyNotice" class="small-note muted hidden">מפתחות ישנים של Gemini, Groq ו-OpenRouter לא מופעלים. מפתח ModelScope שנשמר בגרסת החינם והפרויקט נשמרו.</p>
@@ -497,7 +506,8 @@
 
         <div class="form-group">
           <label for="aiGlossaryInput">מילון שמות, מגדרים ומונחים קבועים (אופציונלי)</label>
-          <textarea id="aiGlossaryInput" rows="3" maxlength="12000" class="input-glass" placeholder="לדוגמה:&#10;Walter = וולטר (זכר)&#10;Skyler = סקיילר (נקבה)&#10;Choom = צ'ום / אחי (סלנג)&#10;Shinigami = שיניגאמי"></textarea>
+          <textarea aria-describedby="aiContinuityHint" id="aiGlossaryInput" rows="3" maxlength="12000" class="input-glass" placeholder="לדוגמה:&#10;Walter = וולטר (זכר)&#10;Skyler = סקיילר (נקבה)&#10;Choom = צ'ום / אחי (סלנג)&#10;Shinigami = שיניגאמי"></textarea>
+                <p id="aiContinuityHint" class="small-note muted">המילון שלך קודם. מודל ענן נעזר בהקשר כדי לבחור בנפרד את המגדר של מי שמדבר, למי פונים ועל מי מדברים. דוגמאות רלוונטיות עוזרות לשמור על צורות שכבר נקבעו גם במעבר מודל. כשאין ראיה ברורה, המודל מתבקש לנסח באופן ניטרלי בלי לנחש מהשם. המנוע המקומי לא מקבל מילון או הקשר.</p>
         </div>
 
         <div class="form-group">
@@ -808,6 +818,7 @@
   <!-- קלט קבצים נסתר -->
   <input type="file" id="fileInputVideo" accept="video/*,.mkv,.mp4,.webm,.mov,.avi,.m4v" hidden />
   <input type="file" id="fileInputSubs" accept=".srt,.ass,.ssa,.vtt,.sbv,.sub,.txt" hidden />
+  <input type="file" id="fileInputRecoverAss" accept=".ass,.ssa" hidden />
   <input type="file" id="fileInputExtraSub" accept=".srt,.ass,.ssa,.vtt" hidden />
   <input type="file" id="fileInputProjectJson" accept=".json" hidden />
 
@@ -824,6 +835,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.7"></script>
+  <script type="module" src="./app.js?v=1.8.8"></script>
 </body>
 </html>
