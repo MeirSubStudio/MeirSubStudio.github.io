@@ -5,14 +5,14 @@ import { catalogs, safeKey, urls } from './fixtures.mjs';
 import { applyAiTranslation, hasAiTranslation, removeAiTranslation, setManualCueText } from '../ai-cue-history.js';
 import { exportAssDocument, parseAssDocument } from '../subtitle-engine.js';
 import { readProjectBackup } from '../project-backup.js';
-import { DEFAULT_MODEL_ORDER, AI_MODELS, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, loadAiSettings, resetRecommendedAiSettings, saveAiSettings, translateCueBatch, fetchProviderModels, testAiConnection, legacyAiSettingsPresent, resolveAiConfig } from '../translator-engine.js';
+import { DEFAULT_MODEL_ORDER, AI_MODELS, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, loadAiSettings, resetRecommendedAiSettings, saveAiSettings, translateCueBatch, fetchProviderModels, testAiConnection, legacyAiSettingsPresent, resolveAiConfig, listAiCredentials, maskAiCredential, credentialRotationAllowed } from '../translator-engine.js';
 
 const mem = new Map();
 globalThis.localStorage = { getItem: (k) => mem.get(k), setItem: (k, v) => mem.set(k, v) };
 const oldKey = 'meir_substudio_settings_v1';
 const newKey = 'meir_substudio_settings_free_v1';
 const primary = AI_MODELS.modelscope[0], second = AI_MODELS.modelscope[1], third = AI_MODELS.modelscope[2];
-const defaults = { provider: 'modelscope', modelscopeKey: '', pollinationsKey: '', ...Object.fromEntries(Object.entries(AI_MODELS).filter(([p])=>p!=='local').map(([p, list])=>[`${p}Model`,list[0]])), autoFallback: true, rankedMode: true, modelOrder: DEFAULT_MODEL_ORDER, crossCloudV182: false, localLast: false };
+const defaults = { provider: 'modelscope', modelscopeKey: '', modelscopeKeys: [], pollinationsKey: '', pollinationsKeys: [], ...Object.fromEntries(Object.entries(AI_MODELS).filter(([p])=>p!=='local').map(([p, list])=>[`${p}Model`,list[0]])), autoFallback: true, rankedMode: true, modelOrder: DEFAULT_MODEL_ORDER, crossCloudV182: false, localLast: false };
 const savedLegacy = JSON.stringify({ provider: 'gemini', autoFallback: true, crossProvider: true, freeLast: true,
   fallbackApprovedV2: true, geminiKey: 'legacy-gemini', groqKey: 'legacy-groq', openRouterKey: 'legacy-or' });
 mem.set(oldKey, savedLegacy);
@@ -28,7 +28,39 @@ assert(buildTranslationPlan(saved, { model: `${primary}:DashScope` })[0].skipped
 assert.equal(mem.get(oldKey), savedLegacy);
 assert(!mem.get(newKey).includes('not-serialized'));
 const reset = resetRecommendedAiSettings();
-assert.deepEqual(reset, { ...defaults, modelscopeKey:'test-only' });
+assert.deepEqual(reset, { ...defaults, modelscopeKey:'test-only', modelscopeKeys:['test-only'] });
+
+// Multi-credential storage: unbounded list, deduped, active key is the first entry.
+const creds = saveAiSettings({ modelscopeKeys: ['ms-two', 'ms-three'], modelscopeKey: 'ms-two' });
+assert.deepEqual(creds.modelscopeKeys, ['ms-two', 'ms-three']);
+assert.equal(creds.modelscopeKey, 'ms-two');
+assert.deepEqual(listAiCredentials('modelscope', creds), ['ms-two', 'ms-three']);
+assert.deepEqual(listAiCredentials('ovh', creds), []);
+// Reordering so an existing saved key becomes active keeps it first without duplicating it.
+const reordered = saveAiSettings({ modelscopeKeys: ['ms-two', 'ms-three'], modelscopeKey: 'ms-three' });
+assert.deepEqual(reordered.modelscopeKeys, ['ms-three', 'ms-two']);
+// A legacy single key migrates into the list on load.
+mem.set(newKey, JSON.stringify({ modelscopeKey: 'legacy-solo' }));
+assert.deepEqual(loadAiSettings().modelscopeKeys, ['legacy-solo']);
+// Removing the active key promotes the next saved one.
+const afterRemove = saveAiSettings({ modelscopeKeys: ['ms-three'], modelscopeKey: 'ms-three' });
+assert.equal(afterRemove.modelscopeKey, 'ms-three');
+// Masking never exposes more than the last four characters, and never short keys.
+assert.equal(maskAiCredential('sk_1234567890'), '••••7890');
+assert.equal(maskAiCredential('abc'), '••••');
+assert(!maskAiCredential('sk_1234567890').includes('sk_123'));
+// Rotation is allowed only for genuinely credential-specific failures.
+assert.equal(credentialRotationAllowed({ kind: 'auth', status: 401, credentialSpecific: true }), true);
+for (const err of [
+  { kind: 'auth', status: 403 },                       // ambiguous provider denial
+  { kind: 'auth', status: 401 },                       // generic 401: not proven key-specific
+  { kind: 'free_key', credentialSpecific: true },      // attestation failures never rotate
+  { kind: 'free_key' },                                // ambiguous/incomplete attestation
+  { kind: 'quota', status: 429 }, { kind: 'account_quota', status: 429 },
+  { kind: 'ratelimit', status: 429 }, { kind: 'billing', status: 402 },
+  { kind: 'bad_response' }, { kind: 'provider_cooldown' }, { kind: 'server', status: 503 }
+]) assert.equal(credentialRotationAllowed(err), false, JSON.stringify(err));
+saveAiSettings({ modelscopeKeys: ['test-only'], modelscopeKey: 'test-only' });
 mem.set(newKey, JSON.stringify({ provider: 'groq', modelscopeModel: `${primary}:DashScope`, crossProvider: true }));
 assert.deepEqual(loadAiSettings(), defaults);
 assert.throws(() => resolveAiConfig(loadAiSettings(), 'openrouter'), {kind:'config'});
@@ -131,6 +163,10 @@ assert.equal(fallbackFailureKind({kind:'ratelimit',status:429,retryAfterMs:2500}
 assert.equal(nextPlanStepIndex(denialPlan,0,'provider_cooldown',s=>s.provider==='ovh'),3);
 assert.equal(nextPlanStepIndex(denialPlan,0,'quota',()=>true),1,'per-model quota allows another model in same provider');
 assert.equal(nextPlanStepIndex(denialPlan,0,'auth',()=>false),denialPlan.length,'403 with no approved alternative stops');
+postReply = () => respond({error:{message:'access denied for this request'}},401);
+await assert.rejects(translateCueBatch({items,config}), e => e.kind === 'auth' && e.status === 401 && !e.credentialSpecific && !credentialRotationAllowed(e));
+postReply = () => respond({error:{code:'API_KEY_INVALID',message:'the api key is not valid'}},401);
+await assert.rejects(translateCueBatch({items,config}), e => e.kind === 'auth' && e.status === 401 && e.credentialSpecific === true && credentialRotationAllowed(e));
 postReply = () => respond(success);
 assert.match(await testAiConnection(config),/שורה/);
 assert.match(JSON.parse(calls.at(-1).init.body).messages[0].content,/Never return a bare caption/);
@@ -143,6 +179,21 @@ assert(JSON.parse(calls.at(-1).init.body).messages[0].content.includes('CUSTOM_M
 await translateCueBatch({items,config});
 assert(!JSON.parse(calls.at(-1).init.body).messages[0].content.includes('CUSTOM_MARKER_ALWAYS_CHECK_GENDER'));
 assert(calls.length === withoutCustom + 2);
+// Mixed-script prevention rules ship in the actual prompt (batch + one-shot share the builder), while intentional literals survive untouched.
+postReply = () => respond(success);
+await translateCueBatch({items,config});
+const promptNow = JSON.parse(calls.at(-1).init.body).messages[0].content;
+assert.match(promptNow, /Hebrew script only/);
+assert.match(promptNow, /Transliterate proper names/);
+assert.match(promptNow, /never mix scripts within a word/i);
+assert.match(promptNow, /URLs, codes, identifiers/);
+assert(!promptNow.includes('leftover Latin-script fragments'));
+await translateCueBatch({items,config,opts:{criticPass:true}});
+assert.match(JSON.parse(calls.at(-1).init.body).messages[0].content, /leftover Latin-script fragments/);
+postReply = () => respond({choices:[{message:{content:'[{"i":0,"he":"הקוד נשאר ABC-123 ותחנת TV5."}]'}}]});
+const literal = await translateCueBatch({items,config});
+assert.equal(literal[0].he, 'הקוד נשאר ABC-123 ותחנת TV5.');
+postReply = () => respond(success);
 const beforeCatalogFailure = calls.length;
 const validFetch = globalThis.fetch;
 globalThis.fetch = async (url) => { calls.push({url}); assert.equal(url,`${endpoint}/models`); return respond({error:{message:'unavailable'}},503); };
@@ -193,7 +244,7 @@ for (const [invalid,expectedMessage] of [
   [{...safeKey,permissions:{account:['never echo this scope']}},/הרשאות חשבון/]
 ]) {
   quest = invalid;
-  await assert.rejects(translateCueBatch({items,config:pconfig}),e=>e.kind==='free_key' && expectedMessage.test(e.message) && /לא נשלחו כתוביות/.test(e.message) && !e.message.includes('never'));
+  await assert.rejects(translateCueBatch({items,config:pconfig}),e=>e.kind==='free_key' && expectedMessage.test(e.message) && /לא נשלחו כתוביות/.test(e.message) && !e.message.includes('never') && !credentialRotationAllowed(e));
 }
 assert(!newCalls.some(x=>x.url===urls.pollChat));
 quest = safeKey;

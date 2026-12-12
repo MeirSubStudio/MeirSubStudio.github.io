@@ -6,7 +6,7 @@ import {
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, planOverlapFixes
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels } from "./translator-engine.js?v=1.8.8";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS } from "./translator-engine.js?v=1.8.9";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -21,7 +21,7 @@ import { assTemplateMode, isSpokenAssStyle } from "./ass-template.js";
 import { createAssPreview } from "./ass-preview.js";
 import { readProjectBackup, encodeBackupFonts, MAX_PROJECT_SIZE } from "./project-backup.js";
 import { bindMediaControls, japaneseAudioIndex } from "./media-controls.js";
-import { applyAiTranslation, hasAiTranslation, removeAiTranslation, setManualCueText } from "./ai-cue-history.js";
+import { applyAiTranslation, hasAiTranslation, removeAiTranslation, setManualCueText, previousAiTranslation, restorePreviousAiTranslation } from "./ai-cue-history.js";
 
 // ברירת המחדל של תיבת "הוראות למודל לפני התרגום". ניתנת לעריכה מלאה בחלון תרגום AI.
 const V183_AI_DEFAULT = [
@@ -519,7 +519,98 @@ function findCueAtTime(t) {
 
 let mediaControls, assPreview, previewSource, assContent = null, assCueIds = [];
 let localAssFonts = [], previewFonts = [];
-function syncPreviewFonts() { previewFonts = [...state.assFonts, ...localAssFonts]; }
+// Read the family name from a local font file (sfnt/ttf/otf/ttc/woff). WOFF2
+// tables are compressed, so those files still reach the ASS renderer directly
+// but are not registered for the DOM overlay and are not name-sniffed.
+function sniffFontFamily(bytes) {
+  try {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let off = 0;
+    const tag = dv.getUint32(0);
+    if (tag === 0x74746366) off = dv.getUint32(12); // ttcf: first font
+    else if (tag === 0x774f4632) return ""; // wOF2
+    const numTables = dv.getUint16(off + 4);
+    for (let i = 0; i < numTables; i++) {
+      const rec = off + 12 + i * 16;
+      if (dv.getUint32(rec) !== 0x6e616d65) continue; // 'name'
+      const table = dv.getUint32(rec + 8), count = dv.getUint16(table + 2), strings = table + dv.getUint16(table + 4);
+      let family = "", preferred = "";
+      for (let j = 0; j < count; j++) {
+        const r = table + 6 + j * 12;
+        const platform = dv.getUint16(r), nameId = dv.getUint16(r + 6), len = dv.getUint16(r + 8), at = strings + dv.getUint16(r + 10);
+        if (at + len > dv.byteLength) continue;
+        let text = "";
+        if (platform === 0 || platform === 3) { for (let k = 0; k + 1 < len; k += 2) text += String.fromCharCode(dv.getUint16(at + k)); }
+        else if (platform === 1) { for (let k = 0; k < len; k++) text += String.fromCharCode(dv.getUint8(at + k)); }
+        if (nameId === 16 && !preferred) preferred = text;
+        if (nameId === 1 && !family) family = text;
+      }
+      return (preferred || family).trim();
+    }
+  } catch {}
+  return "";
+}
+let previewFontFaces = [];
+async function registerPreviewFontFaces(fonts) {
+  for (const face of previewFontFaces) { try { document.fonts.delete(face); } catch {} }
+  previewFontFaces = [];
+  if (!globalThis.FontFace || !document.fonts) return;
+  for (const bytes of fonts) {
+    const family = sniffFontFamily(bytes);
+    if (!family) continue;
+    try {
+      const face = new FontFace(family, bytes);
+      await face.load();
+      document.fonts.add(face);
+      previewFontFaces.push(face);
+    } catch {}
+  }
+}
+// The May/April templates set Narkisim. True Narkisim in playback requires the
+// OS font or a user-loaded local font file; never bundle or download it here.
+// document.fonts.check answers true even for missing families in some engines,
+// so measure real glyph rendering against generic fallbacks as well.
+function fontActuallyAvailable(family) {
+  try {
+    if (document.fonts?.check?.(`700 16px "${family}"`) && document.fonts?.check?.(`700 16px "bogus-${family}-none"`) === false) {
+      // Engine reports availability reliably: trust it when the control family fails.
+      return true;
+    }
+  } catch {}
+  try {
+    const probe = fontActuallyAvailable.probe || (fontActuallyAvailable.probe = document.createElement("canvas").getContext("2d"));
+    const text = "שלום עולם הכתובית Narkisim 123";
+    const width = (stack) => { probe.font = `700 32px ${stack}`; return probe.measureText(text).width; };
+    // Both stacks share the same generic fallback; only a truly installed
+    // family can measure differently from the always-missing control family.
+    return Math.abs(width(`"${family}", serif`) - width(`"substudio-no-such-font", serif`)) > 0.01;
+  } catch { return false; }
+}
+function narkisimReady() {
+  return previewFonts.some((bytes) => /narkisim/i.test(sniffFontFamily(bytes))) || fontActuallyAvailable("Narkisim");
+}
+function syncFontAvailability() {
+  const el = $("assFontAvailability");
+  if (!el) return;
+  const mode = selectedAssTypography();
+  if (mode === "source") { el.hidden = true; el.textContent = ""; return; }
+  el.hidden = false;
+  const ready = narkisimReady();
+  el.dataset.state = ready ? "ok" : "warn";
+  el.textContent = ready
+    ? "Narkisim זמין: תצוגת הכתוביות בגופן ובמשקל של התבנית, גם במסך מלא."
+    : "Narkisim אינו זמין בדפדפן הזה: הכתוביות מוצגות בגופן חלופי, בחלון ובמסך מלא. לצפייה בגופן התבנית, טען כאן קובץ גופן מקורי שברשותך או התקן אותו במערכת. הייצוא רושם את שם הגופן בלבד.";
+}
+let fontFallbackWarned = false;
+function maybeWarnFontFallback(templateActive) {
+  if (!templateActive || fontFallbackWarned || narkisimReady()) return;
+  fontFallbackWarned = true;
+  showToast("Narkisim אינו זמין בדפדפן הזה — הכתוביות מוצגות בגופן חלופי. לצפייה ב-Narkisim אפשר לטעון קובץ גופן מקומי בחלון ייצוא / MKV.", "info");
+}
+function syncPreviewFonts() {
+  previewFonts = [...state.assFonts, ...localAssFonts];
+  void registerPreviewFontFaces(previewFonts).then(() => { syncFontAvailability(); renderActiveSubtitleOnVideo(); });
+}
 let lastFallback = "", previewTimer = null, assReady = false;
 function selectedAssTypography() { return assTemplateMode($("expAssTypography")?.value); }
 
@@ -601,11 +692,12 @@ function renderActiveSubtitleOnVideo(tick = false) {
       const template = mode !== "source" && !(cue.ass && cue.text === cue.ass.plain &&
         /^\s*fx\s*$/i.test(cue.ass.fields[cue.ass.columns.findIndex((k) => k.toLowerCase() === "effect")] || ""));
       node.style.fontFamily = `"${String(template ? "Narkisim" : st.fontFamily || gs.fontFamily || "Heebo").replace(/["\\]/g, "")}", sans-serif`;
+      maybeWarnFontFallback(template);
       const designHeight = state.assDoc?.playResY || 1080;
       const displayedHeight = overlay.clientHeight || video.clientHeight || 450;
       node.style.fontSize = `${template ? Math.max(12, Math.round((isSpokenAssStyle(assStyle) ? 66 : mode === "april" ? st.fontSize || 75 : 75) * displayedHeight / designHeight)) : cue.ass && !template && st.fontSize ? Math.max(12, Math.round(st.fontSize * displayedHeight / designHeight)) : Number(gs.fontSize) || 28}px`;
       node.style.color = st.color || gs.color || "#ffffff";
-      node.style.fontWeight = (mode === "april" || st.bold || gs.bold) ? "800" : "600";
+      node.style.fontWeight = (mode !== "source" || st.bold || gs.bold) ? "800" : "600";
       node.style.fontStyle = (st.italic || gs.italic) ? "italic" : "normal";
       node.style.textDecoration = (st.underline || gs.underline) ? "underline" : "none";
       node.style.transform = st.rotate ? `rotate(${-Number(st.rotate)}deg)` : "";
@@ -627,6 +719,31 @@ function positionSubtitleOverlay() {
   const left = v.left - st.left - stage.clientLeft + padX, top = v.top - st.top - stage.clientTop + padY;
   layer.style.inset = `${top}px ${stage.clientWidth - left - video.videoWidth * ratio}px ${stage.clientHeight - top - video.videoHeight * ratio}px ${left}px`;
 }
+
+// One-time model picker + history actions for the selected cue. The picker
+// is presentation only: it never writes settings, the ranked list or routes.
+function fillOveOnceModels() {
+  const sel = $("oveOnceModel");
+  if (!sel) return;
+  const settings = loadAiSettings();
+  sel.replaceChildren();
+  for (const provider of [...AI_CLOUD_PROVIDERS, "local"]) {
+    const models = provider === "local" ? [""] : [...new Set([settings[`${provider}Model`], ...AI_MODELS[provider]].filter(Boolean))];
+    for (const model of models) {
+      sel.add(new Option(provider === "local" ? AI_LABELS.local : `${AI_LABELS[provider]} / ${model}`, `${provider}|${model}`));
+    }
+  }
+  const current = settings.provider === "local" ? "local|" : `${settings.provider}|${settings[`${settings.provider}Model`]}`;
+  sel.value = current;
+  if (sel.selectedIndex < 0) sel.selectedIndex = 0;
+}
+function syncOveHistoryButtons(cue = getEditingCue()) {
+  const restore = $("btnOveRestorePrev"), revert = $("btnOveRevertSource");
+  if (!restore || !revert) return;
+  restore.disabled = !cue || !previousAiTranslation(cue);
+  revert.disabled = !cue?.original || cue.original === cue.text;
+}
+fillOveOnceModels();
 
 function openOnVideoEditor(cueId = null) {
   const video = $("videoPlayer");
@@ -675,6 +792,8 @@ function openOnVideoEditor(cueId = null) {
   $("oveAlignSelect").value = String(st.align || 2);
 
   updateOveCps(cue);
+  syncOveHistoryButtons(cue);
+  fillOveOnceModels();
   $("onVideoEditor").classList.remove("hidden");
   $("fullscreenCueHint").hidden = true;
   renderActiveSubtitleOnVideo();
@@ -1124,8 +1243,8 @@ function configFromPicker(picker, provider, settings = loadAiSettings()) {
 }
 
 const PROVIDER_ACCESS = {
-  modelscope: { type: "נדרש טוקן", hint: "טוקן אחד לכל המודלים הקהילתיים של ModelScope. הוא לא משמש ספקים אחרים." },
-  pollinations: { type: "נדרש מפתח Quest", hint: "מפתח Quest אחד למודלים במסלול הזה. הוא לא נדרש ל-Pollinations Classic." },
+  modelscope: { type: "נדרש טוקן", hint: "אפשר לשמור כמה טוקנים; הטוקן הפעיל משמש את כל המודלים הקהילתיים של ModelScope. המכסה הקהילתית נקבעת לפי חשבון ModelScope ולא לפי טוקן, ולכן טוקנים נוספים אינם מגדילים מכסה. מעבר אוטומטי לטוקן שמור אחר מתרחש רק כשהספק מודיע במפורש שהטוקן לא תקין או פג (HTTP 401); בכל דחייה אחרת אפשר להחליף ידנית עם הגדר כפעיל." },
+  pollinations: { type: "נדרש מפתח Quest", hint: "אפשר לשמור כמה מפתחות Quest; הם אינם נדרשים ל-Pollinations Classic. יתרת Quest היא לפי חשבון ולא לפי מפתח, ולכן מפתחות נוספים אינם מוסיפים יתרה. מפתח שלא עבר אימות לא רץ כלל: בחר מפתח אחר ידנית עם הגדר כפעיל או בדוק את הגדרות המפתח." },
   ovh: { type: "ללא מפתח", hint: "בקשות אנונימיות במסלול OVHcloud החינמי. המכסה מוגבלת לפי כתובת IP." },
   classic: { type: "ללא מפתח", hint: "Pollinations Classic הוא מסלול נפרד. יש המתנה בין אצוות ומכסה יומית לפי כתובת IP." },
   local: { type: "מקומי · ללא מפתח", hint: "הכתוביות לא נשלחות לספק. בדיקת מודל יכולה להכין חבילת שפה בדפדפן תומך." },
@@ -1142,14 +1261,14 @@ function showAiRouteCheck(provider, saved) {
   host.hidden = false;
   $(input ? "aiNoKeyTestSlot" : "aiAccessTestSlot").hidden = true;
   const check = aiRouteCheck?.route === selectedAiRoute(provider) ? aiRouteCheck : null;
-  button.textContent = input ? "בדוק מפתח שמור במודל הנבחר" : "בדוק מודל יחיד";
+  button.textContent = input ? "בדוק את המפתח הפעיל במודל הנבחר" : "בדוק מודל יחיד";
   button.disabled = Boolean((input && !saved) || check?.state === "testing");
   $("aiTestHint").textContent = input
-    ? "נשלח משפט דוגמה בלבד עם המפתח השמור, ללא גיבוי. מפתח חדש צריך לשמור לפני הבדיקה."
+    ? "נשלח משפט דוגמה בלבד עם המפתח הפעיל, ללא גיבוי. מפתח חדש צריך להישמר לפני הבדיקה."
     : "בדיקה של הבחירה הנוכחית עם משפט דוגמה בלבד, ללא גיבוי.";
   const result = $("aiQuickResult");
   result.dataset.state = check?.state || "";
-  result.textContent = check?.text || (input && saved ? "המפתח השמור טרם נבדק במודל הנבחר." : "");
+  result.textContent = check?.text || (input && saved ? "המפתח הפעיל טרם נבדק במודל הנבחר." : "");
 }
 function describeAiTestError(err) {
   if (err?.status === 403) return "הספק לא אישר גישה. ייתכן שנדרש אימות חשבון, הרשאה או מכסה; אי אפשר לקבוע שהמפתח שגוי.";
@@ -1163,6 +1282,52 @@ function describeAiTestError(err) {
   if (["config", "local", "free_key", "catalog"].includes(err?.kind)) return err.message;
   return "לא התקבלה דוגמת תרגום תקינה במסלול שנבחר. בדוק את ההרשאות וההגדרות של הספק.";
 }
+function renderCredentialList(provider, settings = loadAiSettings()) {
+  const box = $("aiCredentialList");
+  if (!Object.hasOwn(AI_KEY_LINKS, provider)) { box.hidden = true; box.replaceChildren(); return; }
+  const keys = listAiCredentials(provider, settings);
+  const active = settings[`${provider}Key`];
+  box.hidden = !keys.length;
+  box.replaceChildren(...keys.map((key, index) => {
+    const row = document.createElement("div");
+    row.className = "ai-credential-row";
+    const title = document.createElement("span");
+    title.className = "muted";
+    title.textContent = `מפתח ${index + 1}`;
+    const mask = document.createElement("b");
+    mask.className = "ai-credential-mask";
+    mask.dir = "ltr";
+    mask.setAttribute("aria-hidden", "true");
+    mask.textContent = maskAiCredential(key);
+    const actions = document.createElement("span");
+    actions.className = "ai-credential-actions";
+    if (key === active) {
+      const badge = document.createElement("span");
+      badge.className = "badge badge-ok";
+      badge.textContent = "פעיל";
+      actions.append(badge);
+    } else {
+      const use = document.createElement("button");
+      use.type = "button";
+      use.className = "btn btn-xs btn-glass";
+      use.dataset.credAction = "activate";
+      use.dataset.credIndex = String(index);
+      use.textContent = "הגדר כפעיל";
+      use.setAttribute("aria-label", `הגדר מפתח ${index + 1} כפעיל`);
+      actions.append(use);
+    }
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn btn-xs btn-glass";
+    remove.dataset.credAction = "remove";
+    remove.dataset.credIndex = String(index);
+    remove.textContent = "הסר";
+    remove.setAttribute("aria-label", `הסר מפתח ${index + 1} של ${AI_LABELS[provider]}`);
+    actions.append(remove);
+    row.append(title, mask, actions);
+    return row;
+  }));
+}
 function syncProviderAccess(provider, settings = loadAiSettings()) {
   const info = PROVIDER_ACCESS[provider];
   const input = credentialInput(provider);
@@ -1170,14 +1335,14 @@ function syncProviderAccess(provider, settings = loadAiSettings()) {
     input.type = "password"; // Prefer masking over password-manager hints on older browsers.
     input.autocomplete = "new-password";
   }
-  const saved = Boolean(input && settings[`${provider}Key`]);
+  const count = input ? listAiCredentials(provider, settings).length : 0;
+  const saved = count > 0;
   $("setModelScopeKeyGroup").hidden = provider !== "modelscope";
   $("setPollinationsKeyGroup").hidden = provider !== "pollinations";
   $("aiSaveCredentialActions").hidden = !input;
-  $("btnAiRemoveCredential").hidden = !saved;
-  if (input) input.placeholder = saved ? "הדבק מפתח חדש רק להחלפה" : provider === "modelscope" ? "הדבק Access Token" : "הדבק מפתח sk_…";
-  $("aiSavedCredential").hidden = !saved;
-  $("aiAccessBadge").textContent = input ? (saved ? "שמור בדפדפן" : "לא שמור מפתח") : info.type;
+  if (input) input.placeholder = saved ? "הדבק מפתח נוסף להוספה" : provider === "modelscope" ? "הדבק Access Token" : "הדבק מפתח sk_…";
+  renderCredentialList(provider, settings);
+  $("aiAccessBadge").textContent = input ? (saved ? (count === 1 ? "מפתח אחד שמור" : `נשמרו ${count} מפתחות`) : "לא שמור מפתח") : info.type;
   $("aiAccessBadge").classList.toggle("badge-ok", !input || saved);
   $("aiAccessHint").textContent = info.hint;
   $("aiCredentialPrivacy").hidden = !input;
@@ -1352,7 +1517,7 @@ function resetAiTranslations() {
   showToast($("aiPanelNotice").textContent, "success");
 }
 
-async function translateSingleCueById(cueId, btnEl = null) {
+async function translateSingleCueById(cueId, btnEl = null, onceConfig = null) {
   const idx = state.cues.findIndex((c) => c.id === cueId);
   if (idx === -1) return;
   const cue = state.cues[idx];
@@ -1386,7 +1551,9 @@ async function translateSingleCueById(cueId, btnEl = null) {
 
   try {
     // One-cue actions are explicitly manual. The ranked list applies to batch runs only.
-    const config = configFromPicker(QUICK_MODEL, $("aiProviderQuick").value);
+    // A one-time picker override never touches saved settings, the ranked order
+    // or any running episode route; it reuses the provider's saved credential.
+    const config = onceConfig || configFromPicker(QUICK_MODEL, $("aiProviderQuick").value);
     inlineStatus(`מתרגם עם ${aiModelLabel(config)}…`);
     const res = await translateCueBatch({
       ...prepareTranslationScene(state.cues, [idx], { ...opts, useContinuity: false, omitCue: (item) => item !== cue && item.id === state.editingCueId }),
@@ -1401,6 +1568,7 @@ async function translateSingleCueById(cueId, btnEl = null) {
       if (state.editingCueId === cue.id) {
         $("oveTextInput").value = cue.text;
         updateOveCps(cue);
+        syncOveHistoryButtons(cue);
       }
       persistAutosave();
       refreshAllViews();
@@ -1553,6 +1721,19 @@ async function runBatchAiTranslation({ resume = false } = {}) {
   let doneCount = 0, skippedCount = 0;
   let stepIdx = 0;
   const rateRetries = new Set();
+  // Credential rotation is bounded per run: each saved credential of a provider
+  // is tried at most once, only after a genuinely credential-specific
+  // rejection. Quota, balance, throttle, 403 and ambiguous failures never
+  // rotate; they keep the existing cooldown and approved-model fallback.
+  const credentialRuns = new Map();
+  const credentialRunFor = (provider) => {
+    if (!Object.hasOwn(AI_KEY_LINKS, provider)) return null;
+    if (!credentialRuns.has(provider)) {
+      const current = loadAiSettings();
+      credentialRuns.set(provider, { list: listAiCredentials(provider, current), rejected: new Set() });
+    }
+    return credentialRuns.get(provider);
+  };
   let lastClassicSend = null;
   const blockedProviders = new Set();
   let config = resolveAiConfig({ ...settings, [`${runnable[0].provider}Model`]: runnable[0].model }, runnable[0].provider);
@@ -1563,6 +1744,14 @@ async function runBatchAiTranslation({ resume = false } = {}) {
     $("aiProgressFill").style.width = `${pct}%`;
     $("aiProgressLog").textContent = `✅ הושלמו ${doneCount} מתוך ${targets.length} שורות`;
     updateAiRunIndicators({ running: true, pct, modelLabel: aiModelLabel(config) });
+  };
+
+  const noteCredentialSwitch = (label, remaining) => {
+    const stamp = new Date().toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
+    const msg = `${stamp} — ${label}: הספק דחה את המפתח עצמו. מנסה מפתח שמור נוסף באותו ספק ומודל${remaining ? ` (${remaining} נותרו לניסיון)` : ""}.`;
+    switchEvents.push(msg);
+    renderFallbackEvents(switchEvents);
+    $("aiProgressLog").textContent = msg;
   };
 
   const noteSwitch = (fromLabel, reason, toLabel) => {
@@ -1601,8 +1790,18 @@ async function runBatchAiTranslation({ resume = false } = {}) {
 
       $("aiProgressLabel").textContent = `מתרגם ${start + 1}–${Math.min(targets.length, start + batchSize)} מתוך ${targets.length} · ${aiModelLabel(config)}`;
 
-      let translated = null, classicWaitUsed = false;
-      while (!translated) {
+      // Malformed or partial replies are recovered on the same model and the
+      // same credential with progressively smaller remaining groups before any
+      // approved fallback: a failed group splits in two (bounded depth and
+      // bounded extra requests per batch), a lone cue gets one direct retry.
+      // Rows are applied only after full validation and are never re-requested.
+      const groups = [{ items: scene.items, depth: 0, loneTried: false }];
+      let extraGroupRequests = 0;
+      while (groups.length) {
+        if (state.aiAbortCtrl.signal.aborted) break;
+        const group = groups.shift();
+        let groupRows = null, classicWaitUsed = false;
+        while (!groupRows) {
         if (state.aiAbortCtrl.signal.aborted) break;
         try {
           if (!fallbackStillApproved(runnable[stepIdx])) {
@@ -1616,9 +1815,9 @@ async function runBatchAiTranslation({ resume = false } = {}) {
               if (state.aiAbortCtrl.signal.aborted) break;
             }
           }
-          translated = await translateCueBatch({ ...scene, opts: { ...opts, allowLocalDownload: primaryProvider === "local" && config.provider === "local" && start === 0,
+          groupRows = await translateCueBatch({ ...scene, items: group.items, opts: { ...opts, allowLocalDownload: primaryProvider === "local" && config.provider === "local" && start === 0,
             beforeCloudSend: (provider) => {
-              if (Object.hasOwn(AI_KEY_LINKS, provider) && loadAiSettings()[`${provider}Key`] !== config.key) {
+              if (Object.hasOwn(AI_KEY_LINKS, provider) && !listAiCredentials(provider, loadAiSettings()).includes(config.key)) {
                 throw Object.assign(new Error("המפתח השתנה או הוסר. לא נשלחו יותר כתוביות לספק הזה."), { kind: "route_revoked" });
               }
               if (!fallbackStillApproved(runnable[stepIdx])) {
@@ -1631,7 +1830,7 @@ async function runBatchAiTranslation({ resume = false } = {}) {
           if (state.aiAbortCtrl.signal.aborted) break;
           if (err?.kind === "config") throw err;
           // Classic reserves an anonymous free slot every 45 seconds. Only a short,
-          // explicit Retry-After allows one wait per batch. Never use its payment offer.
+          // explicit Retry-After allows one wait per request group. Never use its payment offer.
           if (err?.kind === "classic_wait" && !classicWaitUsed && config.provider === "classic"
               && fallbackStillApproved(runnable[stepIdx])) {
             classicWaitUsed = true;
@@ -1642,6 +1841,22 @@ async function runBatchAiTranslation({ resume = false } = {}) {
             await waitForAiRetry(waitMs, state.aiAbortCtrl.signal);
             continue;
           }
+          // Only an explicit invalid/expired-credential response on HTTP 401
+          // may try another saved credential of the same provider and model.
+          // A generic or ambiguous 401, Quest attestation failures, quota,
+          // balance, throttle and 403 never rotate: fall back or stop.
+          if (credentialRotationAllowed(err) && fallbackStillApproved(runnable[stepIdx])) {
+            const credRun = credentialRunFor(config.provider);
+            if (credRun) {
+              credRun.rejected.add(config.key);
+              const next = credRun.list.find((saved) => !credRun.rejected.has(saved));
+              if (next) {
+                config = { ...config, key: next };
+                noteCredentialSwitch(aiModelLabel(config), credRun.list.length - credRun.rejected.size);
+                continue;
+              }
+            }
+          }
           // Retry a confirmed short rate limit once per model per run, on the same free route.
           if (opts.autoFallback && fallbackStillApproved(runnable[stepIdx]) && err?.kind === "ratelimit"
               && err.retryAfterMs <= 30000 && !rateRetries.has(stepIdx)) {
@@ -1650,6 +1865,29 @@ async function runBatchAiTranslation({ resume = false } = {}) {
             $("aiProgressLog").textContent = `⏳ ${shortFailReason(err)}. מנסה שוב בעוד ${Math.ceil(waitMs / 1000)} שניות...`;
             await waitForAiRetry(waitMs, state.aiAbortCtrl.signal);
             continue;
+          }
+          if (err?.kind === "bad_response" && fallbackStillApproved(runnable[stepIdx])) {
+            // Stay on the active model: split the failed group into smaller
+            // remaining groups, so validated rows are never re-requested and
+            // one bad cue cannot discard a whole batch.
+            if (group.items.length > 1 && group.depth < 3 && extraGroupRequests < 8) {
+              extraGroupRequests++;
+              const mid = Math.ceil(group.items.length / 2);
+              groups.unshift(
+                { items: group.items.slice(0, mid), depth: group.depth + 1, loneTried: false },
+                { items: group.items.slice(mid), depth: group.depth + 1, loneTried: false }
+              );
+              $("aiProgressLog").textContent = `⏳ ${shortFailReason(err)}. מפצל לקבוצות קטנות יותר באותו מודל ובאותו מפתח (${aiModelLabel(config)})...`;
+              break;
+            }
+            // A lone cue (or the split bound) gets one bounded same-model retry
+            // with the same credential; only then does the approved fallback run.
+            if (!group.loneTried) {
+              group.loneTried = true;
+              $("aiProgressLog").textContent = `⏳ ${shortFailReason(err)}. מנסה שוב את הקבוצה הקטנה באותו מודל ובאותו מפתח...`;
+              await waitForAiRetry(1200, state.aiAbortCtrl.signal);
+              continue;
+            }
           }
           const failure = fallbackFailureKind(err, { exhausted: true });
           const reason = failure === "provider_cooldown" ? "הספק הגביל את קצב הבקשות (HTTP 429); לא יישלחו אליו עוד אצוות בהרצה זו" : shortFailReason(err);
@@ -1660,24 +1898,33 @@ async function runBatchAiTranslation({ resume = false } = {}) {
             const holdbacks = plan.filter((step) => step.skipped);
             const cloudGap = !opts.crossCloud || holdbacks.some((step) => step.skipped.includes("אישור שיתוף"));
             const next = cloudGap ? "כדי לאפשר ספק ענן נוסף, הפעל גיבוי אצל ספק נוסף ואשר את השיתוף בהרצה, או בחר ספק אחר במפורש." : "בדוק את תוכנית הגיבוי או חכה לחידוש המכסה.";
-            throw new Error(`${failedLabel}: ${reason}. לא נותר מסלול חינמי מאושר בתוכנית. ${next} להמשך בלי לתרגם מחדש, לחץ «המשך שורות חסרות».`);
+            const remaining = Math.max(0, targets.length - doneCount - skippedCount);
+            throw new Error(`${failedLabel}: ${reason}. לא נותר מסלול חינמי מאושר בתוכנית, ו-${remaining} שורות עדיין לא תורגמו. ${next} להמשך בלי לתרגם מחדש, לחץ «המשך שורות חסרות».`);
           }
           config = resolveAiConfig({ ...settings, [`${runnable[stepIdx].provider}Model`]: runnable[stepIdx].model }, runnable[stepIdx].provider);
           noteSwitch(failedLabel, reason, aiModelLabel(config));
           $("aiProgressLabel").textContent = `מתרגם ${start + 1}–${Math.min(targets.length, start + batchSize)} מתוך ${targets.length} · ${aiModelLabel(config)}`;
         }
+        }
+
+        if (state.aiAbortCtrl.signal.aborted) break;
+        // Commit this group's validated rows at once; committed rows leave the
+        // queue and are never requested again in this run.
+        if (Array.isArray(groupRows)) {
+          groupRows.forEach((row) => {
+            const entry = slice[row.i];
+            if (entry && row.he && unchanged(entry)) {
+              applyAiTranslation(entry.c, row.he);
+              doneCount++;
+            } else skippedCount++;
+          });
+          updateProgress();
+          persistAutosave(true);
+          refreshAllViews();
+        }
       }
 
       if (state.aiAbortCtrl.signal.aborted) break;
-      if (Array.isArray(translated)) {
-        translated.forEach((row) => {
-          const entry = slice[row.i];
-          if (entry && row.he && unchanged(entry)) {
-            applyAiTranslation(entry.c, row.he);
-            doneCount++;
-          } else skippedCount++;
-        });
-      }
       updateProgress();
       persistAutosave(true);
       refreshAllViews();
@@ -1986,17 +2233,19 @@ function bindEvents() {
   };
   function captionTextHit(caption, event) {
     if (event.detail === 0 || caption.classList.contains("has-bg")) return true;
-    // Without a visible backdrop, don't count button padding, empty lines, or unused line width.
+    // Count the whole visible line, including gaps between letters and words.
+    // Button padding, empty lines, unused line width and the vertical gaps
+    // between distinct rows still do not count.
     const range = document.createRange();
     for (const row of caption.children) {
       const text = row.firstChild;
       if (!text) continue;
-      for (const match of text.textContent.matchAll(/\S+/gu)) {
-        range.setStart(text, match.index);
-        range.setEnd(text, match.index + match[0].length);
-        if ([...range.getClientRects()].some((r) => event.clientX >= r.left && event.clientX < r.right &&
-          event.clientY >= r.top && event.clientY < r.bottom)) return true;
-      }
+      const match = /\S(?:[\s\S]*\S)?/u.exec(text.textContent);
+      if (!match) continue;
+      range.setStart(text, match.index);
+      range.setEnd(text, match.index + match[0].length);
+      if ([...range.getClientRects()].some((r) => event.clientX >= r.left && event.clientX < r.right &&
+        event.clientY >= r.top && event.clientY < r.bottom)) return true;
     }
     return false;
   }
@@ -2131,6 +2380,16 @@ function bindEvents() {
     if (e.target.open && fullDialog.open) { renderDrawerList(); highlightActiveDrawerCue(); }
   });
   fullClose.onclick = () => closeFullscreenEditor();
+  fullDialog.addEventListener("click", (event) => {
+    // A click on the backdrop outside the editor window closes it and continues
+    // playback, like clicking away from the windowed editor. An unfinished cue
+    // stays a tab-local draft: neither committed nor dropped.
+    if (event.target !== fullDialog) return;
+    const cueId = state.editingCueId;
+    closeFullscreenEditor({ resume: false });
+    if (state.videoFile) video.play().catch(() => {});
+    if (cueId && state.editorDrafts.has(cueId)) showToast("השינוי נשאר בטיוטה בכרטיסייה זו. פתח שוב את השורה כדי לשמור.", "info");
+  });
   fullDialog.addEventListener("cancel", (e) => {
     e.preventDefault();
     if (!utility.classList.contains("hidden")) setUtilityVisible(false);
@@ -2202,11 +2461,45 @@ function bindEvents() {
 
   const getEditingCue = () => state.cues.find((c) => c.id === state.editingCueId);
 
+  fillOveOnceModels();
+  $("btnOveAiOnce").onclick = () => {
+    if (!state.editingCueId) return;
+    const [provider, model = ""] = $("oveOnceModel").value.split("|");
+    const settings = loadAiSettings();
+    let config;
+    try {
+      config = resolveAiConfig({ ...settings, [`${provider}Model`]: model }, provider);
+      validateAiConfig(config);
+    } catch (err) { $("oveAiRunStatus").textContent = err.message; return; }
+    if (provider !== settings.provider
+        && !confirm(`לשלוח את השורה הזו, עם הקשר קרוב, כותרת ומילון ל-${AI_LABELS[provider]} לתרגום חד-פעמי? הספק, המודל וסדר הגיבוי השמורים לא ישתנו.`)) return;
+    translateSingleCueById(state.editingCueId, $("btnOveAiOnce"), config);
+  };
+  $("btnOveRestorePrev").onclick = () => {
+    const cue = getEditingCue();
+    if (!cue || !restorePreviousAiTranslation(cue)) return showToast("אין תרגום קודם שמור לשורה זו.", "info");
+    $("oveTextInput").value = cue.text;
+    updateOveCps(cue);
+    syncOveHistoryButtons(cue);
+    renderActiveSubtitleOnVideo();
+    showToast("התרגום הקודם שוחזר. הוא נשמר רק בלחיצה על שמירה.", "info");
+  };
+  $("btnOveRevertSource").onclick = () => {
+    const cue = getEditingCue();
+    if (!cue?.original || cue.original === cue.text) return showToast("אין טקסט מקור אנגלי נפרד לשורה זו.", "info");
+    setManualCueText(cue, cue.original);
+    $("oveTextInput").value = cue.text;
+    updateOveCps(cue);
+    syncOveHistoryButtons(cue);
+    renderActiveSubtitleOnVideo();
+    showToast("השורה חזרה לטקסט המקור. נשמר רק בלחיצה על שמירה.", "info");
+  };
   $("oveTextInput").oninput = () => {
     const cue = getEditingCue();
     if (!cue) return;
     setManualCueText(cue, $("oveTextInput").value);
     updateOveCps(cue);
+    syncOveHistoryButtons(cue);
     renderActiveSubtitleOnVideo();
   };
 
@@ -2471,29 +2764,53 @@ function bindEvents() {
     const provider = $("aiProviderQuick").value;
     const input = credentialInput(provider);
     const key = input?.value.trim();
-    if (!key) { $("aiCredentialStatus").textContent = "הדבק מפתח לפני השמירה."; return; }
+    if (!key) { $("aiCredentialStatus").textContent = "הדבק מפתח לפני ההוספה."; return; }
     try {
       const settings = loadAiSettings();
       // Validate credential form independently from the selected model field.
       validateAiConfig(resolveAiConfig({ ...settings, [`${provider}Model`]: AI_MODELS[provider][0], [`${provider}Key`]: key }, provider));
-      const saved = saveAiSettings({ [`${provider}Key`]: key });
+      const existing = listAiCredentials(provider, settings);
+      if (existing.includes(key)) {
+        input.value = "";
+        $("aiCredentialStatus").textContent = "המפתח הזה כבר שמור אצל הספק הזה.";
+        return;
+      }
+      // The added key becomes active, as replacing the single saved key did before.
+      const saved = saveAiSettings({ [`${provider}Keys`]: [key, ...existing], [`${provider}Key`]: key });
       resetAiTest();
       input.value = "";
       syncProviderAccess(provider, saved);
       renderChainPreview();
-      $("aiCredentialStatus").textContent = "המפתח נשמר לספק הזה בלבד. אפשר לבדוק את המודל לפני תרגום.";
+      $("aiCredentialStatus").textContent = `המפתח נוסף, נשמר לספק הזה בלבד והוגדר כפעיל (${saved[`${provider}Keys`].length} שמורים). אפשר לבדוק את המודל לפני תרגום.`;
     } catch (err) { $("aiCredentialStatus").textContent = err.message; }
   };
-  $("btnAiRemoveCredential").onclick = () => {
+  $("aiCredentialList").onclick = (e) => {
+    const el = e.target.closest("button[data-cred-action]");
+    if (!el) return;
     const provider = $("aiProviderQuick").value;
-    const input = credentialInput(provider);
-    if (!input || !confirm(`להסיר מהמכשיר את המפתח השמור של ${AI_LABELS[provider]}?`)) return;
+    if (!Object.hasOwn(AI_KEY_LINKS, provider)) return;
+    const settings = loadAiSettings();
+    const keys = listAiCredentials(provider, settings);
+    const index = Number(el.dataset.credIndex);
+    const key = keys[index];
+    if (!key) return;
+    if (el.dataset.credAction === "remove") {
+      if (!confirm(`להסיר מהמכשיר את המפתח ${maskAiCredential(key)} של ${AI_LABELS[provider]}?`)) return;
+      const next = keys.filter((_, i) => i !== index);
+      resetAiTest();
+      const saved = saveAiSettings({ [`${provider}Keys`]: next, [`${provider}Key`]: next[0] || "" });
+      syncProviderAccess(provider, saved);
+      renderChainPreview();
+      $("aiCredentialStatus").textContent = key === settings[`${provider}Key`] && next.length
+        ? "המפתח הוסר מהמכשיר. מפתח שמור אחר הוגדר כפעיל."
+        : "המפתח הוסר מהמכשיר. מפתחות אחרים וספקים אחרים לא השתנו.";
+      return;
+    }
     resetAiTest();
-    const saved = saveAiSettings({ [`${provider}Key`]: "" });
-    input.value = "";
+    const saved = saveAiSettings({ [`${provider}Keys`]: keys, [`${provider}Key`]: key });
     syncProviderAccess(provider, saved);
     renderChainPreview();
-    $("aiCredentialStatus").textContent = "המפתח הוסר מהמכשיר. מפתחות של ספקים אחרים לא השתנו.";
+    $("aiCredentialStatus").textContent = "המפתח הוגדר כפעיל. הבדיקה והתרגום ישתמשו בו.";
   };
   new MutationObserver(() => {
     if ($("aiTranslateModal").classList.contains("hidden")) { clearCredentialDrafts(); resetAiTest({ keepFinished: true }); }
@@ -2834,8 +3151,10 @@ function bindEvents() {
   } catch {}
   profile.onchange = () => {
     try { localStorage.setItem(ASS_TEMPLATE_KEY, selectedAssTypography()); } catch {}
+    syncFontAvailability();
     renderActiveSubtitleOnVideo();
   };
+  syncFontAvailability();
   legacyRtl.onchange = () => {
     try { localStorage.setItem(ASS_LEGACY_RTL_KEY, String(legacyRtl.checked)); } catch {}
   };

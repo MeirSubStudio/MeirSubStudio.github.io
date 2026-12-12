@@ -89,7 +89,44 @@ export function createAssPreview(video, onState) {
           return frame.ids[image.cue - 1] || null;
         }
       }
-      return null;
+      // Fill the visible line: a click between letters or words of a painted row
+      // still selects its cue. Only the exact painted scanline counts, never a
+      // vertical gap above or below the row. When rows of different cues share
+      // this scanline, the cue whose painted pixel is nearest wins; ties break
+      // to the topmost draw order.
+      const runsByCueId = new Map();
+      for (let i = 0; i < frame.images.length; i++) {
+        const image = frame.images[i], dy = y - image.y;
+        // Vector-only art and empty events map to no cue: they never fill a line.
+        if (dy < 0 || dy >= image.h || !frame.ids[image.cue - 1]) continue;
+        const row = dy * image.w;
+        let runStart = -1;
+        const flush = (end) => {
+          if (runStart < 0) return;
+          const cue = image.cue;
+          if (!runsByCueId.has(cue)) runsByCueId.set(cue, { runs: [], order: i });
+          const entry = runsByCueId.get(cue);
+          entry.runs.push([image.x + runStart, image.x + end]);
+          entry.order = Math.max(entry.order, i);
+          runStart = -1;
+        };
+        for (let px = 0; px < image.w; px++) {
+          if (image.rgba[(row + px) * 4 + 3] > 16) { if (runStart < 0) runStart = px; }
+          else flush(px - 1);
+        }
+        flush(image.w - 1);
+      }
+      let best = null;
+      for (const [cue, { runs, order }] of runsByCueId) {
+        // The visible line spans from its first to its last painted pixel on
+        // this scanline; gaps between letters and words count as the line.
+        const lo = Math.min(...runs.map(([a]) => a)), hi = Math.max(...runs.map(([, b]) => b));
+        if (x < lo || x > hi) continue;
+        let dist = Infinity;
+        for (const [a, b] of runs) dist = Math.min(dist, x < a ? a - x : x > b ? x - b : 0);
+        if (!best || dist < best.dist || (dist === best.dist && order > best.order)) best = { cue, dist, order };
+      }
+      return best ? frame.ids[best.cue - 1] || null : null;
     },
     update(next, fonts, visible, newDocument = false, nextIds = []) {
       if (fonts !== activeFonts || newDocument) {

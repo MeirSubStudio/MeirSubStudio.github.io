@@ -205,6 +205,11 @@ a { color: #818cf8; }
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
 }
 .ove-meta, .ove-actions-top, .ove-timing-nudges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+#assFontAvailability { margin: 2px 0 0; }
+#assFontAvailability[data-state="warn"] { color: #fcd34d; }
+#assFontAvailability[data-state="ok"] { color: #86efac; }
+.ove-once-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 4px 0 2px; }
+.ove-once-model { max-width: min(46vw, 260px); font-size: .78rem; padding: 3px 6px; }
 .ove-ai-route { margin: 0; overflow-wrap: anywhere; unicode-bidi: plaintext; }
 .ove-ai-route:empty { display: none; }
 #oveAiRunStatus { color: #fde8b5; }
@@ -658,8 +663,10 @@ body.player-expanded > .toast-container .toast { pointer-events: none; }
   .ai-workspace-footer .btn { min-height: 42px; padding-inline: 8px; }
 }
 
-.ai-saved-credential { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: .79rem; padding: 6px 9px; border: 1px solid #4a5872; border-radius: 7px; background: #131d31; }
-.ai-saved-credential b { letter-spacing: .15em; }
+.ai-credential-list { display: flex; flex-direction: column; gap: 6px; }
+.ai-credential-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: .79rem; padding: 6px 9px; border: 1px solid #4a5872; border-radius: 7px; background: #131d31; flex-wrap: wrap; }
+.ai-credential-row .ai-credential-mask { letter-spacing: .15em; }
+.ai-credential-actions { display: flex; align-items: center; gap: 6px; }
 .ai-provider-access input:is(#setModelScopeKey, #setPollinationsKey) { -webkit-text-security: disc; }
 .ai-provider-access input::placeholder { -webkit-text-security: none; }
 .ai-route-test { display: grid; justify-items: start; gap: 5px; }

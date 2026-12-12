@@ -399,6 +399,16 @@ async function aiPage(initial = {}) {
         gate = null;
       }
       if (status === 'network') return r.abort().catch(() => {});
+      if (status === 'badjson')
+        return respond(r, {
+          choices: [{ message: { content: 'definitely not json' } }],
+        }).catch(() => {});
+      if (status === 'badkey')
+        return respond(
+          r,
+          { error: { code: 'API_KEY_INVALID', message: 'the api key is not valid' } },
+          401,
+        ).catch(() => {});
       if (status !== 200)
         return respond(
           r,
@@ -462,7 +472,8 @@ async function credentials() {
     assert.equal(await b.isDisabled(), true);
     await click(p, 'btnSaveSettings');
     assert.equal(await k.inputValue(), '');
-    assert.equal(await p.locator('#aiSavedCredential').isVisible(), true);
+    assert.equal(await p.locator('#aiCredentialList').isVisible(), true);
+    assert.equal(await p.locator('.ai-credential-row').count(), 1);
     assert.match(await s.innerText(), /טרם נבדק/);
     assert.equal(calls.length, 0);
     assert.equal(
@@ -549,11 +560,16 @@ async function credentials() {
     x.hold(false);
     await p.waitForTimeout(160);
     assert.equal(await b.isDisabled(), true);
-    assert.equal(await p.locator('#aiSavedCredential').isVisible(), false);
+    assert.equal(await p.locator('#aiCredentialList').isVisible(), false);
     await p.locator('#aiProviderQuick').selectOption('modelscope');
     assert.match(await s.innerText(), /טרם נבדק/);
-    p.once('dialog', (d) => d.accept());
-    await click(p, 'btnAiRemoveCredential');
+    // Two credentials are saved at this point (the first save plus the added
+    // replacement). Remove both through their row buttons.
+    for (let i = 0; i < 2; i++) {
+      p.once('dialog', (d) => d.accept());
+      await p.locator('[data-cred-action="remove"]').first().click();
+    }
+    assert.equal(await p.locator('.ai-credential-row').count(), 0);
     assert.equal(await b.isDisabled(), true);
     assert.equal(await k.inputValue(), '');
     assert.match(await p.locator('#aiAccessBadge').innerText(), /לא שמור/);
@@ -769,7 +785,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.8'),
+        k.endsWith(':v1.8.9'),
       ),
     );
     await cc.unrouteAll();
@@ -781,7 +797,7 @@ async function extras() {
         typeof document.querySelector('#btnOpenAiModal').onclick === 'function',
     );
     await click(pp, 'btnOpenAiModal');
-    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.8/);
+    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.9/);
     console.log(
       'PASS ordinary transparent padding miss, Escape close, installed service worker and offline reload',
     );
@@ -789,7 +805,541 @@ async function extras() {
     await cc.close();
   }
 }
-const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,extras').split(
+async function multkeys() {
+  const keys = ['fixture-alpha-0001', 'fixture-beta-0002', 'fixture-gamma-0003'];
+  const loadSrt = async (p, name, count) => {
+    const srt = Array.from(
+      { length: count },
+      (_, n) =>
+        `${n + 1}\n00:00:${String(n + 1).padStart(2, '0')},000 --> 00:00:${String(n + 2).padStart(2, '0')},500\nOrdinary test line ${n + 1}.\n`,
+    ).join('\n');
+    await p.locator('#fileInputSubs').setInputFiles({
+      name,
+      mimeType: 'text/plain',
+      buffer: Buffer.from(srt),
+    });
+    await p.waitForFunction(
+      (n) => +document.querySelector('#cueCountBadge').textContent === n,
+      count,
+      { timeout: 4000 },
+    );
+  };
+  const savedKeys = (p) =>
+    p.evaluate(
+      (sk) => JSON.parse(localStorage.getItem(sk)).modelscopeKeys,
+      settingsKey,
+    );
+  const activeKey = (p) =>
+    p.evaluate(
+      (sk) => JSON.parse(localStorage.getItem(sk)).modelscopeKey,
+      settingsKey,
+    );
+
+  // Part 1: masked multi-key management, then a run whose active credential is
+  // explicitly rejected (401) retries the same batch, same model, next saved key.
+  const x = await aiPage({
+      provider: 'modelscope',
+      modelscopeKeys: keys,
+      modelscopeKey: keys[0],
+      rankedMode: true,
+      crossCloudV182: true,
+      autoFallback: true,
+      modelOrder: [
+        { provider: 'modelscope', model: ms[0] },
+        { provider: 'ovh', model: ovh },
+      ],
+    }),
+    { p, c, calls } = x;
+  try {
+    assert.equal(await p.locator('.ai-credential-row').count(), 3);
+    assert.match(await p.locator('#aiAccessBadge').innerText(), /3 מפתחות/);
+    const masks = await p.locator('.ai-credential-mask').allInnerTexts();
+    assert.deepEqual(masks, keys.map((k) => '••••' + k.slice(-4)));
+    const modalText = await p.locator('#aiTranslateModal').innerText();
+    for (const k of keys) assert.equal(modalText.includes(k), false, k);
+    assert.equal(await p.locator('.ai-credential-row .badge-ok').count(), 1);
+    await shots(p, 'multi-key-list');
+    // Add a fourth credential: it is stored and becomes active.
+    const added = 'fixture-delta-0004';
+    await p.locator('#setModelScopeKey').fill(added);
+    await click(p, 'btnSaveSettings');
+    assert.equal(await p.locator('.ai-credential-row').count(), 4);
+    assert.equal(await activeKey(p), added);
+    assert.deepEqual(await savedKeys(p), [added, ...keys]);
+    // Activate the first key again, then remove the extra one.
+    await p.locator('[data-cred-action="activate"]').first().click();
+    assert.equal(await activeKey(p), keys[0]);
+    p.once('dialog', (d) => d.accept());
+    await p.locator('[data-cred-action="remove"]').nth(1).click();
+    assert.deepEqual(await savedKeys(p), keys);
+    assert.equal(await activeKey(p), keys[0]);
+    assert.equal(
+      modalText.includes(added) ||
+        (await p.locator('#aiTranslateModal').innerText()).includes(added),
+      false,
+    );
+    await shots(p, 'multi-key-managed');
+
+    await loadSrt(p, 'multi.srt', 3);
+    p.on('dialog', (d) => d.accept());
+    let rejected = false;
+    x.setTranslation((req) => {
+      if (!rejected && req.key === `Bearer ${keys[0]}`) {
+        rejected = true;
+        return 'badkey';
+      }
+      return 200;
+    });
+    await click(p, 'btnAiStartRun');
+    await check(p, () => !document.querySelector('#btnAiStartRun').disabled);
+    assert.equal(calls.length, 2, JSON.stringify(calls.map((q) => [q.host, q.key])));
+    assert.equal(calls[0].host, msHost);
+    assert.equal(calls[0].key, `Bearer ${keys[0]}`);
+    assert.equal(calls[1].host, msHost);
+    assert.equal(calls[1].key, `Bearer ${keys[1]}`);
+    assert.equal(calls[0].body.model, calls[1].body.model);
+    assert.deepEqual(calls[0].payload, calls[1].payload);
+    assert.match(await p.locator('#aiFallbackList').innerText(), /דחה את המפתח/);
+    assert.match(await p.locator('#aiProgressLog').innerText(), /תורגמו 3 שורות/);
+    await p.locator('#aiProgressLog').scrollIntoViewIfNeeded();
+    await shots(p, 'multi-key-rotation');
+    console.log(
+      'PASS masked multi-key add/activate/remove, 401 rotates credential on same model, no key text in DOM',
+    );
+  } finally {
+    await c.close();
+  }
+
+  // Part 2: a shared 429 is not credential-specific: no other saved key is
+  // tried; the run respects the block and uses the approved fallback provider.
+  const y = await aiPage({
+      provider: 'modelscope',
+      modelscopeKeys: keys,
+      modelscopeKey: keys[0],
+      rankedMode: true,
+      crossCloudV182: true,
+      autoFallback: true,
+      modelOrder: [
+        { provider: 'modelscope', model: ms[0] },
+        { provider: 'ovh', model: ovh },
+      ],
+    }),
+    { p: p2, c: c2, calls: calls2 } = y;
+  try {
+    await loadSrt(p2, 'multi.srt', 1);
+    p2.on('dialog', (d) => d.accept());
+    y.setTranslation((req) => (req.host === msHost ? 429 : 200));
+    await click(p2, 'btnAiStartRun');
+    await check(p2, () => !document.querySelector('#btnAiStartRun').disabled);
+    assert.equal(calls2.length, 2, JSON.stringify(calls2.map((q) => [q.host, q.key])));
+    assert.equal(calls2[0].host, msHost);
+    assert.equal(calls2[0].key, `Bearer ${keys[0]}`);
+    assert.equal(calls2[1].host, ovhHost);
+    assert.equal(calls2[1].key, undefined);
+    assert(
+      calls2.every((q) => q.key !== `Bearer ${keys[1]}` && q.key !== `Bearer ${keys[2]}`),
+      'a shared 429 must not rotate credentials',
+    );
+    assert.match(await p2.locator('#aiFallbackList').innerText(), /429/);
+    await shots(p2, 'multi-key-no-rotation-on-429');
+
+    // A generic 401 without explicit invalid-credential evidence is ambiguous:
+    // no other saved key is tried either; the approved fallback provider runs.
+    calls2.length = 0;
+    await loadSrt(p2, 'multi2.srt', 2);
+    y.setTranslation((req) => (req.host === msHost ? 401 : 200));
+    await click(p2, 'btnAiStartRun');
+    await check(p2, () => !document.querySelector('#btnAiStartRun').disabled);
+    assert.equal(calls2.length, 2, JSON.stringify(calls2.map((q) => [q.host, q.key])));
+    assert.equal(calls2[0].host, msHost);
+    assert.equal(calls2[0].key, `Bearer ${keys[0]}`);
+    assert.equal(calls2[1].host, ovhHost);
+    assert(
+      calls2.every((q) => q.key !== `Bearer ${keys[1]}` && q.key !== `Bearer ${keys[2]}`),
+      'a generic 401 must not rotate credentials',
+    );
+    assert.match(await p2.locator('#aiFallbackList').innerText(), /נדחה או שאין הרשאה/);
+    await shots(p2, 'multi-key-no-rotation-generic-401');
+    console.log('PASS no credential rotation on shared 429 or generic 401, approved provider fallback');
+  } finally {
+    await c2.close();
+  }
+
+  // Part 3: a malformed reply splits the batch into smaller groups on the same
+  // model and credential until every cue completes; validated rows are never
+  // re-requested.
+  const z = await aiPage({
+      provider: 'modelscope',
+      modelscopeKeys: keys,
+      modelscopeKey: keys[0],
+      rankedMode: true,
+      autoFallback: true,
+      modelOrder: [{ provider: 'modelscope', model: ms[0] }],
+    }),
+    { p: p3, c: c3, calls: calls3 } = z;
+  try {
+    await loadSrt(p3, 'multi3.srt', 4);
+    p3.on('dialog', (d) => d.accept());
+    z.setTranslation((req) =>
+      req.payload.translate_these_lines.length > 2 ? 'badjson' : 200,
+    );
+    await click(p3, 'btnAiStartRun');
+    await check(p3, () => !document.querySelector('#btnAiStartRun').disabled);
+    assert.equal(calls3.length, 3, JSON.stringify(calls3.map((q) => [q.host, q.payload.translate_these_lines.length])));
+    assert(calls3.every((q) => q.key === `Bearer ${keys[0]}` && q.host === msHost));
+    assert.equal(calls3[0].payload.translate_these_lines.length, 4);
+    const requested = calls3
+      .slice(1)
+      .flatMap((q) => q.payload.translate_these_lines.map((l) => l.i))
+      .sort((a, b) => a - b);
+    assert.deepEqual(requested, [0, 1, 2, 3], 'each row validated exactly once');
+    assert.match(await p3.locator('#aiProgressLog').innerText(), /תורגמו 4 שורות/);
+    assert.equal(await p3.locator('#aiProgressPct').innerText(), '100%');
+    await p3.locator('#aiProgressLog').scrollIntoViewIfNeeded();
+    await shots(p3, 'multi-key-split-recovery');
+    console.log('PASS malformed reply splits to smaller groups on same model, 100% only after full completion');
+  } finally {
+    await c3.close();
+  }
+
+  // Part 4: exhaustion - a lone cue that keeps returning malformed replies is
+  // retried once on the same model and credential, then the run stops with an
+  // actionable diagnosis, no false 100%, and resume completes it afterwards.
+  const w = await aiPage({
+      provider: 'modelscope',
+      modelscopeKeys: keys,
+      modelscopeKey: keys[0],
+      rankedMode: true,
+      autoFallback: true,
+      modelOrder: [{ provider: 'modelscope', model: ms[0] }],
+    }),
+    { p: p4, c: c4, calls: calls4 } = w;
+  try {
+    await loadSrt(p4, 'multi4.srt', 1);
+    p4.on('dialog', (d) => d.accept());
+    w.setTranslation(() => 'badjson');
+    await click(p4, 'btnAiStartRun');
+    await check(p4, () => !document.querySelector('#btnAiStartRun').disabled);
+    assert.equal(calls4.length, 2, JSON.stringify(calls4.map((q) => [q.host, q.key])));
+    assert(calls4.every((q) => q.key === `Bearer ${keys[0]}`));
+    const log = await p4.locator('#aiProgressLog').innerText();
+    assert.match(log, /התרגום נעצר/);
+    assert.match(log, /לא תורגמו/);
+    assert.notEqual(await p4.locator('#aiProgressPct').innerText(), '100%');
+    await shots(p4, 'multi-key-exhaustion');
+    w.setTranslation(() => 200);
+    await click(p4, 'btnAiResumeRun');
+    await check(p4, () => !document.querySelector('#btnAiResumeRun').disabled);
+    assert.equal(calls4.length, 3);
+    assert.match(await p4.locator('#aiProgressLog').innerText(), /תורגמו 1 שורות/);
+    await shots(p4, 'multi-key-resume-after-exhaustion');
+    console.log('PASS exhaustion stops with diagnosis and no false 100%, resume completes the remaining cue');
+  } finally {
+    await c4.close();
+  }
+}
+// A point between two painted runs on the same scanline of an ASS region.
+async function gapInAss(p, left, top, right, bottom) {
+  return p.locator('.JASSUB canvas').evaluate(
+    (c, { left, top, right, bottom }) => {
+      const r = c.getBoundingClientRect(),
+        x1 = Math.floor((left * c.width) / 960),
+        x2 = Math.floor((right * c.width) / 960),
+        y1 = Math.floor((top * c.height) / 408),
+        y2 = Math.floor((bottom * c.height) / 408),
+        ctx = c.getContext('2d');
+      for (let y = y1 + 2; y < y2 - 2; y++) {
+        const data = ctx.getImageData(x1, y, x2 - x1, 1).data,
+          runs = [];
+        let s = -1;
+        for (let i = 0; i < data.length / 4; i++) {
+          if (data[i * 4 + 3] > 16) { if (s < 0) s = i; }
+          else if (s >= 0) { runs.push([s, i - 1]); s = -1; }
+        }
+        if (s >= 0) runs.push([s, data.length / 4 - 1]);
+        for (let i = 0; i + 1 < runs.length; i++) {
+          const g0 = runs[i][1] + 1, g1 = runs[i + 1][0] - 1;
+          if (g1 - g0 >= 3)
+            return {
+              x: r.left + ((x1 + (g0 + g1) / 2 + 0.5) * r.width) / c.width,
+              y: r.top + ((y + 0.5) * r.height) / c.height,
+            };
+        }
+      }
+      return null;
+    },
+    { left, top, right, bottom },
+  );
+}
+// The point between two adjacent words of one rendered caption line.
+async function wordGap(p, name, line = 0) {
+  return p.getByRole('button', { name }).evaluate((n, line) => {
+    const text = n.children[line]?.firstChild;
+    if (!text) return null;
+    const words = [...text.textContent.matchAll(/\S+/gu)];
+    if (words.length < 2) return null;
+    const range = document.createRange(),
+      rectOf = (m) => {
+        range.setStart(text, m.index);
+        range.setEnd(text, m.index + m[0].length);
+        return range.getClientRects()[0];
+      };
+    const r1 = rectOf(words[0]), r2 = rectOf(words[1]);
+    const lo = r1.left <= r2.left ? r1 : r2, hi = r1.left <= r2.left ? r2 : r1;
+    return { x: (lo.right + hi.left) / 2, y: lo.top + lo.height / 2 };
+  }, line);
+}
+async function hitfill(p, mode, kind) {
+  await prepare(p, kind);
+  // Transparent captions: with no visible backdrop, only the line itself counts.
+  await p.locator('#globalBgBoxCheck').uncheck();
+  if (mode === 'app' && kind === 'srt') {
+    // Windowed playback: clicking a word gap in the displayed subtitle opens
+    // the same on-video editor; clicking plain video keeps toggling playback.
+    const gap = await wordGap(p, /Second ordinary cue/);
+    await p.mouse.click(gap.x, gap.y);
+    await check(p, () => !document.querySelector('#onVideoEditor').classList.contains('hidden'));
+    assert.equal(await p.locator('#fullscreenSubtitleDialog').evaluate((d) => d.open), false);
+    assert.equal(await activeText(p), 'Second ordinary cue');
+    assert.equal(await p.locator('#btnOveAiOnce').isVisible(), true);
+    await click(p, 'btnOveCancel');
+    await check(p, () => document.querySelector('#onVideoEditor').classList.contains('hidden'));
+    const vb = await p.locator('#videoPlayer').boundingBox();
+    await p.mouse.click(vb.x + vb.width / 2, vb.y + vb.height / 2);
+    await p.waitForFunction(() => !document.querySelector('video').paused);
+    await p.locator('video').evaluate((v) => { v.pause(); v.currentTime = 4; });
+    await p.waitForTimeout(90);
+    await shots(p, 'windowed-line-fill');
+    console.log('PASS windowed line fill opens same editor, outside subtitles keeps playback toggle');
+  }
+  await full(p);
+  if (kind === 'srt') {
+    // LTR: the gap between two words of the visible line selects its cue.
+    const gap = await wordGap(p, /Second ordinary cue/);
+    assert(gap, 'word gap point exists');
+    await p.mouse.click(gap.x, gap.y);
+    assert.equal(await activeText(p), 'Second ordinary cue');
+    await click(p, 'btnCloseFullscreenSubtitles');
+    await isClosed(p);
+    await p.locator('#videoPlayer').evaluate((v) => { v.pause(); v.currentTime = 4; });
+
+    // RTL + multiline: gap between words on the second line selects the cue.
+    await p.locator('#fileInputSubs').setInputFiles({
+      name: 'rtl.srt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from(
+        '1\n00:00:00,000 --> 00:00:10,000\nשורה ראשונה בעברית כאן\nשורה שנייה עם מילים נוספות\n',
+      ),
+    });
+    await check(p, () => +document.querySelector('#cueCountBadge').textContent === 1);
+    await p.locator('#videoPlayer').evaluate((v) => { v.pause(); v.currentTime = 4; });
+    await p.waitForTimeout(120);
+    const rtlGap = await wordGap(p, /שורה ראשונה/, 1);
+    assert(rtlGap, 'RTL second-line gap point exists');
+    await shots(p, `${mode}-rtl-line`);
+    await p.mouse.click(rtlGap.x, rtlGap.y);
+    assert.match(await activeText(p), /שורה שנייה עם מילים נוספות/);
+    await click(p, 'btnCloseFullscreenSubtitles');
+    await isClosed(p);
+    await p.locator('#videoPlayer').evaluate((v) => { v.pause(); v.currentTime = 4; });
+
+    // Just under the last line's text (button padding) is not the line: no
+    // editor opens; the click does what a plain video click does.
+    const pad = await p.getByRole('button', { name: /שורה ראשונה/ }).evaluate((n) => {
+      const rows = [...n.querySelectorAll('span')];
+      const range = document.createRange();
+      range.selectNodeContents(rows.at(-1).firstChild);
+      const r = range.getClientRects()[0];
+      return { x: r.left + r.width / 2, y: r.bottom + 1.5 };
+    });
+    await p.mouse.click(pad.x, pad.y);
+    await p.waitForTimeout(150);
+    assert.equal(await p.locator('#onVideoEditor').evaluate((n) => n.classList.contains('hidden')), true);
+    assert.equal(await ff(p).evaluate((d) => d.open), false);
+    await p.waitForFunction(() => !document.querySelector('video').paused);
+    await p.locator('#videoPlayer').evaluate((v) => { v.pause(); v.currentTime = 4; });
+    await p.waitForTimeout(90);
+
+    // Outside click: closes the editor window, continues playback, keeps the
+    // unsaved edit as a draft without committing it; no click-through/reopen.
+    const openRtl = await wordGap(p, /שורה ראשונה/, 0);
+    await p.mouse.click(openRtl.x, openRtl.y);
+    assert.match(await activeText(p), /שורה ראשונה בעברית כאן/);
+    assert.equal(await p.locator('#btnOveAiOnce').isVisible(), true);
+    await p.locator('#oveTextInput').fill('טיוטה לא שמורה');
+    const box = await ff(p).boundingBox();
+    const bx = box.x > 14 ? box.x - 8 : box.x + box.width + 8;
+    await shots(p, `${mode}-srt-editor-open`);
+    await p.mouse.click(bx, box.y + 40);
+    await check(p, () => !document.querySelector('#fullscreenSubtitleDialog').open);
+    await isClosed(p);
+    await p.waitForFunction(() => !document.querySelector('video').paused);
+    assert.match(
+      await p.getByRole('button', { name: /שורה ראשונה/ }).first().getAttribute('aria-label'),
+      /שורה ראשונה בעברית כאן/,
+    );
+    assert.equal(
+      await p.getByRole('button', { name: /טיוטה לא שמורה/ }).count(),
+      0,
+      'unsaved text must not be committed to the cue',
+    );
+    await p.locator('#videoPlayer').evaluate((v) => { v.pause(); v.currentTime = 4; });
+    await p.waitForTimeout(90);
+    const reopen = await wordGap(p, /שורה ראשונה/, 0);
+    await p.mouse.click(reopen.x, reopen.y);
+    assert.equal(await activeText(p), 'טיוטה לא שמורה', 'draft restored on reopen');
+    await click(p, 'btnCloseFullscreenSubtitles');
+    await isClosed(p);
+    await shots(p, `${mode}-srt-draft-restored`);
+  } else {
+    await check(
+      p,
+      () =>
+        document.querySelector('.JASSUB:not(.ass-hidden) canvas') &&
+        document.querySelector('#activeSubDisplay').classList.contains('hidden'),
+    );
+    let gap = null;
+    for (let i = 0; i < 15 && !gap; i++) {
+      await p.waitForTimeout(150);
+      gap = await gapInAss(p, 348, 334, 614, 377);
+    }
+    assert(gap, 'ASS internal line gap found');
+    await shots(p, `${mode}-ass-line`);
+    await p.mouse.click(gap.x, gap.y);
+    assert.equal(await activeText(p), 'MAIN CAPTION');
+    assert.equal(await p.locator('#oveCueBadge').innerText(), '#7');
+    await click(p, 'btnCloseFullscreenSubtitles');
+    await isClosed(p);
+    await p.locator('video').evaluate((v) => { v.pause(); v.currentTime = 4; });
+    await p.waitForTimeout(90);
+  }
+  console.log('PASS', mode, kind, 'line fill hit-testing');
+}
+async function onces() {
+  const x = await aiPage({
+      provider: 'modelscope',
+      modelscopeKey: dummy,
+      modelscopeModel: ms[0],
+      rankedMode: true,
+      autoFallback: true,
+      modelOrder: [{ provider: 'modelscope', model: ms[0] }],
+    }),
+    { p, c, calls } = x;
+  try {
+    await p.locator('[data-close-modal="aiTranslateModal"]').click();
+    await p.locator('#fileInputSubs').setInputFiles({
+      name: 'once.srt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from(
+        '1\n00:00:01,000 --> 00:00:03,000\nFirst source line.\n\n2\n00:00:04,000 --> 00:00:06,000\nSecond source line.\n',
+      ),
+    });
+    await check(p, () => +document.querySelector('#cueCountBadge').textContent === 2);
+    p.on('dialog', (d) => d.accept());
+    await click(p, 'btnToggleDrawer');
+    await p.locator('[data-open-ove]').first().click();
+    assert.equal(await activeText(p), 'First source line.');
+    // Missing-history states on a fresh cue.
+    assert.equal(await p.locator('#btnOveRestorePrev').isDisabled(), true);
+    assert.equal(await p.locator('#btnOveRevertSource').isDisabled(), true);
+    // One-time retranslation with a different provider+model, approved once.
+    const before = await p.evaluate((sk) => localStorage.getItem(sk), settingsKey);
+    await p.locator('#oveOnceModel').selectOption(`ovh|${ovh}`);
+    await click(p, 'btnOveAiOnce');
+    await check(p, () => document.querySelector('#oveTextInput').value === 'שורת בדיקה בעברית.');
+    assert.equal(calls.length, 1, JSON.stringify(calls.map((q) => [q.host, q.key])));
+    assert.equal(calls[0].host, ovhHost);
+    assert.equal(calls[0].key, undefined);
+    assert.equal(calls[0].payload.translate_these_lines.length, 1);
+    // No global mutation: settings, ranked order and route are untouched.
+    assert.equal(await p.evaluate((sk) => localStorage.getItem(sk), settingsKey), before);
+    assert.equal(await p.locator('#btnOveRevertSource').isDisabled(), false);
+    await shots(p, 'once-retranslation');
+    // Successive edits: manual edit pushes the AI text to previous history.
+    await p.locator('#oveTextInput').fill('עריכה ידנית זמנית');
+    await p.locator('#oveTextInput').press('Tab');
+    assert.equal(await p.locator('#btnOveRestorePrev').isDisabled(), false);
+    await click(p, 'btnOveRestorePrev');
+    assert.equal(await activeText(p), 'שורת בדיקה בעברית.');
+    // Revert all the way to the English source, then restore again.
+    await click(p, 'btnOveRevertSource');
+    assert.equal(await activeText(p), 'First source line.');
+    assert.equal(await p.locator('#btnOveRevertSource').isDisabled(), true);
+    await click(p, 'btnOveRestorePrev');
+    assert.equal(await activeText(p), 'שורת בדיקה בעברית.');
+    // Failure never overwrites the current text.
+    x.setTranslation(() => 500);
+    await click(p, 'btnOveAiOnce');
+    await check(p, () => document.querySelector('#oveAiRunStatus').textContent.length > 0);
+    assert.equal(await activeText(p), 'שורת בדיקה בעברית.');
+    assert.equal(calls.length, 2);
+    console.log('PASS one-time model retranslation, no settings mutation, successive restore/revert, failure keeps text');
+  } finally {
+    await c.close();
+  }
+}
+async function fonts() {
+  const [c, p] = await openContext(true);
+  try {
+    await prepare(p, 'srt');
+    // Template mode (may) without an available Narkisim: the app must say so.
+    await p.locator('#expAssTypography').evaluate((n) => {
+      n.value = 'may';
+      n.dispatchEvent(new Event('change'));
+    });
+    await p.locator('#fileInputSubs').setInputFiles({
+      name: 'hebrew.srt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from(
+        '1\n00:00:01,000 --> 00:00:09,000\nזוהי שורת בדיקה עברית לגופן\n',
+      ),
+    });
+    await check(p, () => +document.querySelector('#cueCountBadge').textContent === 1);
+    await p.locator('#videoPlayer').evaluate((v) => { v.pause(); v.currentTime = 4; });
+    // Availability signal: visible warning while Narkisim is unavailable.
+    await click(p, 'btnOpenExportModal');
+    const avail = p.locator('#assFontAvailability');
+    assert.equal(await avail.isVisible(), true);
+    assert.match(await avail.innerText(), /אינו זמין/);
+    assert.match(await p.locator('#toastContainer').innerText(), /גופן חלופי/);
+    await shots(p, 'font-fallback-signaled');
+    // A user-loaded local font is name-sniffed and registered for playback.
+    await p.locator('#fileAssPreviewFonts').setInputFiles('/usr/share/fonts/truetype/noto/NotoSerifHebrew-Regular.ttf');
+    await check(p, () => document.fonts.check('700 16px "Noto Serif Hebrew"'));
+    assert.match(await p.locator('#assPreviewFontStatus').innerText(), /נטענו 1/);
+    // Still honest about Narkisim itself.
+    assert.match(await p.locator('#assFontAvailability').innerText(), /אינו זמין/);
+    await p.locator('[data-close-modal="exportModal"]').first().click();
+    // Opening the editor forces the DOM overlay renderer even when ASS is ready.
+    await click(p, 'btnToggleDrawer');
+    await p.locator('[data-open-ove]').first().click();
+    await check(p, () => !document.querySelector('#onVideoEditor').classList.contains('hidden'));
+    const style = await p.locator('.sub-live-box').first().evaluate((n) => {
+      const cs = getComputedStyle(n);
+      return { family: cs.fontFamily, weight: cs.fontWeight };
+    });
+    assert.match(style.family, /Narkisim/);
+    assert.equal(style.weight, '800', 'template playback renders bold');
+    // Actual pixels: switch the rendered cue to the loaded family and compare.
+    const crop = p.locator('.sub-live-box').first();
+    const before = await crop.screenshot();
+    await p.locator('.sub-live-box').first().evaluate((n) => {
+      n.style.fontFamily = '"Noto Serif Hebrew", serif';
+    });
+    await p.waitForTimeout(250);
+    const after = await crop.screenshot();
+    assert.notDeepEqual(Buffer.compare(before, after), 0, 'loaded font must change rendered pixels');
+    await shots(p, 'font-loaded-pixels');
+    // And the renderer receives the raw font for the ASS canvas too.
+    await click(p, 'btnOveCancel');
+    await check(p, () => document.querySelector('.JASSUB:not(.ass-hidden) canvas'));
+    await shots(p, 'font-jassub-canvas');
+    console.log('PASS typography: bold template playback, fallback signaled, local font registered for overlay and ASS renderer');
+  } finally {
+    await c.close();
+  }
+}
+const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras').split(
   ',',
 );
 try {
@@ -805,8 +1355,21 @@ try {
       }
     }
   if (tasksToRun.includes('extras')) await extras();
+  if (tasksToRun.includes('hitfill'))
+    for (const mode of ['app', 'native'])
+      for (const kind of ['srt', 'ass']) {
+        const [c, p] = await openContext(mode === 'app');
+        try {
+          await hitfill(p, mode, kind);
+        } finally {
+          await c.close();
+        }
+      }
+  if (tasksToRun.includes('onces')) await onces();
+  if (tasksToRun.includes('fonts')) await fonts();
   if (tasksToRun.includes('keys')) await credentials();
   if (tasksToRun.includes('continuity')) await continuity();
+  if (tasksToRun.includes('multkeys')) await multkeys();
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
