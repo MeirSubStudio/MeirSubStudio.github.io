@@ -382,8 +382,19 @@ function layoutUpperRomaji(doc, romaji, typography) {
   return result;
 }
 
-export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = false, typography = "source", legacyRtl = false, cleanRomaji = false, previewIds } = {}) {
-  if (!doc?.header || !Array.isArray(doc.eventCols)) return exportToAss(cues, globalStyle, { fixRtlMarks, typography, legacyRtl, previewIds });
+// A font override belongs only to the renderer. Respect ASS reset tags and
+// inline changes without touching position, sizing, colour, or animation.
+function applyPreviewFont(body, font) {
+  if (!/^[a-z ]{1,32}$/i.test(font || "")) return body;
+  const tag = `\\fn${font}`;
+  const restyled = body.replace(/\{([^}]*)\}/g, (_, tags) => `{${tags
+    .replace(/\\fn[^\\{}(),]*/gi, () => tag)
+    .replace(/\\r[^\\{}(),]*/gi, (reset) => `${reset}${tag}`)}}`);
+  return `{${tag}}${restyled}`;
+}
+
+export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = false, typography = "source", legacyRtl = false, cleanRomaji = false, previewIds, previewFont } = {}) {
+  if (!doc?.header || !Array.isArray(doc.eventCols)) return exportToAss(cues, globalStyle, { fixRtlMarks, typography, legacyRtl, previewIds, previewFont });
   const mode = assTemplateMode(typography);
   if (legacyRtl) fixRtlMarks = false;
   // Name/Actor is inert libass metadata. Use a private index for playback only; preserve source names on export.
@@ -410,7 +421,7 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
       return `${section.trimEnd()}\nStyle: ${line}\n\n`;
     });
   }
-  const preserved = mode !== "source" || cleanRomaji || legacyRtl ? findPreservedRomaji(cues, { scriptHeight: doc.playResY }) : new Set();
+  const preserved = mode !== "source" || cleanRomaji || legacyRtl || previewFont ? findPreservedRomaji(cues, { scriptHeight: doc.playResY }) : new Set();
   // The karaoke generator precomputes pixel positions using the original font dimensions.
   // Use profile typography for translated text, not for those original rendered fragments.
   const originalStyles = new Set([...preserved].flatMap((cue) => {
@@ -459,6 +470,12 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
     if (!/\{[^}]*\\p[1-9]\d*[^}]*\}/i.test(body)) {
       if (mode === "april" && isHebrewDialogue(currentText)) body = body.replace(/\{[^}]*\}/g, "");
       if (legacyRtl && (edited || !preserved.has(cue))) body = legacyVisualAssText(body);
+    }
+    if (previewIds && previewFont) {
+      const e = assRomajiEvidence(cue, doc.playResY);
+      const keepFont = !edited && (preserved.has(cue) || e.karaoke || e.fx ||
+        /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(currentText) || /\{[^}]*\\p[1-9]\d*[^}]*\}/i.test(body));
+      if (!keepFont) body = applyPreviewFont(body, previewFont);
     }
     const preserveStart = original.start && parseTimeToSec(original.start) === cue.start;
     const preserveEnd = original.end && parseTimeToSec(original.end) === cue.end;
@@ -818,7 +835,7 @@ export function exportToVtt(cues, { useOriginal = false, fixRtlMarks = true } = 
 }
 
 // ייצוא ל-ASS (משמר 100% צבעים, זוויות/הטיה, נטוי, מודגש, גופן ומיקום 9 נקודות)
-export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRtlMarks = true, typography = "source", legacyRtl = false, previewIds } = {}) {
+export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRtlMarks = true, typography = "source", legacyRtl = false, previewIds, previewFont } = {}) {
   const mode = useOriginal ? "source" : assTemplateMode(typography);
   if (legacyRtl) fixRtlMarks = false;
   const font = globalStyle.fontFamily || "Heebo";
@@ -882,7 +899,8 @@ export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRt
       const plain = assPlainText(bidiText, mode === "may");
       const assText = !useOriginal && legacyRtl ? legacyVisualAssText(`${prefix}${plain}`) : `${prefix}${plain}`;
       const name = previewIds ? (/\S/u.test(raw || "") ? previewIds.get(cue) || 0 : 0) : "";
-      return `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},Default,${name},0,0,0,,${assText}`;
+      const body = previewIds && previewFont && !isPreservedRomaji(cue) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(raw || "") ? applyPreviewFont(assText, previewFont) : assText;
+      return `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},Default,${name},0,0,0,,${body}`;
     });
 
   return "\uFEFF" + [applyAssTypography(header.join("\n"), mode, ASS_STYLE_COLUMNS), ...lines].join("\n").replace(/\n/g, "\r\n") + "\r\n";

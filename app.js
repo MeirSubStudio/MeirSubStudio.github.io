@@ -6,7 +6,7 @@ import {
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, planOverlapFixes
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS } from "./translator-engine.js?v=1.8.11";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS } from "./translator-engine.js?v=1.8.12";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -85,6 +85,7 @@ const state = {
   subVisible: true,
   globalStyle: {
     fontFamily: "Heebo",
+    previewFontFamily: "",
     fontSize: 28,
     color: "#ffffff",
     outlineColor: "#000000",
@@ -613,7 +614,7 @@ function maybeWarnFontFallback(templateActive) {
 }
 function syncPreviewFonts() {
   previewFonts = [...state.assFonts, ...localAssFonts];
-  void registerPreviewFontFaces(previewFonts).then(() => { syncFontAvailability(); renderActiveSubtitleOnVideo(); });
+  void registerPreviewFontFaces(previewFonts).then(() => { syncFontAvailability(); syncPlaybackFontStatus(); renderActiveSubtitleOnVideo(); });
 }
 function setPreviewFontStatus(text) {
   const status = $("assPreviewFontStatus");
@@ -633,11 +634,25 @@ function applyLocalPreviewFonts(fonts, note) {
   savePreviewFonts(fonts).catch(() => {});
   renderActiveSubtitleOnVideo();
 }
+const PLAYBACK_FONTS = new Set(["Heebo", "Narkisim", "David", "FrankRuehl", "Rubik", "Assistant", "Arial"]);
+function selectedPlaybackFont() {
+  const font = state.globalStyle.previewFontFamily;
+  return PLAYBACK_FONTS.has(font) ? font : "";
+}
+function syncPlaybackFontStatus() {
+  const name = selectedPlaybackFont();
+  const el = $("playbackFontStatus");
+  const ready = !["Narkisim", "David", "FrankRuehl"].includes(name) ||
+    previewFonts.some((bytes) => sniffFontFamily(bytes)?.toLowerCase() === name.toLowerCase());
+  el.hidden = ready;
+  el.textContent = ready ? "" : `${name} לא נטען ל-ASS: טען גופן בייצוא / MKV`;
+}
 let lastFallback = "", previewTimer = null, assReady = false;
 function selectedAssTypography() { return assTemplateMode($("expAssTypography")?.value); }
 
 function updateAssPreview() {
   const video = $("videoPlayer");
+  const playbackFont = selectedPlaybackFont();
   const newDocument = state.assDoc !== previewSource;
   previewSource = state.assDoc;
   const mode = selectedAssTypography();
@@ -645,8 +660,8 @@ function updateAssPreview() {
     assCueIds = state.cues.map((cue) => cue.id);
     const previewIds = new Map(state.cues.map((cue, index) => [cue, index + 1]));
     assContent = state.assDoc
-      ? exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, cleanRomaji: $("expCleanRomaji").checked, previewIds })
-      : exportToAss(state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, previewIds });
+      ? exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, cleanRomaji: $("expCleanRomaji").checked, previewIds, previewFont: playbackFont })
+      : exportToAss(state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, previewIds, previewFont: playbackFont });
   } else { assContent = null; assCueIds = []; }
   assReady = assPreview.update(assContent, previewFonts, state.subVisible && !state.editingCueId, newDocument, assCueIds);
 }
@@ -713,8 +728,9 @@ function renderActiveSubtitleOnVideo(tick = false) {
       const assStyle = cue.ass?.fields?.[cue.ass.columns.findIndex((k) => k.toLowerCase() === "style")];
       const template = mode !== "source" && !(cue.ass && cue.text === cue.ass.plain &&
         /^\s*fx\s*$/i.test(cue.ass.fields[cue.ass.columns.findIndex((k) => k.toLowerCase() === "effect")] || ""));
-      node.style.fontFamily = `"${String(template ? "Narkisim" : st.fontFamily || gs.fontFamily || "Heebo").replace(/["\\]/g, "")}", sans-serif`;
-      maybeWarnFontFallback(template);
+      const previewFont = !isPreservedRomaji(cue, {scriptHeight: state.assDoc?.playResY}) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(paragraph) && !(cue.ass && cue.text === cue.ass.plain && /\\(?:k[oft]?\d|p[1-9])/i.test(cue.ass.raw || "")) ? selectedPlaybackFont() : "";
+      node.style.fontFamily = `"${String(previewFont || (template ? "Narkisim" : st.fontFamily || gs.fontFamily || "Heebo")).replace(/["\\]/g, "")}", sans-serif`;
+      maybeWarnFontFallback(template && (!previewFont || previewFont === "Narkisim"));
       const designHeight = state.assDoc?.playResY || 1080;
       const displayedHeight = overlay.clientHeight || video.clientHeight || 450;
       node.style.fontSize = `${template ? Math.max(12, Math.round((isSpokenAssStyle(assStyle) ? 66 : mode === "april" ? st.fontSize || 75 : 75) * displayedHeight / designHeight)) : cue.ass && !template && st.fontSize ? Math.max(12, Math.round(st.fontSize * displayedHeight / designHeight)) : Number(gs.fontSize) || 28}px`;
@@ -2720,7 +2736,8 @@ function bindEvents() {
   const syncGlobalStyle = () => {
     const numOrNull = (id) => { const v = Number($(id)?.value); return Number.isFinite(v) ? v : null; };
     state.globalStyle = {
-      fontFamily: $("globalFontSel").value,
+      fontFamily: state.globalStyle.fontFamily,
+      previewFontFamily: $("globalFontSel").value,
       fontSize: Number($("globalFontSize").value) || 28,
       color: $("globalTextColor").value,
       outlineColor: $("globalOutlineColor").value,
@@ -2738,6 +2755,7 @@ function bindEvents() {
     $("globalFontSizeVal").textContent = `${state.globalStyle.fontSize}px`;
     if ($("globalOutlineSizeVal")) $("globalOutlineSizeVal").textContent = String(state.globalStyle.outline ?? "");
     if ($("globalShadowSizeVal")) $("globalShadowSizeVal").textContent = String(state.globalStyle.shadow ?? "");
+    syncPlaybackFontStatus();
     persistAutosave();
     renderActiveSubtitleOnVideo();
   };
@@ -3312,8 +3330,11 @@ function bindEvents() {
           $("mkvMuxStatusLbl").textContent = msg;
         }
       });
-      showToast("🎉 קובץ ה-MKV עם הכתוביות הצמודות הורד בהצלחה!", "success");
+      showToast("🎉 רצועות הכתוביות נבדקו. ההורדה נשלחה לדפדפן.", "success");
     } catch (err) {
+      $("mkvMuxPctLbl").textContent = "";
+      $("mkvMuxFill").style.width = "0%";
+      $("mkvMuxStatusLbl").textContent = "הייצוא לא הושלם";
       showToast(`⚠️ ${err.message || String(err)}`, "error");
     } finally {
       state.isMuxing = false;
@@ -3594,7 +3615,8 @@ function bindEvents() {
 
 function applyGlobalStyleToInputs() {
   const gs = state.globalStyle;
-  $("globalFontSel").value = gs.fontFamily || "Heebo";
+  $("globalFontSel").value = selectedPlaybackFont();
+  syncPlaybackFontStatus();
   $("globalFontSize").value = gs.fontSize || 28;
   $("globalFontSizeVal").textContent = `${gs.fontSize || 28}px`;
   $("globalTextColor").value = gs.color || "#ffffff";

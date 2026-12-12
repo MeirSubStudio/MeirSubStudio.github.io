@@ -62,15 +62,35 @@ async function execChecked(ff, args, message, timeout = 180000) {
   if (await ff.exec(args, timeout) !== 0) throw new Error(message);
 }
 
+let probeSerial = 0;
 async function readProbe(ff, input) {
   // This single-thread core can return -1 even after writing a complete JSON report.
-  const code = await ff.ffprobe(["-v", "error", "-show_streams", "-show_format", "-of", "json", "-o", "/probe.json", input], 20000);
+  const path = `/probe-${++probeSerial}.json`;
+  const code = await ff.ffprobe(["-v", "error", "-show_streams", "-show_format", "-of", "json", "-o", path, input], 20000);
   try {
     if (code !== 0 && code !== -1) throw new Error();
-    const meta = JSON.parse(await ff.readFile("/probe.json", "utf8"));
+    const meta = JSON.parse(await ff.readFile(path, "utf8"));
     if (!Array.isArray(meta.streams) || !meta.streams.length || !meta.format) throw new Error();
     return meta;
   } catch { throw new Error("לא ניתן לקרוא את רצועות הקובץ."); }
+}
+
+async function countSubtitlePackets(ff, input) {
+  const path = `/sub-count-${++probeSerial}.json`;
+  try {
+    const status = await ff.ffprobe(["-v", "error", "-select_streams", "s", "-count_packets", "-show_entries", "stream=index,nb_read_packets", "-of", "json", "-o", path, input], 180000);
+    if (status !== 0 && status !== -1) throw new Error();
+    const result = JSON.parse(await ff.readFile(path, "utf8"));
+    if (!Array.isArray(result.streams)) throw new Error();
+    return result.streams.map((s) => {
+      if (!Number.isInteger(s.index)) throw new Error();
+      const count = s.nb_read_packets === "N/A" || s.nb_read_packets == null ? 0 : Number(s.nb_read_packets);
+      if (!Number.isSafeInteger(count) || count < 0) throw new Error();
+      return count;
+    });
+  } catch {
+    throw new Error("לא ניתן לאמת את רצועות הכתוביות ב-MKV. הקובץ לא הורד; אפשר לנסות איחוד מקומי עם FFmpeg.");
+  } finally { await ff.deleteFile(path).catch(() => {}); }
 }
 
 export async function probeMediaTracks(file, signal) {
@@ -162,6 +182,10 @@ export async function muxMkvInBrowser({
   return withMediaFile(videoFile, onProgress, async (ff, inVidName) => {
   const vExt = (videoFile.name.split(".").pop() || "mkv").toLowerCase();
 
+  const meta = await readProbe(ff, inVidName);
+  const originalSubs = meta.streams.filter((t) => t.codec_type === "subtitle");
+  const originalAudio = meta.streams.filter((t) => t.codec_type === "audio");
+  const convertOriginal = /^(mp4|m4v|mov)$/.test(vExt);
   const enc = new TextEncoder();
   const subFiles = [];
   const mainSubName = `sub_he.${mainSubExt}`;
@@ -180,48 +204,61 @@ export async function muxMkvInBrowser({
     subFiles.push({ id: tr.id, file: fName, lang: tr.lang || "und", title: tr.title || tr.name });
   }
 
+  onProgress?.(10, "בודק את רצועות הכתוביות לפני האיחוד...");
+  for (const sub of subFiles) {
+    const counts = await countSubtitlePackets(ff, sub.file);
+    if (counts.length !== 1 || !counts[0]) throw new Error(`אין שורות כתובית תקינות ברצועה: ${sub.title || sub.lang}`);
+    sub.expected = counts[0];
+  }
+  const originalCounts = originalSubs.length && !convertOriginal ? await countSubtitlePackets(ff, inVidName) : [];
   const args = ["-i", inVidName];
   subFiles.forEach((sf) => args.push("-i", sf.file));
 
   // מיפוי מפורש ובטוח: וידאו + שמע + הכתוביות החדשות ראשונות (אינדקס 0,1...) + כתוביות קיימות
   args.push("-map", "0:v", "-map", "0:a?");
-  subFiles.forEach((_, idx) => args.push("-map", String(idx + 1)));
+  subFiles.forEach((_, idx) => args.push("-map", `${idx + 1}:s:0`));
   args.push("-map", "0:s?", "-map", "0:t?");
 
   args.push("-c:v", "copy", "-c:a", "copy", "-c:t", "copy");
-  args.push("-c:s", /^(mp4|m4v|mov)$/.test(vExt) ? "srt" : "copy");
+  args.push("-c:s", convertOriginal ? "srt" : "copy");
   subFiles.forEach((sf, idx) => args.push(`-c:s:${idx}`, /\.(ass|ssa)$/.test(sf.file) ? "ass" : "srt"));
 
-  // איפוס גלובלי של דגל ברירת מחדל לכל רצועות הכתוביות והגדרה מדויקת של השפה שנבחרה
-  args.push("-disposition:s", "-default");
+  // Per-stream flags preserve forced/default semantics without guessing from UI state.
+  const desired = subFiles.findIndex((sub) => sub.id === defaultSubChoice);
+  const exIdx = Number(defaultSubChoice.match(/^existing_sub_(\d+)$/)?.[1]);
+  const selected = desired >= 0 ? desired : exIdx < originalSubs.length ? subFiles.length + exIdx : 0;
   subFiles.forEach((sf, idx) => {
     args.push(`-metadata:s:s:${idx}`, `language=${sf.lang}`);
-    args.push(`-metadata:s:s:${idx}`, `title=${sf.title}`);
-    if (defaultSubChoice === sf.id) args.push(`-disposition:s:${idx}`, "+default");
+    args.push(`-metadata:s:s:${idx}`, `title=${sf.title || sf.lang}`);
   });
-  const exIdx = Number(defaultSubChoice.match(/^existing_sub_(\d+)$/)?.[1]);
-  if (exIdx < existingTracks.filter((t) => t.type === 17).length) {
-    args.push(`-disposition:s:${subFiles.length + exIdx}`, "+default");
+  for (let idx = 0; idx < subFiles.length + originalSubs.length; idx++) {
+    args.push(`-disposition:s:${idx}`, idx === selected ? "+default" : "-default");
   }
-
-  // בחירת שפת שמע ברירת מחדל אם נבחרה
-  const existingAudios = existingTracks.filter((t) => t.type === 2);
-  if (defaultAudioChoice.startsWith("existing_audio_") && existingAudios.length > 0) {
-    const targetAIdx = Number(defaultAudioChoice.replace("existing_audio_", ""));
-    existingAudios.forEach((_, aIdx) => {
-      args.push(`-disposition:a:${aIdx}`, aIdx === targetAIdx ? "+default" : "-default");
-    });
-  }
+  const audioIndex = Number(defaultAudioChoice.match(/^existing_audio_(\d+)$/)?.[1]);
+  if (audioIndex < originalAudio.length) originalAudio.forEach((_, idx) => {
+    args.push(`-disposition:a:${idx}`, idx === audioIndex ? "+default" : "-default");
+  });
 
   const outName = "output.mkv";
   args.push("-y", outName);
 
   await execChecked(ff, args, "ייצוא MKV נכשל. בדוק שהפורמטים נתמכים או השתמש באיחוד במחשב.");
+  onProgress?.(96, "בודק את רצועות הכתוביות בקובץ שנוצר...");
+  const outputCounts = await countSubtitlePackets(ff, outName);
+  if (outputCounts.length !== subFiles.length + originalSubs.length) {
+    throw new Error(`בקובץ נוצרו ${outputCounts.length} רצועות כתוביות במקום ${subFiles.length + originalSubs.length}. הקובץ לא הורד.`);
+  }
+  const expectations = [...subFiles.map((s) => s.expected), ...originalCounts];
+  const mismatch = expectations.findIndex((expected, idx) => outputCounts[idx] !== expected);
+  if (mismatch >= 0) {
+    const title = subFiles[mismatch]?.title || originalSubs[mismatch - subFiles.length]?.tags?.title || String(mismatch + 1);
+    throw new Error(`ברצועה ${title} נמצאו ${outputCounts[mismatch]} שורות/מנות במקום ${expectations[mismatch]}. הקובץ לא הורד.`);
+  }
   onProgress?.(99, "מכין הורדה...");
   const outData = await ff.readFile(outName);
   if (!outData.byteLength) throw new Error("קובץ ה-MKV שנוצר ריק.");
   triggerBlobDownload(new Blob([outData], { type: "video/x-matroska" }), `${outputBaseName}.mkv`, "video/x-matroska");
-  onProgress?.(100, "הסתיים בהצלחה!");
+  onProgress?.(100, `אומתו ${outputCounts.length} רצועות כתוביות. ההורדה נשלחה לדפדפן.`);
   });
 }
 

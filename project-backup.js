@@ -127,6 +127,7 @@ export function readProjectBackup(p) {
     const v = numField(global[key], lo, hi);
     if (v !== undefined) globalStyle[key] = v;
   }
+  if (["Heebo", "Narkisim", "David", "FrankRuehl", "Rubik", "Assistant", "Arial"].includes(global.previewFontFamily)) globalStyle.previewFontFamily = global.previewFontFamily;
   if (Number.isInteger(global.align) && global.align >= 1 && global.align <= 9) globalStyle.align = global.align;
   return {
     version: p.version,

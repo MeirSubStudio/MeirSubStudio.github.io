@@ -785,7 +785,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.11'),
+        k.endsWith(':v1.8.12'),
       ),
     );
     await cc.unrouteAll();
@@ -797,7 +797,7 @@ async function extras() {
         typeof document.querySelector('#btnOpenAiModal').onclick === 'function',
     );
     await click(pp, 'btnOpenAiModal');
-    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.11/);
+    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.12/);
     console.log(
       'PASS ordinary transparent padding miss, Escape close, installed service worker and offline reload',
     );
