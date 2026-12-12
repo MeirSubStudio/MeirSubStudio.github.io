@@ -6,7 +6,7 @@ import {
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit,
   looksUntranslatedEnglish, looksLikeRomaji, planOverlapFixes
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, fetchProviderModels } from "./translator-engine.js?v=1.8.2";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, fetchProviderModels } from "./translator-engine.js?v=1.8.3";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -21,6 +21,18 @@ import { createAssPreview } from "./ass-preview.js";
 import { readProjectBackup, encodeBackupFonts, MAX_PROJECT_SIZE } from "./project-backup.js";
 import { bindMediaControls, japaneseAudioIndex } from "./media-controls.js";
 import { applyAiTranslation, hasAiTranslation, removeAiTranslation, setManualCueText } from "./ai-cue-history.js";
+
+// ברירת המחדל של תיבת "הוראות למודל לפני התרגום". ניתנת לעריכה מלאה בחלון תרגום AI.
+const DEFAULT_AI_CUSTOM_INSTRUCTIONS = [
+  "- תרגם את הכוונה, לא מילה במילה: עברית ישראלית טבעית וקולחת. אם תרגום ישיר נשמע מסורבל, שכתב את המשפט כך שיישמע טבעי תוך שמירה על המשמעות.",
+  "- בדוק מגדר של דובר ומאזין לפי ההקשר (כמה שורות אחורה וקדימה) לפני בחירת את/אתה, פעלים וכינויים. אל תנחש מגדר בלי ראיה.",
+  "- התאם את הניב לדמות: מתבגר מדבר בסלנג קל, דמות אימהית בחום, דמות צונדרה בחדות ובקיצור.",
+  "- כיבודים יפניים נשמרים עם מקף: מאסאטו-קון, אמא-סאמה, סמית'-סאן.",
+  "- מונחי גיימינג ו-RPG: Party = קבוצה (לא מפלגה), Skill = יכולת (לא מיומנות), Buff = באף.",
+  "- אל תקצץ: תרגם את כל תוכן השורה, בלי סיכום ובלי השמטה של קריאות ביניים, הערות או חלקי משפט.",
+  "- כתיב ושמות קבועים: אמא (לא אימא). שמור על תעתיק עקבי של שמות לאורך כל הפרויקט.",
+  "- שירי פתיחה וסיום (OP/ED) שמופיעים באצווה: תרגם את כל המילים בעברית פיוטית וקצבית, אל תדלג עליהן."
+].join("\n");
 
 const AUTOSAVE_KEY = "meir_substudio_autosave_v1";
 const VIDEO_POSITION_KEY = "meir_substudio_position_v1";
@@ -170,6 +182,7 @@ function buildSessionSnapshot() {
       title: $("aiContextTitle")?.value || "",
       genre: $("aiContextGenre")?.value || "natural",
       glossary: $("aiGlossaryInput")?.value || "",
+      customInstructions: $("aiCustomInstructions")?.value || "",
       criticPass: $("aiCheckCriticPass")?.checked !== false,
       nikud: Boolean($("aiCheckNikud")?.checked),
       onlyUntranslated: $("aiCheckOnlyUntranslated")?.checked !== false,
@@ -234,6 +247,8 @@ async function loadAutosave() {
       if ($("aiContextTitle")) $("aiContextTitle").value = snap.aiContext.title || "";
       if ($("aiContextGenre")) $("aiContextGenre").value = snap.aiContext.genre || "natural";
       if ($("aiGlossaryInput")) $("aiGlossaryInput").value = snap.aiContext.glossary || "";
+      // גיבוי ישן בלי השדה מקבל את ברירת המחדל; ערך ריק שנשמר במפורש נשמר כפי שהוא.
+      if ($("aiCustomInstructions")) $("aiCustomInstructions").value = snap.aiContext.customInstructions ?? DEFAULT_AI_CUSTOM_INSTRUCTIONS;
       if ($("aiCheckCriticPass")) $("aiCheckCriticPass").checked = snap.aiContext.criticPass !== false;
       if ($("aiCheckNikud")) $("aiCheckNikud").checked = Boolean(snap.aiContext.nikud);
       if ($("aiCheckOnlyUntranslated")) $("aiCheckOnlyUntranslated").checked = snap.aiContext.onlyUntranslated !== false;
@@ -1048,6 +1063,7 @@ function getCurrentAiTranslateOpts() {
     title: $("aiContextTitle")?.value.trim() || "",
     genre: $("aiContextGenre")?.value || "natural",
     glossary: $("aiGlossaryInput")?.value.trim() || "",
+    customInstructions: $("aiCustomInstructions")?.value.trim() || "",
     criticPass: $("aiCheckCriticPass")?.checked !== false,
     nikud: Boolean($("aiCheckNikud")?.checked),
     onlyUntranslated: $("aiCheckOnlyUntranslated")?.checked !== false,
@@ -1343,7 +1359,7 @@ async function runBatchAiTranslation() {
   const otherClouds = plan.filter((s) => !s.skipped && s.provider !== "local" && s.provider !== opts.provider).map((s) => s.provider);
   const approvedClouds = new Set();
   if (otherClouds.length) {
-    if (confirm(`אם ${AI_LABELS[opts.provider]} לא זמין, לאפשר בהרצה הזו בלבד שליחת כתוביות, שורות סמוכות, שם היצירה והמילון גם אל ${otherClouds.map((p) => AI_LABELS[p]).join(", ")}? ביטול ישאיר את התרגום אצל הספק שבחרת ובגיבוי מקומי, אם סימנת אותו.`)) {
+    if (confirm(`אם ${AI_LABELS[opts.provider]} לא זמין, לאפשר בהרצה הזו בלבד שליחת כתוביות, שורות סמוכות, שם היצירה, המילון וההוראות גם אל ${otherClouds.map((p) => AI_LABELS[p]).join(", ")}? ביטול ישאיר את התרגום אצל הספק שבחרת ובגיבוי מקומי, אם סימנת אותו.`)) {
       otherClouds.forEach((p) => approvedClouds.add(p));
     } else plan = buildTranslationPlan(settings, { ...planOpts, crossCloud: false });
   }
@@ -2062,7 +2078,7 @@ function bindEvents() {
   $("btnCloseDrawer").onclick = () => { setDrawerOpen(false); persistAutosave(false); };
 
   // שמירה אוטומטית של כל שדות ההקשר, מילון ה-AI ושם הקובץ לייצוא
-  ["aiContextTitle", "aiContextGenre", "aiGlossaryInput", "aiCheckCriticPass", "aiCheckNikud", "aiCheckOnlyUntranslated", "aiCheckAutoRtl", "aiBatchSize", "expBaseName", "playbackRateSel"].forEach((id) => {
+  ["aiContextTitle", "aiContextGenre", "aiGlossaryInput", "aiCustomInstructions", "aiCheckCriticPass", "aiCheckNikud", "aiCheckOnlyUntranslated", "aiCheckAutoRtl", "aiBatchSize", "expBaseName", "playbackRateSel"].forEach((id) => {
     $(id)?.addEventListener("input", () => persistAutosave(false));
     $(id)?.addEventListener("change", () => persistAutosave(false));
   });
@@ -2467,6 +2483,13 @@ function bindEvents() {
     if (confirm("להסיר את העותק וקישור הווידאו השמורים? הכתוביות והקובץ המקורי לא יימחקו.")) await forgetVideoSource();
   };
 
+  $("btnAiDefaultInstructions").onclick = () => {
+    if (!confirm("להחזיר את הוראות ברירת המחדל? ההוראות שכתבת יוחלפו.")) return;
+    if ($("aiCustomInstructions")) $("aiCustomInstructions").value = DEFAULT_AI_CUSTOM_INSTRUCTIONS;
+    persistAutosave(true);
+    showToast("↩️ הוראות התרגום שוחזרו לברירת המחדל", "info");
+  };
+
   $("btnClearAiGlossary").onclick = () => {
     if (!confirm("למחוק רק את שם הסרט ומילון הדמויות של ה-AI? (הכתוביות נשארות שמורות)")) return;
     if ($("aiContextTitle")) $("aiContextTitle").value = "";
@@ -2582,6 +2605,8 @@ function bindEvents() {
       $("aiContextTitle").value = parsed.aiContext.title;
       $("aiContextGenre").value = parsed.aiContext.genre;
       $("aiGlossaryInput").value = parsed.aiContext.glossary;
+      // גיבוי ישן בלי הוראות מקבל את ברירת המחדל החדשה.
+      if ($("aiCustomInstructions")) $("aiCustomInstructions").value = parsed.aiContext.customInstructions || DEFAULT_AI_CUSTOM_INSTRUCTIONS;
       $("aiCheckCriticPass").checked = parsed.aiContext.criticPass;
       $("aiCheckNikud").checked = parsed.aiContext.nikud;
       $("aiCheckOnlyUntranslated").checked = parsed.aiContext.onlyUntranslated;
@@ -2712,6 +2737,7 @@ function applyGlobalStyleToInputs() {
     badge.textContent = isPersisted ? "🔒 זיכרון קבוע מאושר" : "💾 זיכרון מקומי פעיל";
   }
 
+  if ($("aiCustomInstructions") && !$("aiCustomInstructions").value.trim()) $("aiCustomInstructions").value = DEFAULT_AI_CUSTOM_INSTRUCTIONS;
   await loadAutosave();
   applyGlobalStyleToInputs();
 

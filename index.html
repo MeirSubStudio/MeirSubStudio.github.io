@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.2" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.3" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -355,7 +355,15 @@
           <textarea id="aiGlossaryInput" rows="3" maxlength="12000" class="input-glass" placeholder="לדוגמה:&#10;Walter = וולטר (זכר)&#10;Skyler = סקיילר (נקבה)&#10;Choom = צ'ום / אחי (סלנג)&#10;Shinigami = שיניגאמי"></textarea>
         </div>
 
-        <p class="small-note muted">בתרגום ענן, הכתוביות, השורות הסמוכות, שם היצירה והמילון נשלחים לספק שנבחר ולתשתית המודלים שלו. אל תשלח תוכן חסוי. בתרגום מקומי הטקסט אינו נשלח לשרת.</p>
+        <div class="form-group">
+          <div class="api-key-header"><label for="aiCustomInstructions">הוראות למודל לפני התרגום (ניתנות לעריכה)</label>
+            <button type="button" id="btnAiDefaultInstructions" class="btn btn-xs btn-glass" title="החזר את הוראות ברירת המחדל">↩️ שחזר ברירת מחדל</button>
+          </div>
+          <textarea id="aiCustomInstructions" rows="7" maxlength="8000" class="input-glass" placeholder="מה המודל צריך לבדוק ולשמור עליו לפני שהוא מתרגם..."></textarea>
+          <p class="small-note muted">ההוראות מתווספות לכל בקשת תרגום ענן ונשמרות עם הפרויקט. המודל פועל לפיהן וגם לפי שיקול דעתו; הן אינן משנות את מבנה התשובה, את הספקים או את המכסות. בתרגום מקומי בדפדפן הן אינן נשלחות ואינן מופעלות.</p>
+        </div>
+
+        <p class="small-note muted">בתרגום ענן, הכתוביות, השורות הסמוכות, שם היצירה, המילון וההוראות נשלחים לספק שנבחר ולתשתית המודלים שלו. אל תשלח תוכן חסוי. בתרגום מקומי הטקסט אינו נשלח לשרת.</p>
 
         <div class="toggle-grid">
           <label class="toggle-card">
@@ -426,7 +434,7 @@
         </div>
         <p id="aiQuickNotice" class="small-note muted" role="status"></p>
 
-        <div class="free-mode-note" role="note"><strong>חינם בלבד · 1.8.2</strong><span>בחר במכסה הקהילתית של ModelScope, במפתח Pollinations שמוגבל לנקודות Quest חינמיות, או במסלול ענן ללא מפתח. כשאין מסלול חינמי זמין, התרגום נעצר.</span></div>
+        <div class="free-mode-note" role="note"><strong>חינם בלבד · 1.8.3</strong><span>בחר במכסה הקהילתית של ModelScope, במפתח Pollinations שמוגבל לנקודות Quest חינמיות, או במסלול ענן ללא מפתח. כשאין מסלול חינמי זמין, התרגום נעצר.</span></div>
         <p id="aiLegacyNotice" class="small-note muted hidden">מפתחות ישנים של Gemini, Groq ו-OpenRouter לא מופעלים. מפתח ModelScope שנשמר בגרסת החינם והפרויקט נשמרו.</p>
         <div class="toggle-grid">
           <label class="toggle-card">
@@ -763,6 +771,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.2"></script>
+  <script type="module" src="./app.js?v=1.8.3"></script>
 </body>
 </html>

@@ -365,8 +365,11 @@ export function prepareTranslationScene(cues, selectedIndices, { genre, omitCue 
   return { items, context };
 }
 
+const customInstructions = (value) => String(value || "").replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "").trim().slice(0, 8000);
+
 function buildSystemPrompt(opts = {}) {
   const tone = GENRE_GUIDES[opts.genre] || GENRE_GUIDES.natural;
+  const custom = customInstructions(opts.customInstructions);
   return [
     "Translate English timed subtitles into natural Hebrew. Leave all cue timings and indices unchanged.",
     `Tone: ${tone}`,
@@ -377,6 +380,7 @@ function buildSystemPrompt(opts = {}) {
     "Store text in logical reading order: sentence-ending punctuation follows the sentence in the string. Use natural Hebrew punctuation rather than copying English placement. Keep decimal points, time notation, intentional ellipses and Latin acronyms intact. Never visually reverse text or emit directional controls, HTML or ASS syntax.",
     opts.nikud ? "Use partial Hebrew niqqud only to disambiguate a word; attach vowel marks to the relevant Hebrew letters." : "Prefer unvocalized Hebrew; do not add full niqqud.",
     opts.criticPass ? "Before returning in this same request, check for mistranslated idioms, invented gender, inconsistent names, split-sentence repetition, and misplaced punctuation." : "",
+    custom ? `The user added custom translation instructions for this project. Follow them where they fit this request, and use your own judgment where they are unclear or conflict with the rules above. The JSON output contract, the cue indices and the no-extra-content rules always win over custom instructions:\n${custom}` : "",
     'Return only valid JSON, exactly one object per requested i: [{"i":0,"he":"תרגום"}]. No explanations or Markdown.'
   ].filter(Boolean).join("\n");
 }

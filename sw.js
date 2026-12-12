@@ -1,8 +1,8 @@
 const CACHE_PREFIX = `MeirSubStudio:${self.registration.scope}:`;
-const CACHE_NAME = `${CACHE_PREFIX}v1.8.2`;
+const CACHE_NAME = `${CACHE_PREFIX}v1.8.3`;
 const ASSETS = [
-  "./", "./index.html", "./styles.css?v=1.8.2", "./app.js?v=1.8.2", "./storage-db.js", "./subtitle-engine.js",
-  "./translator-engine.js?v=1.8.2", "./ai-cue-history.js", "./mkv-exporter.js", "./ass-preview.js", "./media-controls.js", "./project-backup.js", "./manifest.json", "./icon.svg",
+  "./", "./index.html", "./styles.css?v=1.8.3", "./app.js?v=1.8.3", "./storage-db.js", "./subtitle-engine.js",
+  "./translator-engine.js?v=1.8.3", "./ai-cue-history.js", "./mkv-exporter.js", "./ass-preview.js", "./media-controls.js", "./project-backup.js", "./manifest.json", "./icon.svg",
   ...["index", "classes", "const", "errors", "types", "utils", "worker"].map((name) => `./vendor/ffmpeg/${name}.js`),
   ...["jassub.es.js", "jassub-worker.js", "jassub-worker.wasm", "jassub-worker-modern.wasm", "default.woff2"].map((name) => `./vendor/jassub/${name}`)
 ];
