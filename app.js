@@ -4,9 +4,9 @@ import {
   fixHebrewTypography, smartWrapHebrew,
   exportToSrt, exportToAss, exportToVtt,
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit,
-  looksUntranslatedEnglish, looksLikeRomaji, planOverlapFixes
+  looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, planOverlapFixes
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels } from "./translator-engine.js?v=1.8.5";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels } from "./translator-engine.js?v=1.8.7";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -36,14 +36,17 @@ const V183_AI_DEFAULT = [
 ].join("\n");
 const ASS_TEMPLATE_KEY = "meir_substudio_ass_typography_v184";
 const ASS_LEGACY_RTL_KEY = "meir_substudio_ass_legacy_visual_rtl_v184";
+const OLD_ENGLISH_LYRIC_RULE = "Translate all requested OP/ED lyrics in rhythmic, poetic Hebrew and keep all meaning.";
+const ENGLISH_LYRIC_RULE = "Translate requested English OP/ED lyrics in rhythmic, poetic Hebrew. Leave romanized Japanese phrases as written.";
 const DEFAULT_AI_CUSTOM_INSTRUCTIONS = [
-  "Translate every requested cue into fluent, natural Israeli Hebrew. Translate intent, humor and idioms, not words. Match the speaker's age, relationship, register and emotion; do not add facts, cut clauses or lose interjections. Translate all requested OP/ED lyrics in rhythmic, poetic Hebrew and keep all meaning.",
+  "Translate every requested cue into fluent, natural Israeli Hebrew. Translate intent, humor and idioms, not words. Match the speaker's age, relationship, register and emotion; do not add facts, cut clauses or lose interjections. " + ENGLISH_LYRIC_RULE,
   "Read the surrounding 3–4 cues in both directions when available. Track who is speaking and who is addressed; inflect Hebrew verbs, pronouns and adjectives for the evidenced gender and number. Use natural neutral phrasing rather than guessing. In the relevant story only: Masato is male; Mamako, Wise, Medhi and Shirase are female. Use the Hebrew grammatical gender for creatures and objects. Use masculine plural when the dialogue expressly addresses a mixed group.",
   "Use consistent phonetic spellings and preserve Japanese honorifics with a hyphen (-san, -sama, -kun). For the relevant names and senses: Mom/Mother = אמא, Masato = מאסאטו, Mamako = מאמאקו, Medhi = מדהי, Wise = ווייז; salesman = סוכן מכירות; traveling merchant = סוחר נוסע or סוכן נוסע; RPG party = קבוצה or פארטי, never מפלגה; skill = יכולת and buff = באף. Use the project glossary where it resolves the context.",
   "Keep all cue indices and meaning in their own cues; never merge or invent timed cues. Keep intended line breaks and clearly distinct speaker turns. Prefer logical Hebrew and normal punctuation; keep apostrophes inside words, decimal/thousands punctuation, internal commas, clocks and Latin acronyms. Preserve Hebrew prefixes on retained foreign words. Do not move punctuation across line breaks. Use a speaker dash only when needed to distinguish turns.",
   "Return only the requested Hebrew JSON, without citations, commentary, format tags, code fences or visual reversal. SubStudio handles ASS formatting: May uses Narkisim 66 for spoken styles and 75 for special styles, preserving other style fields; April is an alternative with bold and outline 3. The app preserves timestamps, merges untimed continuations into the preceding cue, and applies optional legacy RTL only when exporting. Do not put those changes in the returned text."
 ].join("\n\n");
-const migrateInstructions = (value) => value == null || value === V183_AI_DEFAULT ? DEFAULT_AI_CUSTOM_INSTRUCTIONS : value;
+const migrateInstructions = (value) => value == null || value === V183_AI_DEFAULT || value === DEFAULT_AI_CUSTOM_INSTRUCTIONS.replace(ENGLISH_LYRIC_RULE, OLD_ENGLISH_LYRIC_RULE)
+  ? DEFAULT_AI_CUSTOM_INSTRUCTIONS : value;
 
 
 const AUTOSAVE_KEY = "meir_substudio_autosave_v1";
@@ -102,7 +105,7 @@ const state = {
 // 🔔 התראות, Undo/Redo ושמירה אוטומטית
 // =========================================================================
 function showToast(msg, type = "info") {
-  const host = $("toastContainer");
+  const host = $("fullscreenSubtitleDialog").open ? $("fullscreenEditorToasts") : $("toastContainer");
   const el = document.createElement("div");
   el.className = `toast toast-${type}`;
   el.textContent = msg;
@@ -122,6 +125,7 @@ function restoreUndo(entry) {
   state.cues = JSON.parse(entry.cues);
   state.assDoc = entry.assDoc;
   state.assFonts = entry.assFonts;
+  syncPreviewFonts();
 }
 function pushUndo() {
   state.undoStack.push(makeUndo());
@@ -199,7 +203,6 @@ function buildSessionSnapshot() {
       nikud: Boolean($("aiCheckNikud")?.checked),
       onlyUntranslated: $("aiCheckOnlyUntranslated")?.checked !== false,
       autoRtl: $("aiCheckAutoRtl")?.checked !== false,
-      romajiSkip: ["top", "all", "off"].includes($("aiRomajiSkip")?.value) ? $("aiRomajiSkip").value : "top",
       batchSize: $("aiBatchSize")?.value || "35"
     }
   };
@@ -265,7 +268,6 @@ async function loadAutosave() {
       if ($("aiCheckNikud")) $("aiCheckNikud").checked = Boolean(snap.aiContext.nikud);
       if ($("aiCheckOnlyUntranslated")) $("aiCheckOnlyUntranslated").checked = snap.aiContext.onlyUntranslated !== false;
       if ($("aiCheckAutoRtl")) $("aiCheckAutoRtl").checked = snap.aiContext.autoRtl !== false;
-      if ($("aiRomajiSkip") && ["top", "all", "off"].includes(snap.aiContext.romajiSkip)) $("aiRomajiSkip").value = snap.aiContext.romajiSkip;
       // העדפת הגיבוי נטענת רק מההגדרות המקומיות, לעולם לא מגיבוי פרויקט.
       if ($("aiBatchSize")) $("aiBatchSize").value = String(snap.aiContext.batchSize || "35");
     }
@@ -452,6 +454,7 @@ function updateVideoTrackSummary(tracks) {
 function restoreAssSource(snapshot = {}) {
   state.assDoc = snapshot.assDoc?.header && Array.isArray(snapshot.assDoc.eventCols) ? snapshot.assDoc : null;
   state.assFonts = Array.isArray(snapshot.assFonts) ? snapshot.assFonts.filter((font) => font instanceof Uint8Array) : [];
+  syncPreviewFonts();
 }
 
 let subLoadRevision = 0;
@@ -484,6 +487,7 @@ async function loadSubtitleFile(file, fonts = [], isCurrent = () => true) {
     state.editorDrafts.clear();
     state.assDoc = ass ? { header: ass.header, eventCols: ass.eventCols, playResY: ass.playResY } : null;
     state.assFonts = ass ? fonts : [];
+    syncPreviewFonts();
     state.subFileName = file.name;
     if (!state.videoFile) {
       $("expBaseName").value = file.name.replace(/\.[^.]+$/, "") + "_HE";
@@ -511,6 +515,8 @@ function findCueAtTime(t) {
 }
 
 let mediaControls, assPreview, previewSource, assContent = null;
+let localAssFonts = [], previewFonts = [];
+function syncPreviewFonts() { previewFonts = [...state.assFonts, ...localAssFonts]; }
 let lastFallback = "", previewTimer = null, assReady = false;
 function selectedAssTypography() { return assTemplateMode($("expAssTypography")?.value); }
 
@@ -518,10 +524,13 @@ function updateAssPreview() {
   const video = $("videoPlayer");
   const newDocument = state.assDoc !== previewSource;
   previewSource = state.assDoc;
-  if (state.assDoc && state.cues.length && state.videoFile && video.videoWidth) {
-    assContent = exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: true, typography: selectedAssTypography() });
+  const mode = selectedAssTypography();
+  if (state.cues.length && state.videoFile && video.videoWidth && (state.assDoc || mode !== "source")) {
+    assContent = state.assDoc
+      ? exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, cleanRomaji: $("expCleanRomaji").checked })
+      : exportToAss(state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode });
   } else assContent = null;
-  assReady = assPreview.update(assContent, state.assFonts, state.subVisible && !state.editingCueId, newDocument);
+  assReady = assPreview.update(assContent, previewFonts, state.subVisible && !state.editingCueId, newDocument);
 }
 
 function renderActiveSubtitleOnVideo(tick = false) {
@@ -530,7 +539,7 @@ function renderActiveSubtitleOnVideo(tick = false) {
   if (!tick) {
     clearTimeout(previewTimer);
     // Avoid recompiling a long ASS script for every key stroke.
-    if (state.assDoc && !state.editingCueId && state.subVisible && state.assDoc === previewSource && assReady) {
+    if (!state.editingCueId && state.subVisible && state.assDoc === previewSource && assReady) {
       previewTimer = setTimeout(() => { updateAssPreview(); paintCaptions(); }, 80);
     } else updateAssPreview();
   }
@@ -543,7 +552,7 @@ function renderActiveSubtitleOnVideo(tick = false) {
       : state.cues.filter((c) => c.start <= now && now < c.end && (c.text || c.original));
     const prevActive = state.activeCueId;
     state.activeCueId = (active.find((c) => Number(c.style?.align || 2) <= 3) || active[0])?.id || null;
-    if (prevActive !== state.activeCueId && state.drawerOpen) highlightActiveDrawerCue();
+    if (prevActive !== state.activeCueId && drawerVisible()) highlightActiveDrawerCue();
     if (assReady && !state.editingCueId && state.subVisible) {
       box.classList.add("hidden");
       lastFallback = "";
@@ -583,11 +592,12 @@ function renderActiveSubtitleOnVideo(tick = false) {
       });
       const mode = selectedAssTypography();
       const assStyle = cue.ass?.fields?.[cue.ass.columns.findIndex((k) => k.toLowerCase() === "style")];
-      const template = mode !== "source";
+      const template = mode !== "source" && !(cue.ass && cue.text === cue.ass.plain &&
+        /^\s*fx\s*$/i.test(cue.ass.fields[cue.ass.columns.findIndex((k) => k.toLowerCase() === "effect")] || ""));
       node.style.fontFamily = `"${String(template ? "Narkisim" : st.fontFamily || gs.fontFamily || "Heebo").replace(/["\\]/g, "")}", sans-serif`;
       const designHeight = state.assDoc?.playResY || 1080;
-      const displayedHeight = video.clientHeight || box.clientHeight || 450;
-      node.style.fontSize = `${template ? Math.max(12, Math.round((isSpokenAssStyle(assStyle) ? 66 : mode === "april" ? st.fontSize || 75 : 75) * displayedHeight / designHeight)) : Number(gs.fontSize) || 28}px`;
+      const displayedHeight = overlay.clientHeight || video.clientHeight || 450;
+      node.style.fontSize = `${template ? Math.max(12, Math.round((isSpokenAssStyle(assStyle) ? 66 : mode === "april" ? st.fontSize || 75 : 75) * displayedHeight / designHeight)) : cue.ass && !template && st.fontSize ? Math.max(12, Math.round(st.fontSize * displayedHeight / designHeight)) : Number(gs.fontSize) || 28}px`;
       node.style.color = st.color || gs.color || "#ffffff";
       node.style.fontWeight = (mode === "april" || st.bold || gs.bold) ? "800" : "600";
       node.style.fontStyle = (st.italic || gs.italic) ? "italic" : "normal";
@@ -625,8 +635,6 @@ function openOnVideoEditor(cueId = null) {
     cue = addCueAtCurrentTime(false);
   }
 
-  // Explicit editing shortcuts or buttons can also reveal the fullscreen panel.
-  if ($("playerShell").classList.contains("is-full-view") && !$("playerShell").classList.contains("fullscreen-subtitles-open")) $("btnFullscreenSubtitles").click();
   state.wasPlayingBeforeEdit = !video.paused;
   if (!video.paused) video.pause();
 
@@ -663,17 +671,18 @@ function openOnVideoEditor(cueId = null) {
 
   updateOveCps(cue);
   $("onVideoEditor").classList.remove("hidden");
+  $("fullscreenCueHint").hidden = true;
   renderActiveSubtitleOnVideo();
-  setTimeout(() => $("oveTextInput").focus(), 30);
+  setTimeout(() => { if (state.editingCueId === cue.id) $("oveTextInput").focus(); }, 30);
 }
 
 function getQaOptions() {
-  return { genre: $("aiContextGenre")?.value || "natural", romajiSkip: $("aiRomajiSkip")?.value || "top" };
+  return { genre: $("aiContextGenre")?.value || "natural", scriptHeight: state.assDoc?.playResY };
 }
 function readingForCue(cue) {
   const qa = getQaOptions();
   const metrics = cueReadingMetrics(cue.text, cue.end - cue.start, qa.genre);
-  return { ...metrics, fast: !isPreservedRomaji(cue, qa.romajiSkip) && metrics.cps > metrics.maxCps };
+  return { ...metrics, fast: !isPreservedRomaji(cue, qa) && metrics.cps > metrics.maxCps };
 }
 function updateOveCps(cue) {
   const { cps, fast } = readingForCue(cue);
@@ -706,10 +715,11 @@ function closeOnVideoEditor(resumePlayback = false, revert = false, keepDraft = 
     }
   }
   $("onVideoEditor").classList.add("hidden");
+  $("fullscreenCueHint").hidden = false;
   state.editingCueId = null;
   state.editingCueSnapshot = null;
   renderActiveSubtitleOnVideo();
-  if (state.drawerOpen) renderDrawerList();
+  if (drawerVisible()) renderDrawerList();
   if (resumePlayback && (forcePlay || state.wasPlayingBeforeEdit) && state.videoFile) {
     $("videoPlayer").play().catch(() => showToast("לא ניתן להמשיך בניגון. לחץ שוב על נגן.", "error"));
   }
@@ -730,9 +740,13 @@ function addCueAtCurrentTime(openEditor = true) {
 // =========================================================================
 // 📋 חלון הצד (רשימת כתוביות לפי זמן — סגור כברירת מחדל)
 // =========================================================================
+function drawerVisible() {
+  return state.drawerOpen || $("fullscreenSubtitleDialog").open;
+}
+
 function setDrawerOpen(open) {
   state.drawerOpen = Boolean(open);
-  $("subtitleDrawer").classList.toggle("closed", !state.drawerOpen);
+  $("subtitleDrawer").classList.toggle("closed", !drawerVisible());
   $("btnToggleDrawer").classList.toggle("is-open", state.drawerOpen);
   if (state.drawerOpen) {
     renderDrawerList();
@@ -743,19 +757,20 @@ function setDrawerOpen(open) {
 function renderDrawerList() {
   $("cueCountBadge").textContent = String(state.cues.length);
   $("drawerSummaryBadge").textContent = `${state.cues.length} שורות`;
-  if (!state.drawerOpen) return;
+  if (!drawerVisible()) return;
 
   const listEl = $("drawerCueList");
   const q = ($("drawerSearchInput")?.value || "").trim().toLowerCase();
   const filter = $("drawerFilterSel")?.value || "all";
   const qa = getQaOptions();
+  const translationOpts = filter === "untranslated" ? { ...qa, onlyUntranslated: true, preservedRomaji: findPreservedRomaji(state.cues, qa) } : null;
   const flagged = filter === "qa" ? new Set(analyzeSubtitlesQa(state.cues, qa).issues.map((issue) => issue.cueId)) : null;
 
   const filtered = state.cues
     .map((c, idx) => ({ c, idx }))
     .filter(({ c, idx }) => {
       if (q && !(c.text + " " + c.original).toLowerCase().includes(q)) return false;
-      if (filter === "untranslated") return isAiTranslationTarget(c, { ...qa, onlyUntranslated: true });
+      if (filter === "untranslated") return isAiTranslationTarget(c, translationOpts);
       if (filter === "styled") return Boolean(c.style?.italic || c.style?.bold || c.style?.rotate || c.style?.color || (c.style?.align && c.style.align !== 2));
       if (filter === "qa") return flagged.has(c.id);
       return true;
@@ -821,7 +836,11 @@ function bindDrawerDelegation() {
     const ove = e.target.closest("[data-open-ove]");
     if (ove) {
       const c = state.cues.find((x) => x.id === ove.dataset.openOve);
-      if (c) { $("videoPlayer").currentTime = c.start + 0.05; openOnVideoEditor(c.id); }
+      if (c) {
+        if ($("fullscreenSubtitleDialog").open && state.editingCueId) closeOnVideoEditor(false, true, true);
+        $("videoPlayer").currentTime = c.start + 0.05;
+        openOnVideoEditor(c.id);
+      }
       return;
     }
     const aiBtn = e.target.closest("[data-ai-single]");
@@ -941,15 +960,14 @@ function highlightActiveDrawerCue() {
 function refreshAllViews() {
   $("cueCountBadge").textContent = String(state.cues.length);
   renderActiveSubtitleOnVideo();
-  if (state.drawerOpen) renderDrawerList();
+  if (drawerVisible()) renderDrawerList();
   updateAiResetButton();
 }
 
 // =========================================================================
 // ✨ תרגום AI (שורה בודדת + תרגום מלא באצוות עם חלון הקשר)
 // =========================================================================
-const QUICK_MODEL = { row: "aiQuickModelRow", select: "aiModelQuick", custom: "aiModelCustom", customLabel: "aiModelCustomLabel", notice: "aiQuickNotice", keyLink: "aiQuickKeyLink", search: "aiModelSearch" };
-const SETTINGS_MODEL = { row: "setAiModelRow", select: "setAiModel", custom: "setAiCustomModel", customLabel: "setAiCustomLabel", notice: "setAiNotice", search: "setModelSearch" };
+const QUICK_MODEL = { row: "aiQuickModelRow", select: "aiModelQuick", custom: "aiModelCustom", customLabel: "aiModelCustomLabel", notice: "aiQuickNotice", search: "aiModelSearch" };
 const CUSTOM_MODEL = "__custom__";
 
 // קטלוג מודלים חי מהספקים, ל-5 דקות. בחירה מקטלוג אינה מוסיפה מודל לגיבוי האוטומטי.
@@ -1006,8 +1024,7 @@ function updateModelNotice(picker, provider) {
 
 // טעינת קטלוג המודלים הרשמי של הספק. כשל משאיר את הרשימה המובנית ומציג סיבה קצרה ומוגבלת.
 async function loadModelCatalog(provider, { force = false } = {}) {
-  const statuses = [$("aiCatalogStatus"), $("setCatalogStatus")].filter(Boolean);
-  const say = (msg) => statuses.forEach((el) => { el.textContent = msg; });
+  const say = (msg) => { if ($("aiProviderQuick").value === provider) $("aiCatalogStatus").textContent = msg; };
   if (!force && catalogFor(provider)) {
     say("הקטלוג כבר נטען. הגישה תלויה במכסה ובהגדרות הספק.");
     return;
@@ -1024,9 +1041,6 @@ async function loadModelCatalog(provider, { force = false } = {}) {
   }
   const quickProvider = $("aiProviderQuick")?.value;
   if (quickProvider === provider) redrawModelPicker(QUICK_MODEL, provider, readModelPicker(QUICK_MODEL, provider), $(QUICK_MODEL.search)?.value);
-  if ($("setAiProvider")?.value === provider && !$("settingsModal")?.classList.contains("hidden")) {
-    redrawModelPicker(SETTINGS_MODEL, provider, readModelPicker(SETTINGS_MODEL, provider), $(SETTINGS_MODEL.search)?.value);
-  }
 }
 
 function aiPlan(settings = loadAiSettings(), opts = getCurrentAiTranslateOpts()) {
@@ -1055,6 +1069,11 @@ function renderChainPreview() {
   heading.textContent = "מה יקרה בהרצה";
   box.replaceChildren(heading, list);
   if (!steps.length) box.append(" אין מודלים ברשימה. הוסף מודל כדי לתרגם.");
+  const main = steps[0];
+  const firstName = main ? main.label : "אין מודל בתוכנית";
+  const ready = steps.find((step) => !step.skipped);
+  $("aiRunRoute").textContent = main?.skipped && ready ? `${firstName} ידולג. ניסיון ראשון: ${ready.label}.`
+    : `${firstName}${main?.skipped ? ` · ${main.skipped}` : ""}`;
 }
 
 function renderModelOrder(settings = loadAiSettings(), focus = null) {
@@ -1068,6 +1087,7 @@ function renderModelOrder(settings = loadAiSettings(), focus = null) {
     const controls = document.createElement("div");
     controls.className = "order-actions";
     for (const [action, caption, accessible, disabled] of [
+      ["access", Object.hasOwn(AI_KEY_LINKS, provider) ? "מפתח" : "גישה", "הצג גישה לספק", false],
       ["up", "↑", "העבר למעלה", index === 0], ["down", "↓", "העבר למטה", index === order.length - 1], ["remove", "הסר", "הסר", false]
     ]) {
       const button = document.createElement("button");
@@ -1087,8 +1107,6 @@ function renderModelOrder(settings = loadAiSettings(), focus = null) {
     const button = root.querySelector(`button[data-order-index="${focus.index}"][data-order-action="${focus.action}"]`);
     (button && !button.disabled ? button : root.querySelector(`button[data-order-index="${focus.index}"]:not(:disabled)`) || $("btnAiOrderAdd")).focus({ preventScroll: true });
   }
-  const lead = settings.modelOrder[0];
-  $("btnAiStartRun").textContent = settings.rankedMode ? (lead ? `תרגום לפי הרשימה · ${AI_LABELS[lead.provider]}` : "תרגום לפי הרשימה") : "התחל תרגום במודל הנבחר";
 }
 
 function configFromPicker(picker, provider, settings = loadAiSettings()) {
@@ -1097,10 +1115,33 @@ function configFromPicker(picker, provider, settings = loadAiSettings()) {
   return resolveAiConfig({ ...settings, [`${provider}Model`]: model }, provider);
 }
 
+const PROVIDER_ACCESS = {
+  modelscope: { type: "נדרש טוקן", hint: "טוקן אחד לכל המודלים הקהילתיים של ModelScope. הוא לא משמש ספקים אחרים." },
+  pollinations: { type: "נדרש מפתח Quest", hint: "מפתח Quest אחד למודלים במסלול הזה. הוא לא נדרש ל-Pollinations Classic." },
+  ovh: { type: "ללא מפתח", hint: "בקשות אנונימיות במסלול OVHcloud החינמי. המכסה מוגבלת לפי כתובת IP." },
+  classic: { type: "ללא מפתח", hint: "Pollinations Classic הוא מסלול נפרד. יש המתנה בין אצוות ומכסה יומית לפי כתובת IP." },
+  local: { type: "מקומי · ללא מפתח", hint: "הכתוביות לא נשלחות לספק. בדיקת מודל יכולה להכין חבילת שפה בדפדפן תומך." },
+};
+const credentialInput = (provider) => provider === "modelscope" ? $("setModelScopeKey") : provider === "pollinations" ? $("setPollinationsKey") : null;
+function syncProviderAccess(provider, settings = loadAiSettings()) {
+  const info = PROVIDER_ACCESS[provider];
+  const input = credentialInput(provider);
+  const saved = Boolean(input && settings[`${provider}Key`]);
+  $("setModelScopeKeyGroup").hidden = provider !== "modelscope";
+  $("setPollinationsKeyGroup").hidden = provider !== "pollinations";
+  $("aiSaveCredentialActions").hidden = !input;
+  $("btnAiRemoveCredential").hidden = !saved;
+  if (input) input.placeholder = saved ? "שמור כבר; הדבק כאן רק כדי להחליף" : provider === "modelscope" ? "הדבק Access Token" : "הדבק מפתח sk_…";
+  $("aiAccessBadge").textContent = saved ? "מפתח שמור · טרם אומת בבדיקה" : info.type;
+  $("aiAccessBadge").classList.toggle("badge-ok", !input || saved);
+  $("aiAccessHint").textContent = info.hint;
+  $("aiCredentialPrivacy").hidden = !input;
+}
+
 function syncQuickAi(settings = loadAiSettings()) {
   $("aiProviderQuick").value = settings.provider;
   redrawModelPicker(QUICK_MODEL, settings.provider, settings[`${settings.provider}Model`]);
-  $("aiQuickResult").textContent = "";
+  syncProviderAccess(settings.provider, settings);
   if ($("aiCheckAutoFallback")) $("aiCheckAutoFallback").checked = settings.autoFallback === true;
   $("aiCheckLocalLast").checked = settings.localLast;
   $("aiCheckCrossCloud").checked = settings.crossCloudV182;
@@ -1126,19 +1167,15 @@ function getCurrentAiTranslateOpts() {
     autoFallback: $("aiCheckAutoFallback")?.checked === true,
     crossCloud: $("aiCheckCrossCloud")?.checked === true,
     localLast: $("aiCheckLocalLast")?.checked === true,
-    romajiSkip: $("aiRomajiSkip")?.value || "top",
+    scriptHeight: state.assDoc?.playResY,
     batchSize: Number($("aiBatchSize")?.value || 35)
   };
 }
 
-function isPreservedRomaji(cue, mode) {
-  return mode !== "off" && (mode === "all" || Number(cue.style?.align || 2) >= 7)
-    && looksLikeRomaji(cue.original || cue.text || "");
-}
 function isAiTranslationTarget(cue, opts) {
   const source = (cue.original || cue.text || "").trim();
-  return looksUntranslatedEnglish(source) && !isPreservedRomaji(cue, opts.romajiSkip)
-    && (!opts.onlyUntranslated || !isHebrewDialogue(cue.text));
+  return looksUntranslatedEnglish(source) && !(opts.preservedRomaji ? opts.preservedRomaji.has(cue) : isPreservedRomaji(cue, opts))
+    && (!opts.onlyUntranslated || !isHebrewDialogue(cue.text) && !hasAiTranslation(cue));
 }
 
 let comparison = null;
@@ -1171,11 +1208,12 @@ function prepareQualityComparison() {
     validateAiConfig(configA);
     const cues = committedCues();
     const now = $("videoPlayer").currentTime || 0;
-    const candidates = cues.map((c, idx) => ({ c, idx })).filter(({ c }) => isAiTranslationTarget(c, { ...opts, onlyUntranslated: false }));
+    const preservedRomaji = findPreservedRomaji(cues, opts);
+    const candidates = cues.map((c, idx) => ({ c, idx })).filter(({ c }) => isAiTranslationTarget(c, { ...opts, preservedRomaji, onlyUntranslated: false }));
     const first = candidates.findIndex(({ c }) => c.end > now);
     if (first < 0) throw new Error("אין כתוביות מקור באנגלית מנקודת הצפייה. בחר קטע מוקדם יותר או טען כתוביות מקור.");
     const selected = candidates.slice(first, first + 6).filter(({ c }) => c.start <= candidates[first].c.start + 20);
-    const scene = prepareTranslationScene(cues, selected.map(({ idx }) => idx), { genre: opts.genre });
+    const scene = prepareTranslationScene(cues, selected.map(({ idx }) => idx), opts);
     comparison = { scene, opts, configA: { provider: configA.provider, model: configA.model }, results: [null, null] };
     $("aiQuickResult").textContent = "";
     $("aiCompareStatus").textContent = "";
@@ -1275,7 +1313,11 @@ async function translateSingleCueById(cueId, btnEl = null) {
   const srcText = cue.original || cue.text;
   const opts = getCurrentAiTranslateOpts();
   if (state.aiAbortCtrl || state.singleAiController || comparisonController) return showToast("יש כבר פעולת תרגום או השוואה פעילה.", "info");
-  if (isPreservedRomaji(cue, opts.romajiSkip)) return showToast("שורת רומאג׳י נשמרת לפי הגדרות התרגום.", "info");
+  if (findPreservedRomaji(state.cues, opts).has(cue)) {
+    const message = "שורת רומאג׳י זוהתה ולא נשלחה לתרגום.";
+    if (state.editingCueId === cueId) $("oveAiRunStatus").textContent = message;
+    return showToast(message, "info");
+  }
   if (!looksUntranslatedEnglish(srcText)) return showToast("אין מקור אנגלי לתרגום בשורה זו.", "info");
 
   const origLabel = btnEl?.textContent;
@@ -1301,7 +1343,7 @@ async function translateSingleCueById(cueId, btnEl = null) {
     const config = configFromPicker(QUICK_MODEL, $("aiProviderQuick").value);
     inlineStatus(`מתרגם עם ${aiModelLabel(config)}…`);
     const res = await translateCueBatch({
-      ...prepareTranslationScene(state.cues, [idx], { genre: opts.genre }),
+      ...prepareTranslationScene(state.cues, [idx], { ...opts, omitCue: (item) => item !== cue && item.id === state.editingCueId }),
       opts: { ...opts, allowLocalDownload: config.provider === "local" }, signal: ctrl.signal, config
     });
     if (res?.[0]?.he) {
@@ -1407,15 +1449,17 @@ function waitForAiRetry(ms, signal) {
   });
 }
 
-async function runBatchAiTranslation() {
-  if (!state.cues.length) return showToast("טען קודם קובץ כתוביות", "error");
-  if (state.aiAbortCtrl || state.singleAiController) return showToast("יש כבר תרגום פעיל.");
-  if (comparisonController) { $("aiQuickResult").textContent = "המתן לסיום השוואת המודלים או עצור אותה."; return; }
+async function runBatchAiTranslation({ resume = false } = {}) {
+  $("aiBatchNotice").textContent = "";
+  if (!state.cues.length) { $("aiBatchNotice").textContent = "טען קודם קובץ כתוביות."; return; }
+  if (state.aiAbortCtrl || state.singleAiController) { $("aiBatchNotice").textContent = "יש כבר תרגום פעיל."; return; }
+  if (comparisonController) { $("aiBatchNotice").textContent = "המתן לסיום השוואת המודלים או עצור אותה."; return; }
   const opts = getCurrentAiTranslateOpts();
+  if (resume) opts.onlyUntranslated = true;
   const settings = loadAiSettings();
   if (!opts.rankedMode) {
     try { validateAiConfig(configFromPicker(QUICK_MODEL, opts.provider, settings)); }
-    catch (err) { $("aiQuickResult").textContent = err.message; return; }
+    catch (err) { $("aiBatchNotice").textContent = err.message; return; }
   }
   let plan = aiPlan(settings, opts);
   const primaryProvider = plan[0]?.provider;
@@ -1428,11 +1472,12 @@ async function runBatchAiTranslation() {
   }
   const runnable = plan.filter((s) => !s.skipped);
   if (!runnable.length) {
-    $("aiQuickResult").textContent = plan.length ? "אין מסלול חינמי מאושר. בדוק את הסיבות בתוכנית או העבר מודל זמין לראש הרשימה." : "הרשימה ריקה. הוסף מודל או עבור לבחירה ידנית.";
+    $("aiBatchNotice").textContent = plan.length ? "אין מסלול חינמי מאושר. בדוק את הסיבות בתוכנית או העבר מודל זמין לראש הרשימה." : "הרשימה ריקה. הוסף מודל או עבור לבחירה ידנית.";
     return;
   }
 
-  const romajiSkipped = state.cues.filter((c) => isPreservedRomaji(c, opts.romajiSkip)).length;
+  opts.preservedRomaji = findPreservedRomaji(state.cues, opts);
+  const romajiSkipped = opts.preservedRomaji.size;
   const cueRevision = (c) => [c.text, c.original, c.start, c.end, c.aiTranslation];
   const eligible = (c) => c.id !== state.editingCueId && !state.editorDrafts.has(c.id) && isAiTranslationTarget(c, opts);
   const targets = state.cues.flatMap((c, idx) => eligible(c) ? [{ c, idx, revision: cueRevision(c) }] : []);
@@ -1445,7 +1490,7 @@ async function runBatchAiTranslation() {
   state.aiAbortCtrl = new AbortController();
   updateAiResetButton();
   const switchEvents = [];
-  $("aiQuickResult").textContent = "";
+  $("aiBatchNotice").textContent = "";
   $("aiProgressBox").classList.remove("hidden");
   $("aiProgressPct").textContent = "0%";
   $("aiProgressFill").style.width = "0%";
@@ -1453,6 +1498,7 @@ async function runBatchAiTranslation() {
   const skippedNote = plan.filter((s) => s.skipped).map((s) => `${s.label} (${s.skipped})`);
   $("aiProgressLog").textContent = `תכנית התרגום: ${runnable.map((s) => s.label).join(" ← ")}${skippedNote.length ? ` · דולגו: ${skippedNote.join(", ")}` : ""}`;
   $("btnAiStartRun").disabled = true;
+  $("btnAiResumeRun").disabled = true;
   $("btnAiCancelRun").classList.remove("hidden");
   $("aiBgStatusStop")?.classList.remove("hidden");
   setBusy(true);
@@ -1481,7 +1527,10 @@ async function runBatchAiTranslation() {
     switchEvents.push(msg);
     renderFallbackEvents(switchEvents);
     $("aiProgressLog").textContent = msg;
-    if (toLabel) showToast(`⤵️ ${reason} — ממשיך עם ${toLabel}`, "info");
+    if (toLabel) {
+      showToast(`⤵️ ${reason} — ממשיך עם ${toLabel}`, "info");
+      updateAiRunIndicators({ running: true, pct: Math.round(((doneCount + skippedCount) / targets.length) * 100), modelLabel: toLabel });
+    }
   };
 
   try {
@@ -1500,7 +1549,9 @@ async function runBatchAiTranslation() {
       const slice = targetWindow.filter(unchanged);
       skippedCount += targetWindow.length - slice.length;
       if (!slice.length) { updateProgress(); continue; }
-      const scene = prepareTranslationScene(state.cues, slice.map(({ idx }) => idx), { genre: opts.genre });
+      const scene = prepareTranslationScene(committedCues(), slice.map(({ idx }) => idx), opts);
+      skippedCount += slice.length - scene.items.length;
+      if (!scene.items.length) { updateProgress(); continue; }
 
       $("aiProgressLabel").textContent = `מתרגם ${start + 1}–${Math.min(targets.length, start + batchSize)} מתוך ${targets.length} · ${aiModelLabel(config)}`;
 
@@ -1509,7 +1560,7 @@ async function runBatchAiTranslation() {
         if (state.aiAbortCtrl.signal.aborted) break;
         try {
           if (!fallbackStillApproved(runnable[stepIdx])) {
-            throw Object.assign(new Error("אישור הגיבוי השתנה. תרגומים שכבר נשמרו נשארו בפרויקט; הפעל שוב עם ההגדרות החדשות."), { kind: "config" });
+            throw Object.assign(new Error("הגיבוי לנתיב הזה אינו מאושר עוד."), { kind: "route_revoked" });
           }
           if (config.provider === "classic" && lastClassicSend !== null) {
             const waitMs = Math.max(0, lastClassicSend + 45500 - performance.now());
@@ -1522,10 +1573,10 @@ async function runBatchAiTranslation() {
           translated = await translateCueBatch({ ...scene, opts: { ...opts, allowLocalDownload: primaryProvider === "local" && config.provider === "local" && start === 0,
             beforeCloudSend: (provider) => {
               if (Object.hasOwn(AI_KEY_LINKS, provider) && loadAiSettings()[`${provider}Key`] !== config.key) {
-                throw Object.assign(new Error("המפתח השתנה או הוסר. לא יישלחו עוד כתוביות בהרצה הזאת; הפעל מחדש עם המפתח הנוכחי."), { kind: "config" });
+                throw Object.assign(new Error("המפתח השתנה או הוסר. לא נשלחו יותר כתוביות לספק הזה."), { kind: "route_revoked" });
               }
               if (!fallbackStillApproved(runnable[stepIdx])) {
-                throw Object.assign(new Error("אישור השיתוף עם ספק נוסף בוטל. לא נשלחו אליו כתוביות נוספות."), { kind: "config" });
+                throw Object.assign(new Error("אישור השיתוף עם ספק זה בוטל. לא נשלחו אליו כתוביות נוספות."), { kind: "route_revoked" });
               }
               if (provider === "classic") lastClassicSend = performance.now();
             },
@@ -1554,12 +1605,16 @@ async function runBatchAiTranslation() {
             await waitForAiRetry(waitMs, state.aiAbortCtrl.signal);
             continue;
           }
-          const reason = shortFailReason(err);
+          const failure = fallbackFailureKind(err, { exhausted: true });
+          const reason = failure === "provider_cooldown" ? "הספק הגביל את קצב הבקשות (HTTP 429); לא יישלחו אליו עוד אצוות בהרצה זו" : shortFailReason(err);
           const failedLabel = aiModelLabel(config);
-          stepIdx = nextPlanStepIndex(runnable, stepIdx, fallbackFailureKind(err), (step) => loadAiSettings().autoFallback && fallbackStillApproved(step), blockedProviders);
+          stepIdx = nextPlanStepIndex(runnable, stepIdx, failure, (step) => loadAiSettings().autoFallback && fallbackStillApproved(step), blockedProviders);
           if (stepIdx >= runnable.length) {
             noteSwitch(failedLabel, reason, "");
-            throw new Error(`${failedLabel}: ${reason}. ${opts.onlyUntranslated ? "הרצה חוזרת תדלג על השורות שכבר תורגמו." : "כדי להמשיך בלי לתרגם שוב, סמן דילוג על שורות שכבר תורגמו."}${err?.kind === "quota" ? " אפשר לחכות לחידוש המכסה או לבחור מודל או ספק אחר בעצמך." : ""}`);
+            const holdbacks = plan.filter((step) => step.skipped);
+            const cloudGap = !opts.crossCloud || holdbacks.some((step) => step.skipped.includes("אישור שיתוף"));
+            const next = cloudGap ? "כדי לאפשר ספק ענן נוסף, הפעל גיבוי אצל ספק נוסף ואשר את השיתוף בהרצה, או בחר ספק אחר במפורש." : "בדוק את תוכנית הגיבוי או חכה לחידוש המכסה.";
+            throw new Error(`${failedLabel}: ${reason}. לא נותר מסלול חינמי מאושר בתוכנית. ${next} להמשך בלי לתרגם מחדש, לחץ «המשך שורות חסרות».`);
           }
           config = resolveAiConfig({ ...settings, [`${runnable[stepIdx].provider}Model`]: runnable[stepIdx].model }, runnable[stepIdx].provider);
           noteSwitch(failedLabel, reason, aiModelLabel(config));
@@ -1605,6 +1660,7 @@ async function runBatchAiTranslation() {
     state.aiAbortCtrl = null;
     updateAiResetButton();
     $("btnAiStartRun").disabled = false;
+    $("btnAiResumeRun").disabled = false;
     $("btnAiCancelRun").classList.add("hidden");
     setBusy(false);
   }
@@ -1729,7 +1785,7 @@ function renderExportModalState() {
 function getMainSubExportPayload(ext) {
   const rtl = $("expFixRtlMarks")?.checked !== false;
   if (ext === "ass") {
-    const options = { fixRtlMarks: rtl, typography: selectedAssTypography(), legacyRtl: $("expAssLegacyRtl").checked };
+    const options = { fixRtlMarks: rtl, typography: selectedAssTypography(), cleanRomaji: $("expCleanRomaji").checked, legacyRtl: $("expAssLegacyRtl").checked };
     return state.assDoc ? exportAssDocument(state.assDoc, state.cues, state.globalStyle, options) : exportToAss(state.cues, state.globalStyle, options);
   }
   if (ext === "vtt") return exportToVtt(state.cues, { fixRtlMarks: rtl });
@@ -1805,10 +1861,10 @@ function bindEvents() {
       state.extraSubTracks.push({ id: uid("ext"), name: f.name, title, lang, ext: (f.name.split(".").pop() || "srt").toLowerCase(), content });
       persistAutosave(true);
       renderExportModalState();
-      $("utilityModal").classList.add("hidden");
+      setUtilityVisible(false);
       showToast(`🌍 נוספה רצועת כתוביות (${lang.toUpperCase()})`, "success");
     };
-    $("utilityModal").classList.remove("hidden");
+    setUtilityVisible(true);
   };
   // Drag & Drop גלובלי
   let dragDepth = 0;
@@ -1882,16 +1938,20 @@ function bindEvents() {
     });
     else video.pause();
   };
-  function clickVideo() {
+  function clickVideo(event) {
     if (!$("onVideoEditor").classList.contains("hidden")) return;
+    if (fullscreenActive() && (event?.pointerType === "touch" || event?.pointerType === "pen" || event?.sourceCapabilities?.firesTouchEvents)) {
+      // A tap brings up controls without pausing/playing by accident.
+      if (fullControls.hidden) showFullscreenControls(); else hideFullscreenControls();
+      return;
+    }
     $("btnPlayPause").click();
   }
   video.addEventListener("click", clickVideo);
   $("videoStage").addEventListener("click", (event) => {
     const canvas = event.target.closest(".JASSUB canvas");
     if (!canvas || !assReady) return;
-    const shell = $("playerShell");
-    if (shell.classList.contains("is-full-view") && !shell.classList.contains("fullscreen-subtitles-open")) return clickVideo();
+    if (fullscreenActive()) return clickVideo(event);
     const r = canvas.getBoundingClientRect();
     if (!r.width || !r.height) return clickVideo();
     const x = Math.floor((event.clientX - r.left) * canvas.width / r.width);
@@ -1905,6 +1965,7 @@ function bindEvents() {
     if (pick) openOnVideoEditor(pick.id);
   });
   $("videoStage").addEventListener("dblclick", (event) => {
+    if (event.pointerType === "touch" || event.sourceCapabilities?.firesTouchEvents) return;
     if (!event.target.closest("video, .JASSUB canvas")) return;
     if (!$("onVideoEditor").classList.contains("hidden")) return;
     $("btnFullscreen").click();
@@ -1922,27 +1983,150 @@ function bindEvents() {
   const playerShell = $("playerShell");
   const fullscreenButton = $("btnFullscreen");
   const fullscreenActive = () => document.fullscreenElement === playerShell || playerShell.classList.contains("player-expanded");
-  const fullscreenSubtitles = $("btnFullscreenSubtitles");
-  function setFullscreenSubtitles(open) {
-    const show = fullscreenActive() && open;
-    if (!show && fullscreenActive() && state.editingCueId) closeOnVideoEditor(false, true, true);
-    playerShell.classList.toggle("fullscreen-subtitles-open", show);
-    fullscreenSubtitles.setAttribute("aria-expanded", String(show));
-    fullscreenSubtitles.textContent = show ? "הסתר עריכה" : "כתוביות";
-    positionSubtitleOverlay();
+  const fullControls = $("fullscreenControls"), fullDialog = $("fullscreenSubtitleDialog");
+  const fullscreenSubtitles = $("btnFullscreenSubtitles"), fullClose = $("btnCloseFullscreenSubtitles");
+  const stage = $("videoStage"), cueEditor = $("onVideoEditor"), drawer = $("subtitleDrawer");
+  const utility = $("utilityModal"), dialogContent = $("fullscreenEditorContent");
+  // Reuse controls, handlers and values. Placeholders restore every node to its exact windowed position.
+  const docks = new Map();
+  function dock(node, destination) {
+    if (docks.has(node)) return;
+    const home = document.createComment("windowed control location");
+    node.before(home);
+    docks.set(node, home);
+    $(destination).append(node);
   }
+  function restoreDock(node) {
+    const home = docks.get(node);
+    if (!home) return;
+    home.replaceWith(node);
+    docks.delete(node);
+  }
+  let controlsTimer = 0, pointerOnControls = false, topEdgeArmed = true, wasPlayingBeforeDialog = false;
+  function restoreEditorFocus() {
+    if (fullDialog.open) fullClose.focus({ preventScroll: true });
+  }
+  function hideFullscreenControls() {
+    clearTimeout(controlsTimer);
+    fullControls.hidden = true;
+    pointerOnControls = false;
+  }
+  function delayHideFullscreenControls() {
+    clearTimeout(controlsTimer);
+    if (pointerOnControls || (fullControls.contains(document.activeElement) && document.activeElement.matches(":focus-visible"))) return;
+    controlsTimer = setTimeout(hideFullscreenControls, 4000);
+  }
+  function showFullscreenControls() {
+    if (!fullscreenActive() || fullDialog.open) return;
+    fullControls.hidden = false;
+    delayHideFullscreenControls();
+  }
+  function focusStage() { stage.focus({ preventScroll: true }); }
+  stage.tabIndex = -1;
+  stage.setAttribute("aria-label", "נגן וידאו");
+  stage.addEventListener("pointermove", (e) => {
+    if (!fullscreenActive() || e.pointerType !== "mouse" || fullDialog.open) return;
+    if (e.clientY - stage.getBoundingClientRect().top <= 54) {
+      if (topEdgeArmed) showFullscreenControls();
+    } else topEdgeArmed = true;
+  });
+  fullControls.addEventListener("pointerenter", (e) => {
+    if (e.pointerType !== "mouse") return;
+    pointerOnControls = true;
+    clearTimeout(controlsTimer);
+  });
+  fullControls.addEventListener("pointerleave", (e) => {
+    if (e.pointerType !== "mouse") return;
+    pointerOnControls = false;
+    delayHideFullscreenControls();
+  });
+  fullControls.addEventListener("focusin", delayHideFullscreenControls);
+  fullControls.addEventListener("focusout", () => queueMicrotask(delayHideFullscreenControls));
+  fullControls.addEventListener("pointerup", delayHideFullscreenControls);
+
+  function setUtilityVisible(visible) {
+    utility.classList.toggle("hidden", !visible);
+    if (fullDialog.open) {
+      dialogContent.inert = visible;
+      fullClose.inert = visible;
+      if (visible) utility.querySelector("input")?.focus();
+      else fullClose.focus({ preventScroll: true });
+    }
+  }
+  function closeFullscreenEditor({ resume = true, focus = true } = {}) {
+    if (!fullDialog.open) return;
+    // Preserve an unfinished cue as a tab-local draft, exactly like clicking away in the windowed editor.
+    if (state.editingCueId) closeOnVideoEditor(false, true, true);
+    setUtilityVisible(false);
+    fullDialog.close();
+    for (const node of [utility, drawer, cueEditor, $("subtitleStyleControls"), $("mediaTrackControls"),
+      $("subtitleEditCommands"), $("btnPrevCue"), $("btnNextCue"), $("btnToggleSubVisible")]) restoreDock(node);
+    drawer.classList.toggle("closed", !state.drawerOpen);
+    fullscreenSubtitles.setAttribute("aria-expanded", "false");
+    $("fullscreenEditorToasts").replaceChildren();
+    if (resume && wasPlayingBeforeDialog && state.videoFile) video.play().catch(() => {});
+    if (focus) focusStage();
+  }
+  function openFullscreenEditor(editCurrent = false) {
+    if (!fullscreenActive()) return;
+    if (!fullDialog.open) {
+      wasPlayingBeforeDialog = !video.paused;
+      video.pause();
+      hideFullscreenControls();
+      topEdgeArmed = false;
+      $("fullscreenEditorContent").scrollTop = 0;
+      for (const id of ["fullscreenCueList", "fullscreenStyle", "fullscreenTracks"]) $(id).open = false;
+      dock($("subtitleEditCommands"), "fullscreenEditActions");
+      dock($("btnPrevCue"), "fullscreenEditActions");
+      dock($("btnNextCue"), "fullscreenEditActions");
+      dock($("btnToggleSubVisible"), "fullscreenEditActions");
+      dock(cueEditor, "fullscreenCueEditor");
+      dock(drawer, "fullscreenCueList");
+      dock($("subtitleStyleControls"), "fullscreenStyle");
+      dock($("mediaTrackControls"), "fullscreenTracks");
+      dock(utility, "fullscreenUtility");
+      drawer.classList.remove("closed");
+      fullDialog.showModal();
+      fullscreenSubtitles.setAttribute("aria-expanded", "true");
+      editCurrent ||= Boolean(findCueAtTime(video.currentTime || 0));
+    }
+    if (editCurrent && !state.editingCueId && state.cues.length) openOnVideoEditor();
+  }
+  $("fullscreenCueList").addEventListener("toggle", (e) => {
+    if (e.target.open && fullDialog.open) { renderDrawerList(); highlightActiveDrawerCue(); }
+  });
+  fullscreenSubtitles.onclick = () => openFullscreenEditor();
+  fullClose.onclick = () => closeFullscreenEditor();
+  fullDialog.addEventListener("cancel", (e) => {
+    e.preventDefault();
+    if (!utility.classList.contains("hidden")) setUtilityVisible(false);
+    else closeFullscreenEditor();
+  });
+  $("btnExitFullscreen").onclick = () => fullscreenButton.click();
   function updateFullscreen() {
     const active = fullscreenActive();
     const changed = playerShell.classList.contains("is-full-view") !== active;
+    if (changed && !active) closeFullscreenEditor({ focus: false });
     playerShell.classList.toggle("is-full-view", active);
-    fullscreenSubtitles.hidden = !active;
+    $("activeSubDisplay").inert = active; // Captions remain visible, but not clickable or keyboard focus targets.
     fullscreenButton.setAttribute("aria-pressed", String(active));
-    fullscreenButton.setAttribute("aria-label", active ? "צא ממסך מלא" : "מסך מלא");
-    fullscreenButton.title = active ? "צא ממסך מלא (F)" : "מסך מלא (F)";
-    if (changed) setFullscreenSubtitles(false);
+    if (changed) {
+      hideFullscreenControls();
+      topEdgeArmed = true;
+      const moving = [
+        ...["btnPlayPause", "btnSeekBack", "btnSeekFwd"].map((id) => [$(id), "fullscreenTransport"]),
+        ...["btnMuteVideo", "playerVolume", "playerVolumePct", "playerHardwareVolumeHint", "playbackRateSel"].map((id) => [$(id), "fullscreenAv"]),
+        [playerShell.querySelector(".timeline-row"), "fullscreenTimeline"]
+      ];
+      moving.forEach(([node, dest]) => active ? dock(node, dest) : restoreDock(node));
+      if (active) {
+        if (state.editingCueId) closeOnVideoEditor(false, true, true);
+        focusStage();
+      } else fullscreenButton.focus({ preventScroll: true });
+    }
     positionSubtitleOverlay();
+    renderActiveSubtitleOnVideo(true);
   }
-  fullscreenSubtitles.onclick = () => setFullscreenSubtitles(!playerShell.classList.contains("fullscreen-subtitles-open"));
   function expandInPage(expanded) {
     playerShell.classList.toggle("player-expanded", expanded);
     document.body.classList.toggle("player-expanded", expanded);
@@ -1981,8 +2165,14 @@ function bindEvents() {
   };
 
   // עריכה ישירה על הווידאו!
-  $("btnEditCurrentOnVideo").onclick = () => openOnVideoEditor();
-  $("btnAddCueHere").onclick = () => addCueAtCurrentTime(true);
+  $("btnEditCurrentOnVideo").onclick = () => {
+    if (fullDialog.open && state.editingCueId) return $("oveTextInput").focus();
+    openOnVideoEditor();
+  };
+  $("btnAddCueHere").onclick = () => {
+    if (fullDialog.open && state.editingCueId) closeOnVideoEditor(false, true, true);
+    addCueAtCurrentTime(true);
+  };
 
   const getEditingCue = () => state.cues.find((c) => c.id === state.editingCueId);
 
@@ -2115,13 +2305,17 @@ function bindEvents() {
     persistAutosave(true);
     closeOnVideoEditor(false, false);
     refreshAllViews();
+    restoreEditorFocus();
     showToast("🗑️ הכתובית נמחקה", "info");
   };
-  $("btnOveCancel").onclick = () => closeOnVideoEditor(false, true);
-  $("btnOveSaveResume").onclick = () => closeOnVideoEditor(true, false, false, true);
+  $("btnOveCancel").onclick = () => { closeOnVideoEditor(false, true); restoreEditorFocus(); };
+  $("btnOveSaveResume").onclick = () => {
+    closeOnVideoEditor(true, false, false, true);
+    closeFullscreenEditor({ resume: false });
+  };
   document.addEventListener("click", (event) => {
     const editor = $("onVideoEditor");
-    if (editor.classList.contains("hidden") || event.composedPath().includes(editor) || event.composedPath().includes($("btnFullscreenSubtitles")) || event.composedPath().includes($("btnFullscreen"))) return;
+    if (fullDialog.open || editor.classList.contains("hidden") || event.composedPath().includes(editor) || event.composedPath().includes(fullscreenButton)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     const cueId = state.editingCueId;
@@ -2183,7 +2377,7 @@ function bindEvents() {
     drawerSearchTimer = setTimeout(renderDrawerList, 120);
   };
   $("drawerFilterSel").onchange = renderDrawerList;
-  $("btnDrawerAddCue").onclick = () => addCueAtCurrentTime(true);
+  $("btnDrawerAddCue").onclick = () => $("btnAddCueHere").click();
   $("btnDrawerAutoFollow").onclick = (e) => {
     state.autoFollow = !state.autoFollow;
     e.currentTarget.classList.toggle("active-soft", state.autoFollow);
@@ -2192,7 +2386,8 @@ function bindEvents() {
   let aiTestController;
   function resetAiTest() {
     aiTestController?.abort();
-    $("aiTestResult").textContent = "";
+    aiTestController = null;
+    $("btnQuickAiTest").disabled = false;
     $("aiQuickResult").textContent = "";
   }
   async function runAiTest(button, status, getConfig) {
@@ -2211,13 +2406,64 @@ function bindEvents() {
         const model = label && !err.message.includes(label) ? ` (${label})` : "";
         status.textContent = `בדיקת מודל יחיד נכשלה${model}: ${err.message} לא הופעל גיבוי.`;
       }
-    } finally { button.disabled = false; }
+    } finally { if (aiTestController === ctrl) { aiTestController = null; button.disabled = false; } }
   }
+  function focusProviderAccess(provider) {
+    if (!Object.hasOwn(PROVIDER_ACCESS, provider)) return;
+    $("aiProviderQuick").value = provider;
+    $("aiProviderQuick").onchange();
+    const target = credentialInput(provider) || $("aiProviderQuick");
+    const area = target.closest(".ai-provider-access") || target;
+    area.scrollIntoView({ block: "nearest" });
+    // Avoid opening the phone's keyboard simply to find the form.
+    (area.querySelector("a") || target).focus({ preventScroll: true });
+  }
+  $("btnCompareProviderAccess").onclick = () => focusProviderAccess($("aiCompareProvider").value);
   $("aiProviderQuick").onchange = () => {
     resetAiTest();
+    $("aiCatalogStatus").textContent = "";
+    $("aiCredentialStatus").textContent = "";
     $(QUICK_MODEL.search).value = "";
     syncQuickAi(saveAiSettings({ provider: $("aiProviderQuick").value }));
   };
+  const clearCredentialDrafts = () => {
+    for (const provider of Object.keys(AI_KEY_LINKS)) credentialInput(provider).value = "";
+    $("aiCredentialStatus").textContent = "";
+  };
+  $("setModelScopeKey").oninput = $("setPollinationsKey").oninput = () => {
+    resetAiTest();
+    $("aiCredentialStatus").textContent = "המפתח שהוקלד טרם נשמר. הוא לא ישמש לתרגום עד שמירתו.";
+  };
+  $("btnSaveSettings").onclick = () => {
+    const provider = $("aiProviderQuick").value;
+    const input = credentialInput(provider);
+    const key = input?.value.trim();
+    if (!key) { $("aiCredentialStatus").textContent = "הדבק מפתח לפני השמירה."; return; }
+    try {
+      const settings = loadAiSettings();
+      // Validate credential form independently from the selected model field.
+      validateAiConfig(resolveAiConfig({ ...settings, [`${provider}Model`]: AI_MODELS[provider][0], [`${provider}Key`]: key }, provider));
+      const saved = saveAiSettings({ [`${provider}Key`]: key });
+      input.value = "";
+      syncProviderAccess(provider, saved);
+      renderChainPreview();
+      $("aiCredentialStatus").textContent = "המפתח נשמר לספק הזה בלבד. אפשר לבדוק את המודל לפני תרגום.";
+    } catch (err) { $("aiCredentialStatus").textContent = err.message; }
+  };
+  $("btnAiRemoveCredential").onclick = () => {
+    const provider = $("aiProviderQuick").value;
+    const input = credentialInput(provider);
+    if (!input || !confirm(`להסיר מהמכשיר את המפתח השמור של ${AI_LABELS[provider]}?`)) return;
+    resetAiTest();
+    const saved = saveAiSettings({ [`${provider}Key`]: "" });
+    input.value = "";
+    syncProviderAccess(provider, saved);
+    renderChainPreview();
+    $("aiCredentialStatus").textContent = "המפתח הוסר מהמכשיר. מפתחות של ספקים אחרים לא השתנו.";
+  };
+  new MutationObserver(() => {
+    if ($("aiTranslateModal").classList.contains("hidden")) { clearCredentialDrafts(); resetAiTest(); }
+  }).observe($("aiTranslateModal"), { attributes: true, attributeFilter: ["class"] });
   const saveQuickModel = () => {
     resetAiTest();
     const provider = $("aiProviderQuick").value;
@@ -2236,10 +2482,7 @@ function bindEvents() {
   $("aiModelQuick").onchange = saveQuickModel;
   $("aiModelCustom").oninput = saveQuickModel;
   $("aiModelSearch")?.addEventListener("input", () => redrawModelPicker(QUICK_MODEL, $("aiProviderQuick").value, readModelPicker(QUICK_MODEL, $("aiProviderQuick").value), $("aiModelSearch").value));
-  $("setModelSearch")?.addEventListener("input", () => redrawModelPicker(SETTINGS_MODEL, $("setAiProvider").value, readModelPicker(SETTINGS_MODEL, $("setAiProvider").value), $("setModelSearch").value));
   $("btnLoadModelsQuick")?.addEventListener("click", () => loadModelCatalog($("aiProviderQuick").value, { force: true }));
-  $("btnLoadModelsSettings")?.addEventListener("click", () => loadModelCatalog($("setAiProvider").value, { force: true }));
-  $("btnAiJumpOrder").onclick = () => $("aiOrderTitle").scrollIntoView({ block: "start" });
   $("aiUseRanked").onchange = (e) => syncQuickAi(saveAiSettings({ rankedMode: e.target.checked }));
   $("btnAiOrderAdd").onclick = () => {
     const settings = loadAiSettings(), provider = $("aiProviderQuick").value;
@@ -2265,6 +2508,7 @@ function bindEvents() {
     const { orderAction: action, orderIndex } = el.dataset;
     const settings = loadAiSettings(), order = settings.modelOrder, index = Number(orderIndex);
     if (!order[index]) return;
+    if (action === "access") { focusProviderAccess(order[index].provider); return; }
     let dest = index;
     if (action === "remove") { order.splice(index, 1); dest = Math.min(index, order.length - 1); }
     else {
@@ -2281,28 +2525,31 @@ function bindEvents() {
   $("aiCheckCrossCloud").addEventListener("change", (e) => { saveAiSettings({ crossCloudV182: e.target.checked }); renderChainPreview(); });
   $("aiCheckLocalLast").addEventListener("change", (e) => { saveAiSettings({ localLast: e.target.checked }); persistAutosave(false); renderChainPreview(); });
   // צ'יפ התרגום ברקע
-  $("aiBgStatusOpen")?.addEventListener("click", () => { syncQuickAi(); $("aiTranslateModal").classList.remove("hidden"); });
+  $("aiBgStatusOpen")?.addEventListener("click", () => openAiWorkspace({ progress: true }));
   $("aiBgStatusStop")?.addEventListener("click", () => { state.aiAbortCtrl?.abort(); });
   $("aiBgStatusDismiss")?.addEventListener("click", () => { $("aiBgStatus").classList.add("hidden"); $("aiBgStatusStop")?.classList.remove("hidden"); });
-  // שחזור שורות רומאג'י שכבר תורגמו בטעות — רק כשיש טקסט מקור שמור
+  // Revert confirmed AI translations only; never overwrite someone's manual subtitle edits.
   $("btnRestoreRomaji")?.addEventListener("click", () => {
-    const mode = $("aiRomajiSkip")?.value || "top";
-    const restorable = state.cues.filter((c) => {
-      if (!c.original || !looksLikeRomaji(c.original)) return false;
-      const align = Number(c.style?.align) || 2;
-      if (mode !== "all" && align < 7) return false;
-      return String(c.text || "").trim() !== String(c.original).trim();
-    });
-    if (!restorable.length) return showToast("לא נמצאו שורות רומאג'י ששונו ושיש להן מקור שמור לשחזור.", "info");
+    if (state.aiAbortCtrl || state.singleAiController || comparisonController) return showToast("המתן לסיום פעולת התרגום לפני השחזור.");
+    const preserved = findPreservedRomaji(state.cues, getQaOptions());
+    const restorable = state.cues.filter((c) => c.id !== state.editingCueId && !state.editorDrafts.has(c.id) &&
+      preserved.has(c) && hasAiTranslation(c) &&
+      c.aiTranslation.before === (c.ass?.plain || c.original));
+    if (!restorable.length) return showToast("לא נמצאו שורות רומאג'י עם תרגום AI שמור שאפשר לשחזר בלי לדרוס עריכה ידנית.", "info");
     pushUndo();
-    restorable.forEach((c) => setManualCueText(c, c.original));
+    restorable.forEach(removeAiTranslation);
     persistAutosave(true);
     refreshAllViews();
-    showToast(`↩️ שוחזרו ${restorable.length} שורות רומאג'י למקור הלטיני. אפשר לבטל עם כפתור הביטול.`, "success");
+    showToast(`↩️ שוחזרו ${restorable.length} שורות רומאג'י למקור. אפשר לבטל את השחזור.`, "success");
   });
-  $("aiRomajiSkip")?.addEventListener("change", () => { persistAutosave(false); renderDrawerList(); });
   $("aiContextGenre")?.addEventListener("change", renderDrawerList);
-  $("btnQuickAiTest").onclick = (e) => runAiTest(e.currentTarget, $("aiQuickResult"), () => configFromPicker(QUICK_MODEL, $("aiProviderQuick").value));
+  $("btnQuickAiTest").onclick = (e) => runAiTest(e.currentTarget, $("aiQuickResult"), () => {
+    const provider = $("aiProviderQuick").value;
+    const input = credentialInput(provider);
+    const typed = input?.value.trim();
+    const settings = typed ? { ...loadAiSettings(), [`${provider}Key`]: typed } : loadAiSettings();
+    return configFromPicker(QUICK_MODEL, provider, settings);
+  });
 
   // סנכרון זמן גלובלי (כולל חישוב אוטומטי ממיקום הווידאו הנוכחי!) + חיפוש והחלפה
   $("btnDrawerShiftTime").onclick = () => {
@@ -2335,10 +2582,10 @@ function bindEvents() {
       });
       persistAutosave(true);
       refreshAllViews();
-      $("utilityModal").classList.add("hidden");
+      setUtilityVisible(false);
       showToast(`⏱️ כל הכתוביות הוזזו ב-${ms}ms`, "success");
     };
-    $("utilityModal").classList.remove("hidden");
+    setUtilityVisible(true);
   };
 
   $("btnDrawerFindReplace").onclick = () => {
@@ -2366,10 +2613,10 @@ function bindEvents() {
       });
       persistAutosave(true);
       refreshAllViews();
-      $("utilityModal").classList.add("hidden");
+      setUtilityVisible(false);
       showToast(`🔁 הוחלף ב-${count} שורות`, "success");
     };
-    $("utilityModal").classList.remove("hidden");
+    setUtilityVisible(true);
   };
 
   // Undo / Redo
@@ -2377,13 +2624,25 @@ function bindEvents() {
   $("btnRedo").onclick = redo;
 
   // מודאלים: AI, QA, ייצוא והגדרות
-  $("btnOpenAiModal").onclick = () => {
+  function openAiWorkspace({ progress = false } = {}) {
     syncQuickAi();
     $("aiTranslateModal").classList.remove("hidden");
-  };
-  $("btnAiOpenKeys").onclick = () => {
-    $("aiTranslateModal").classList.add("hidden");
-    openSettingsModal();
+    $("aiWorkspaceBody").scrollTop = 0;
+    if (progress && !$("aiProgressBox").classList.contains("hidden")) $("aiProgressBox").scrollIntoView({ block: "start" });
+    $("aiTranslateModal").querySelector("[data-close-modal]").focus({ preventScroll: true });
+  }
+  $("btnOpenAiModal").onclick = () => openAiWorkspace();
+  $("aiTranslateModal").querySelectorAll("[data-ai-jump]").forEach((button) => {
+    button.onclick = () => {
+      const section = $(button.dataset.aiJump);
+      section.open = true;
+      section.scrollIntoView({ block: "start" });
+      section.querySelector("summary").focus({ preventScroll: true });
+    };
+  });
+  $("btnSettingsOpenAi").onclick = () => {
+    $("settingsModal").classList.add("hidden");
+    openAiWorkspace();
   };
   $("btnPrepareAiCompare").onclick = prepareQualityComparison;
   $("btnRunAiCompare").onclick = runQualityComparison;
@@ -2396,7 +2655,8 @@ function bindEvents() {
   $("aiCompareProvider").onchange = fillComparisonModels;
   fillComparisonModels();
   $("btnResetAiTranslation").onclick = resetAiTranslations;
-  $("btnAiStartRun").onclick = runBatchAiTranslation;
+  $("btnAiStartRun").onclick = () => runBatchAiTranslation();
+  $("btnAiResumeRun").onclick = () => runBatchAiTranslation({ resume: true });
   $("btnAiCancelRun").onclick = () => { state.aiAbortCtrl?.abort(); showToast("⏹ התרגום נעצר", "info"); };
 
   $("btnOpenQaModal").onclick = openQaModal;
@@ -2460,6 +2720,33 @@ function bindEvents() {
   $("mkvDefaultAudioSel").onchange = (e) => { e.currentTarget.dataset.changed = "yes"; };
 
   const profile = $("expAssTypography"), legacyRtl = $("expAssLegacyRtl");
+  $("expCleanRomaji").onchange = () => renderActiveSubtitleOnVideo();
+  let fontSelection = 0;
+  $("fileAssPreviewFonts").onchange = async (event) => {
+    const selection = ++fontSelection;
+    const input = event.currentTarget;
+    const files = [...input.files];
+    input.value = "";
+    if (!files.length) return;
+    const status = $("assPreviewFontStatus");
+    try {
+      if (files.length > 16 || files.reduce((n, file) => n + file.size, 0) > 24 * 1024 * 1024) throw new Error();
+      const fonts = await Promise.all(files.map(async (file) => new Uint8Array(await file.arrayBuffer())));
+      const valid = fonts.every((bytes) => {
+        if (bytes.length < 12) return false;
+        const tag = String.fromCharCode(...bytes.subarray(0, 4));
+        return ["OTTO", "ttcf", "wOFF", "wOF2"].includes(tag) || [0,1,0,0].every((byte, i) => bytes[i] === byte);
+      });
+      if (!valid) throw new Error();
+      if (selection !== fontSelection) return;
+      localAssFonts = fonts;
+      syncPreviewFonts();
+      status.textContent = `נטענו ${fonts.length} קובצי גופן לתצוגה בכרטיסייה זו בלבד.`;
+      renderActiveSubtitleOnVideo();
+    } catch {
+      if (selection === fontSelection) status.textContent = "לא נטענו גופנים. בחר עד 16 קובצי גופן תקינים, עד 24 MB בסך הכול.";
+    }
+  };
   try {
     profile.value = assTemplateMode(localStorage.getItem(ASS_TEMPLATE_KEY) ?? "may");
     legacyRtl.checked = localStorage.getItem(ASS_LEGACY_RTL_KEY) === "true";
@@ -2592,26 +2879,8 @@ function bindEvents() {
     });
   }
 
-  // הגדרות
-  let settingsDraft;
-  function showSettingsProvider(provider) {
-    $("setModelScopeKeyGroup").hidden = provider !== "modelscope";
-    $("setPollinationsKeyGroup").hidden = provider !== "pollinations";
-    $("setAiProviderHint").textContent = provider === "modelscope" ? "רק מפתח ModelScope ישמש לבדיקה הזו."
-      : provider === "pollinations" ? "רק מפתח Pollinations מוגבל ל-Quest ישמש לבדיקה הזו."
-      : "ספק זה אינו דורש מפתח. מפתחות של ספקים אחרים לא יישלחו אליו.";
-    $("setCatalogStatus").textContent = "";
-  }
+  // General settings no longer duplicate the AI controls.
   const openSettingsModal = async () => {
-    const s = loadAiSettings();
-    $("setModelScopeKey").value = s.modelscopeKey;
-    $("setPollinationsKey").value = s.pollinationsKey;
-    $("setAiLegacyNotice").classList.toggle("hidden", !legacyAiSettingsPresent());
-    settingsDraft = { ...s };
-    redrawModelPicker(SETTINGS_MODEL, s.provider, s[`${s.provider}Model`]);
-    $("setAiProvider").value = s.provider;
-    showSettingsProvider(s.provider);
-    resetAiTest();
     await renderSavedProjectsList();
     $("settingsModal").classList.remove("hidden");
   };
@@ -2629,11 +2898,11 @@ function bindEvents() {
     $("btnUtilApply").onclick = async () => {
       const name = ($("utilArchiveName").value || defName).trim();
       await saveProjectArchive({ id: uid("proj"), name, cueCount: state.cues.length, snapshot: buildSessionSnapshot() });
-      $("utilityModal").classList.add("hidden");
+      setUtilityVisible(false);
       await renderSavedProjectsList();
       showToast(`💾 הפרויקט "${name}" נשמר בארכיון המקומי!`, "success");
     };
-    $("utilityModal").classList.remove("hidden");
+    setUtilityVisible(true);
   };
 
   $("btnClearVideoLink").onclick = async () => {
@@ -2655,65 +2924,21 @@ function bindEvents() {
     showToast("🗑️ הקשר ומילון ה-AI נוקו", "info");
   };
   $("btnOpenSettings").onclick = openSettingsModal;
-  function updateSettingsModel() {
-    resetAiTest();
-    const provider = settingsDraft.provider;
-    updateModelNotice(SETTINGS_MODEL, provider);
-    if (provider !== "local") settingsDraft[`${provider}Model`] = readModelPicker(SETTINGS_MODEL, provider);
-  }
-  $("setAiModel").onchange = updateSettingsModel;
-  $("setAiCustomModel").oninput = updateSettingsModel;
-  $("setAiProvider").onchange = () => {
-    resetAiTest();
-    const provider = settingsDraft.provider = $("setAiProvider").value;
-    showSettingsProvider(provider);
-    $(SETTINGS_MODEL.search).value = "";
-    redrawModelPicker(SETTINGS_MODEL, provider, settingsDraft[`${provider}Model`]);
-  };
-  $("setModelScopeKey").oninput = $("setPollinationsKey").oninput = resetAiTest;
-  function settingsFormKeys() {
-    return { modelscopeKey: $("setModelScopeKey").value, pollinationsKey: $("setPollinationsKey").value };
-  }
-  function settingsFormConfig() {
-    return configFromPicker(SETTINGS_MODEL, $("setAiProvider").value, { ...settingsDraft, ...settingsFormKeys() });
-  }
-  function saveSettingsForm() {
-    const keys = settingsFormKeys();
-    const config = settingsFormConfig();
-    const { provider } = config;
-    if (provider !== "local") settingsDraft[`${provider}Model`] = config.model;
-    // This form owns models/keys only. Do not overwrite privacy decisions from a stale draft.
-    validateAiConfig({ ...config, key: config.key || (provider === "pollinations" ? "sk_not_a_request" : provider === "modelscope" ? "not-a-request" : "") });
-    settingsDraft = saveAiSettings({ ...keys, provider, ...Object.fromEntries(Object.keys(AI_MODELS).filter((p) => p !== "local").map((p) => [`${p}Model`, settingsDraft[`${p}Model`]])) });
-    syncQuickAi(settingsDraft);
-    return config;
-  }
-  $("btnSaveSettings").onclick = () => {
-    try { saveSettingsForm(); showToast("💾 הגדרות ה-AI נשמרו!", "success"); }
-    catch (err) { $("aiTestResult").textContent = `❌ ${err.message}`; }
-  };
-  $("btnTestAiKey").onclick = (e) => runAiTest(e.currentTarget, $("aiTestResult"), settingsFormConfig);
   $("btnResetRecommended").onclick = () => {
     if (state.aiAbortCtrl || state.singleAiController || comparisonController) {
-      $("aiTestResult").textContent = "המתן לסיום התרגום או ההשוואה לפני איפוס ההגדרות.";
+      $("aiBatchNotice").textContent = "המתן לסיום התרגום או ההשוואה לפני איפוס ההגדרות.";
       return;
     }
     if (!confirm("להחזיר מודלים, אפשרויות תרגום וניגון להגדרות המומלצות ולכבות שיתוף אוטומטי עם ספקים אחרים? מפתחות, שם היצירה, מילון, וידאו, תזמונים, עיצוב וכתוביות יישארו כפי שהם.")) return;
     resetAiTest();
-    // Preserve existing keys and any new, unsaved key text in the form. Save new keys only on explicit Save.
-    settingsDraft = resetRecommendedAiSettings();
-    $("setAiProvider").value = settingsDraft.provider;
-    showSettingsProvider(settingsDraft.provider);
-    $(SETTINGS_MODEL.search).value = "";
+    // Preserve saved keys. No draft key is written by reset.
     $(QUICK_MODEL.search).value = "";
-    redrawModelPicker(SETTINGS_MODEL, settingsDraft.provider, settingsDraft[`${settingsDraft.provider}Model`]);
-    syncQuickAi(settingsDraft);
+    syncQuickAi(resetRecommendedAiSettings());
     $("aiContextGenre").value = "natural";
     $("aiCheckCriticPass").checked = true;
     $("aiCheckNikud").checked = false;
     $("aiCheckOnlyUntranslated").checked = true;
     $("aiCheckAutoRtl").checked = true;
-    $("aiRomajiSkip").value = "top";
     $("aiBatchSize").value = "35";
     $("playbackRateSel").value = "1";
     video.playbackRate = 1;
@@ -2726,7 +2951,7 @@ function bindEvents() {
     persistAutosave(true);
     savePlaybackPosition();
     refreshAllViews();
-    $("aiTestResult").textContent = "ההגדרות המומלצות נשמרו. מפתחות, וידאו ונתוני הפרויקט נשמרו ללא שינוי.";
+    $("aiBatchNotice").textContent = "ההגדרות המומלצות נשמרו. מפתחות, וידאו ונתוני הפרויקט נשמרו ללא שינוי.";
   };
 
   // גיבוי נייד: ללא וידאו, מפתחות או הרשאות לקובץ.
@@ -2776,7 +3001,6 @@ function bindEvents() {
       $("aiCheckNikud").checked = parsed.aiContext.nikud;
       $("aiCheckOnlyUntranslated").checked = parsed.aiContext.onlyUntranslated;
       $("aiCheckAutoRtl").checked = parsed.aiContext.autoRtl;
-      if ($("aiRomajiSkip")) $("aiRomajiSkip").value = parsed.aiContext.romajiSkip || "top";
       $("aiBatchSize").value = parsed.aiContext.batchSize;
       applyGlobalStyleToInputs();
       persistAutosave(true);
@@ -2802,10 +3026,12 @@ function bindEvents() {
 
   // סגירת מודאלים
   document.querySelectorAll("[data-close-modal]").forEach((b) => {
-    b.onclick = () => $(b.dataset.closeModal)?.classList.add("hidden");
+    b.onclick = () => b.dataset.closeModal === "utilityModal" ? setUtilityVisible(false) : $(b.dataset.closeModal)?.classList.add("hidden");
   });
   document.querySelectorAll(".modal-overlay").forEach((ov) => {
-    ov.addEventListener("click", (e) => { if (e.target === ov) ov.classList.add("hidden"); });
+    ov.addEventListener("click", (e) => {
+      if (e.target === ov) ov === utility ? setUtilityVisible(false) : ov.classList.add("hidden");
+    });
   });
 
   // קיצורי מקלדת
@@ -2816,6 +3042,13 @@ function bindEvents() {
       return;
     }
     if (e.key === "Escape") {
+      if (fullDialog.open) {
+        e.preventDefault();
+        if (!utility.classList.contains("hidden")) setUtilityVisible(false);
+        else closeFullscreenEditor();
+        return;
+      }
+      if (fullscreenActive() && !fullControls.hidden) { e.preventDefault(); hideFullscreenControls(); focusStage(); return; }
       if (playerShell.classList.contains("player-expanded")) { expandInPage(false); return; }
       if (!$("onVideoEditor").classList.contains("hidden")) { closeOnVideoEditor(false, true); return; }
       document.querySelectorAll(".modal-overlay:not(.hidden)").forEach((m) => m.classList.add("hidden"));
@@ -2827,6 +3060,18 @@ function bindEvents() {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y" && !["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) {
       e.preventDefault(); redo(); return;
     }
+    if (fullDialog.open) return;
+    if (fullscreenActive() && e.key === "Tab" && fullControls.contains(document.activeElement)) {
+      const buttons = [...fullControls.querySelectorAll("button:not(:disabled), input:not(:disabled), select:not(:disabled)")]
+        .filter((node) => node.getClientRects().length);
+      if ((!e.shiftKey && document.activeElement === buttons.at(-1)) || (e.shiftKey && document.activeElement === buttons[0])) {
+        e.preventDefault(); hideFullscreenControls(); focusStage(); return;
+      }
+    }
+    if (e.key === "Tab" && fullscreenActive() && !fullControls.contains(document.activeElement)) {
+      e.preventDefault(); showFullscreenControls();
+      (e.shiftKey ? $("videoScrubber") : fullscreenSubtitles).focus(); return;
+    }
     if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
     if (document.querySelector(".modal-overlay:not(.hidden)")) return;
 
@@ -2836,14 +3081,14 @@ function bindEvents() {
     else if (e.key === "ArrowRight") { e.preventDefault(); $("btnSeekFwd").click(); }
     else if (e.key === "[") $("btnPrevCue").click();
     else if (e.key === "]") $("btnNextCue").click();
-    else if (e.key.toLowerCase() === "e") { e.preventDefault(); openOnVideoEditor(); }
-    else if (e.key.toLowerCase() === "l") {
+    else if (e.code === "KeyE") { e.preventDefault(); if (fullscreenActive()) openFullscreenEditor(true); else openOnVideoEditor(); }
+    else if (e.code === "KeyL" && !e.repeat) {
       e.preventDefault();
       if (fullscreenActive()) fullscreenSubtitles.click();
       else setDrawerOpen(!state.drawerOpen);
     }
-    else if (e.key.toLowerCase() === "f") { e.preventDefault(); $("btnFullscreen").click(); }
-    else if (e.key.toLowerCase() === "m" && !e.repeat) { e.preventDefault(); $("btnMuteVideo").click(); }
+    else if (e.code === "KeyF") { e.preventDefault(); $("btnFullscreen").click(); }
+    else if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); $("btnMuteVideo").click(); }
     else if (e.key === "ArrowUp" && fullscreenActive()) { e.preventDefault(); mediaControls.adjustVolume(0.05); }
     else if (e.key === "ArrowDown" && fullscreenActive()) { e.preventDefault(); mediaControls.adjustVolume(-0.05); }
   });
@@ -2894,6 +3139,15 @@ function applyGlobalStyleToInputs() {
   };
   window.addEventListener("pointerdown", armBack, { passive: true });
   window.addEventListener("popstate", () => {
+    if ($("fullscreenSubtitleDialog").open) {
+      const sheet = $("utilityModal");
+      if (!sheet.classList.contains("hidden")) sheet.querySelector("[data-close-modal]").click();
+      else $("btnCloseFullscreenSubtitles").click();
+      backArmed = false; armBack(); return;
+    }
+    if ($("playerShell").classList.contains("is-full-view")) {
+      $("btnFullscreen").click(); backArmed = false; armBack(); return;
+    }
     if (!$("onVideoEditor").classList.contains("hidden")) { closeOnVideoEditor(false, true); backArmed = false; armBack(); return; }
     const openModal = Array.from(document.querySelectorAll(".modal-overlay:not(.hidden)")).pop();
     if (openModal) { openModal.classList.add("hidden"); backArmed = false; armBack(); return; }

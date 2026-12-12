@@ -321,7 +321,44 @@ function assPlainText(text, spaced = false) {
     .replace(/\\([Nnh])/g, "＼$1").replace(/\r\n?|\n/g, spaced ? " \\N " : "\\N");
 }
 
-export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = false, typography = "source", legacyRtl = false } = {}) {
+// Resolve only strong upper-lyric collisions with bounded, predictable geometry.
+// Source rows are untouched. Translated English of the song and signs are not moved.
+function layoutUpperRomaji(doc, romaji, typography) {
+  const result = new Map();
+  const height = Number(doc.playResY) || 288;
+  const width = Number(doc.header.match(/^PlayResX:\s*(\d+)/im)?.[1]) || height * 16 / 9;
+  const seen = new Set(), zones = new Map();
+  const n = "-?\\d+(?:\\.\\d+)?";
+  const position = new RegExp(`\\\\pos\\(\\s*(${n})\\s*,\\s*(${n})\\s*\\)`, "i");
+  for (const cue of [...romaji].sort((a,b) => a.start - b.start || a.ass?.order - b.ass?.order)) {
+    if (!cue.ass || (cue.text ?? cue.original) !== cue.ass.plain) continue;
+    const raw = cue.ass.raw;
+    const evidence = assRomajiEvidence(cue, height);
+    if (!evidence.top || evidence.fx || /\\(?:move\s*\(|t\s*\(|org\s*\(|i?clip\s*\(|fr[xyz]?\s*[-\d]|p[1-9])/i.test(raw)) continue;
+    const sig = JSON.stringify([cue.start, cue.end, cue.ass.fields.map((value, i) => /^(?:start|end)$/i.test(cue.ass.columns[i]) ? "" : value), cue.style]);
+    if (seen.has(sig)) { result.set(cue, { duplicate: true }); continue; }
+    seen.add(sig);
+    // Standard top-aligned rows without explicit coordinates already get libass collision placement.
+    const p = raw.match(position);
+    const align = Number(cue.style?.align) || 2;
+    if (!p || align < 7 || Math.abs(Number(p[1]) - width / 2) > width * 0.18 || Number(p[2]) > height * 0.43) continue;
+    const inlineSize = Math.max(0, ...[...raw.matchAll(/\\fs(\d+(?:\.\d+)?)(?![a-z])/gi)].map((m) => Number(m[1])));
+    const estimate = (Math.max(inlineSize, typography === "may" ? 75 : Number(cue.style?.fontSize) || 52) * 1.20 + 6) *
+      (1 + (cue.ass.plain.match(/\n/g)?.length || 0));
+    const y = Number(p[2]);
+    const zone = zones.get(align) || [];
+    let placed = y;
+    for (const prev of zone.filter((entry) => entry.end > cue.start).sort((a,b) => a.y - b.y)) {
+      if (placed < prev.y + prev.height && placed + estimate > prev.y) placed = prev.y + prev.height;
+    }
+    if (placed + estimate > height * 0.58) placed = y; // Do not push into dialogue/safe area; leave complex collisions for manual review.
+    if (placed !== y) result.set(cue, { body: raw.replace(p[0], `\\pos(${p[1]},${Math.round(placed)})`) });
+    zones.set(align, [...zone.filter((entry) => entry.end > cue.start), { end: cue.end, y: placed, height: estimate }]);
+  }
+  return result;
+}
+
+export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = false, typography = "source", legacyRtl = false, cleanRomaji = false } = {}) {
   if (!doc?.header || !Array.isArray(doc.eventCols)) return exportToAss(cues, globalStyle, { fixRtlMarks, typography, legacyRtl });
   const mode = assTemplateMode(typography);
   if (legacyRtl) fixRtlMarks = false;
@@ -347,7 +384,18 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
       return `${section.trimEnd()}\nStyle: ${line}\n\n`;
     });
   }
-  header = applyAssTypography(header, mode, legacy ? SSA_STYLE_COLUMNS : ASS_STYLE_COLUMNS);
+  const preserved = mode !== "source" || cleanRomaji || legacyRtl ? findPreservedRomaji(cues, { scriptHeight: doc.playResY }) : new Set();
+  // The karaoke generator precomputes pixel positions using the original font dimensions.
+  // Use profile typography for translated text, not for those original rendered fragments.
+  const originalStyles = new Set([...preserved].flatMap((cue) => {
+    const e = assRomajiEvidence(cue, doc.playResY);
+    return (e.fx && (e.motion || e.karaoke)) ? [e.styleName.toLowerCase()] : [];
+  }));
+  // A rare shared style still needs the profile for its translated rows; add an alias only for original FX events.
+  const sharedStyles = new Set(cues.filter((cue) => !preserved.has(cue)).map((cue) => assRomajiEvidence(cue, doc.playResY).styleName.toLowerCase()));
+  const aliases = new Map();
+  header = applyAssTypography(header, mode, legacy ? SSA_STYLE_COLUMNS : ASS_STYLE_COLUMNS, { originalStyles, sharedStyles, aliases });
+  const layout = cleanRomaji ? layoutUpperRomaji(doc, preserved, mode) : new Map();
   const events = cues.slice().sort((a, b) => (a.ass?.order ?? 1e9) - (b.ass?.order ?? 1e9) || a.start - b.start).map((cue) => {
     const st = cue.style || {}, base = cue.ass?.style || {};
     const currentText = String(cue.text ?? cue.original ?? "");
@@ -360,14 +408,20 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
     const color = /^#[\da-f]{6}$/i.test(st.color || "") ? st.color : globalStyle.color;
     if ((st.color !== base.color || !cue.ass) && /^#[\da-f]{6}$/i.test(color || "")) tags.push(`\\c${hexToAssColor(color, "")}&`);
     if ((Number(st.rotate) || 0) !== (Number(base.rotate) || 0)) tags.push(`\\frz${Number(st.rotate) || 0}`);
-    let body = cue.ass?.raw || "";
+    const layoutCue = layout.get(cue);
+    let body = layoutCue?.body || cue.ass?.raw || "";
     if (edited) {
       // Keep safe timing-independent presentation. Syllable-level karaoke or a
       // style reset partway through the source cannot be aligned to new words.
       const lead = body.match(/^(?:\{[^}]*\})+/)?.[0] || "";
-      const stable = lead.replace(/\\(?:kf|ko|kt|k)\s*\d+/gi, "").replace(/\\p\d+/gi, "").replace(/\{\s*\}/g, "");
+      let stable = lead.replace(/\\(?:kf|ko|kt|k)\s*\d+/gi, "").replace(/\\p\d+/gi, "");
+      if (mode === "may" && isHebrewDialogue(currentText)) {
+        // Source inline font/size (including in transforms) would override the selected profile.
+        stable = stable.replace(/\\fn[^\\{}(),]*|\\fs[+-]?\d+(?:\.\d+)?(?=[\\{}),]|\s|$)/gi, "");
+      }
+      stable = stable.replace(/\{\s*\}/g, "");
       body = (mode === "april" ? "" : stable) + assPlainText(fixRtlMarks ? applyRtlBidiMarks(currentText) : currentText, mode === "may");
-    } else if (fixRtlMarks) {
+    } else if (fixRtlMarks && !preserved.has(cue)) {
       body = markAssDialogue(body);
     }
     if (tags.length) {
@@ -378,22 +432,24 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
     const original = Object.fromEntries((cue.ass?.columns || []).map((key, i) => [key.toLowerCase(), cue.ass.fields[i]]));
     if (!/\{[^}]*\\p[1-9]\d*[^}]*\}/i.test(body)) {
       if (mode === "april" && isHebrewDialogue(currentText)) body = body.replace(/\{[^}]*\}/g, "");
-      if (legacyRtl) body = legacyVisualAssText(body);
+      if (legacyRtl && (edited || !preserved.has(cue))) body = legacyVisualAssText(body);
     }
     const preserveStart = original.start && parseTimeToSec(original.start) === cue.start;
     const preserveEnd = original.end && parseTimeToSec(original.end) === cue.end;
     const row = { ...original, start: preserveStart ? original.start : formatAssTime(cue.start), end: preserveEnd ? original.end : formatAssTime(cue.end), text: body };
+    const sourceFx = !edited && preserved.has(cue) && aliases.get(String(row.style || "").toLowerCase());
     const alias = mode === "april" && isSpokenAssStyle(row.style) && row.style !== "Default";
-    if (alias) row.style = "Default";
+    if (sourceFx) row.style = sourceFx;
+    else if (alias) row.style = "Default";
     const prefix = cue.ass?.prefix;
     const matchingCols = cue.ass?.columns?.length === columns.length && cue.ass.columns.every((k, i) => k.toLowerCase() === columns[i].toLowerCase());
-    if (!alias && preserveStart && preserveEnd && matchingCols && typeof prefix === "string" && /^\s*Dialogue:/i.test(prefix)
+    if (!sourceFx && !alias && preserveStart && preserveEnd && matchingCols && typeof prefix === "string" && /^\s*Dialogue:/i.test(prefix)
         && !/[\r\n]/.test(prefix) && prefix.endsWith(",")) {
       const fields = splitAssFields(prefix.trimStart().replace(/^Dialogue:\s*/i, ""), columns.length);
-      if (fields && fields.slice(0,-1).every((v,i) => v === cue.ass.fields[i])) return `${prefix}${body}`;
+      if (fields && fields.slice(0,-1).every((v,i) => v === cue.ass.fields[i])) return `${layoutCue?.duplicate ? prefix.replace(/Dialogue:/i, "Comment:") : prefix}${body}`;
     }
     if (!cue.ass) Object.assign(row, { layer: "0", marked: "Marked=0", style: appStyle, marginl: "0", marginr: "0", marginv: "0" });
-    return `Dialogue: ${columns.map((key) => row[key.toLowerCase()] ?? "").join(",")}`;
+    return `${layoutCue?.duplicate ? "Comment" : "Dialogue"}: ${columns.map((key) => row[key.toLowerCase()] ?? "").join(",")}`;
   });
   return `${header.trimEnd()}\n\n[Events]\nFormat: ${columns.join(", ")}\n${events.join("\n")}\n`;
 }
@@ -420,25 +476,132 @@ export function looksUntranslatedEnglish(text) {
     && !/^(?:FBI|CIA|NASA|NATO|UNESCO|NBA|NFL|GPS|USB|Wi-Fi|HDMI|DVD|TV|BBC|CNN|USA|UK)$/.test(t);
 }
 
-// זיהוי שמרני של רומאג'י (הגיית יפנית באותיות לטיניות, למשל שורת ההגייה מעל תרגום השיר).
-// מיקום עליון לבדו אינו מספיק — אנגלית אמיתית יכולה להופיע למעלה. לכן נדרש גם:
-// 3+ מילים לטיניות, בלי מילות יסוד אנגליות, לפחות 80% מילים במבנה הברות יפני (עיצור+תנועה),
-// וסמן יפני מפורש (חלקיק/סיומת) או מספיק מילים קצרות טיפוסיות.
-const ROMAJI_TOKEN = /^(?:(?:[bcdfghjkmnprstvwyz]{1,2})?[aiueo]{1,2}n?)+$/i;
-const ROMAJI_MARKERS = new Set(["no", "wa", "ga", "ni", "de", "mo", "ka", "ne", "yo", "na", "ze", "zo", "sa", "desu", "masu", "da", "nai", "janai", "tai", "koto", "mono", "kimi", "anata", "boku", "ore", "watashi", "atashi", "minna", "mina", "sore", "kore", "are", "doko", "nani", "nan", "naze", "dou", "sono", "kono", "ano", "yoku", "sugoi", "chotto", "motto", "zutto", "kitto", "mou", "mada", "demo", "dakara", "soshite", "ja", "jaa", "mata", "onegai", "arigatou", "gomen", "suman", "daijoubu", "yabai", "suki", "kirai", "hayaku", "osoi", "atsui", "samui", "ookii", "chiisai", "ii", "dame", "hontou", "tabun", "kawaii", "kakkoii", "senpai", "sensei", "chan", "kun", "san", "sama"]);
-const ENGLISH_STOPWORDS = new Set(["the", "a", "an", "and", "or", "but", "if", "of", "at", "by", "for", "with", "about", "into", "through", "during", "before", "after", "above", "below", "to", "from", "up", "down", "in", "out", "on", "off", "over", "under", "again", "then", "once", "here", "there", "when", "where", "why", "how", "all", "any", "both", "each", "few", "more", "most", "other", "some", "such", "nor", "not", "only", "own", "same", "than", "too", "very", "can", "will", "just", "should", "now", "my", "our", "your", "him", "his", "her", "its", "them", "their", "what", "which", "who", "this", "that", "these", "those", "am", "is", "are", "was", "were", "be", "been", "have", "has", "had", "do", "does", "did", "would", "could", "shall", "may", "might", "must", "let", "get", "got", "make", "made", "take", "took", "know", "think", "see", "look", "want", "give", "going", "come", "came", "said", "tell", "told", "well", "like", "right", "wait", "stop", "please", "thanks", "thank", "sorry", "never", "ever", "still", "even", "really", "thing", "things", "way", "back", "much", "many", "first", "last", "good", "bad", "new", "old", "big", "little", "long", "great", "own", "same", "man", "men", "woman", "women", "day", "night", "time", "life", "world", "house", "home", "school", "work", "place", "name", "friend", "friends", "love", "war", "death", "kill", "dead", "die", "blood", "fight", "power", "king", "lord", "god", "girl", "boy", "girls", "boys"]);
+// Local language check; ASS metadata corroborates short/ambiguous lyrics, but never overrides evidence of English.
+// Accept Hepburn, common Kunrei spellings, nasal n/n', doubled consonants and long-vowel diacritics.
+const ROMAJI_TOKEN = /^(?:n'|n(?=$|[^aiueoy])|(?:(?:[kgsztdnhbpmr]y|sh|ch|ts|[kgsztdnhbpmrfvwyjc])?)[aiueo]|([kstphbgzdfjc])(?=\1|ch|sh|ts))+$/i;
+const JP_STRONG = new Set("kimi anata boku watashi atashi ore dare nani naze doko kokoro sekai yume mirai hikari namida egao ashita kyou boku bokura bokutachi watashitachi mou mada motto zutto kitto soshite dakara arigatou gomen onegai daijoubu janai nai desu masu deshita mashita kudasai da yo ne ze zo kana koto sora hoshi kaze yoru tsuki taiyou itsumo itsuka omoi ai koi uta koe yoru kimi shinjite todoke mou tada hitotsu futari suki kirai chotto minna sore kore nara hontou towa tsunagu tsunagaru utau negai kanashii aisuru kagayaku issho mata".split(" "));
+const JP_PARTICLES = new Set("wa ga wo ni no de mo e to ka yo ne na ze zo sae dake made kara yori demo tte ja nara".split(" "));
+const JP_END = /(?:nakatta|arimashita|masen|mashita|deshita|kudasai|teshimau|rareru|tai|nai|masu|desu|teiru|teru|katta|tachi)$/;
+const SHORT_JP = /^(?:arigatou?|daijoubu|gomen(?:nasai)?|sayonara|konnichiwa|konbanwa|ohayou|ganbatte|onegai|yamete|suki|daisuki|anata|kimi|kokoro|namida|shinjite|hontou|hikari|kagayaku|zutto|itsumo|[a-z]{2,}(?:masu|desu|mashita|nakatta|kudasai))$/;
+const EN_STRONG = new Set("i me you he she we they us them our your yours his her their myself yourself the a an and or but if of with for from my is are was were will would shall should must can could might have has had been being does did dont doesnt didnt cant couldnt wont isnt arent wasnt werent ive ill im youre theyre gonna wanna gotta just only never ever not yes yeah okay hey oh hello goodbye thanks sorry please help love stay baby moon sunshine forever heart sky stars never shine dancing dance music together lonely dream sweet beautiful tonight save some time rain fire fly come keep enough light home night stop sing start hello alone".split(" "));
+const EN_SHORT_AMBIGUOUS = new Set("no to made madein are in on it at so go am be do up as or can me we he she see sea tea toe tie die day way say may mayday tie fee foe due dew new now pow boo too zoo wow bye low row tow bow how who why care date dare mate hate late rate fate cave save gave pave wave safe face base case name tame same game came make take lake cake bake wake sake ride hide side wide mine fine line wine time tire fire hire sire wire site kite bite white write quite rite hope rope cope note vote tone bone cone lone done gone none some more tore bore sore core wore love dove move cove hee aha hey la na nana woah ooh ah oh woo".split(" "));
+const LABEL_ROMAJI = /(?:^|[^a-z])(?:romaji|roumaji|romanji|romanized|romanised|hepburn|(?:jpn|japanese)[ _-]*(?:lyrics?|karaoke)|(?:lyrics?|karaoke)[ _-]*(?:jpn|japanese))(?:$|[^a-z])/i;
+const ROMAJI_LANE_LABEL = /^(?:op|ed|opening|ending|echo|song|karaoke)[ _-]+(?:ro|rom|jp|jpn|karaoke(?:[ _-]+ro)?)(?:[ _-]*\d+)?$/i;
+const ENGLISH_LANE_LABEL = /^(?:op|ed|opening|ending|echo|song|karaoke)[ _-]+(?:eng|en|english|translation)(?:[ _-]*\d+)?$/i;
+const LABEL_ENGLISH = /(?:^|[^a-z])(?:english|eng|translation|translated)(?:$|[^a-z])/i;
+const LABEL_SONG = /(?:^|[^a-z])(?:karaoke|lyrics?|songs?|ost|op\d*|ed\d*|opening|ending|kfx)(?:$|[^a-z])/i;
+function assRomajiEvidence(cue, scriptHeight) {
+  const ass = cue?.ass;
+  const get = (name) => ass?.fields?.[ass.columns?.findIndex((col) => col.trim().toLowerCase() === name)] || "";
+  const styleName = get("style").trim();
+  const labels = [styleName, get("effect"), get("name"), get("actor")].join(" ");
+  const words = labels.replace(/([a-z])([A-Z])/g, "$1 $2");
+  const raw = ass?.raw || "";
+  const tags = [...raw.matchAll(/\{([^}]*)\}/g)].map((m) => m[1]).join(" ");
+  const explicit = LABEL_ROMAJI.test(words);
+  const labelledLane = ROMAJI_LANE_LABEL.test(styleName);
+  const english = ENGLISH_LANE_LABEL.test(styleName) || (LABEL_ENGLISH.test(words) && !explicit);
+  const karaoke = /\\(?:k[oft]?)\s*\d+/i.test(tags);
+  const song = karaoke || LABEL_SONG.test(words);
+  const y = Number(tags.match(/\\(?:pos|move)\(\s*-?\d+(?:\.\d+)?\s*,\s*(-?\d+(?:\.\d+)?)/i)?.[1]);
+  const top = Number(ass?.style?.align || cue?.style?.align) >= 7 || (Number.isFinite(y) && scriptHeight > 0 && y >= 0 && y < scriptHeight * 0.43);
+  const fx = /^(?:fx|karaoke)$/i.test(get("effect").trim());
+  const motion = /\\(?:pos|move)\s*\(/i.test(tags) && /\\(?:t|fad|fade)\s*\(/i.test(tags);
+  return { explicit, english, song, karaoke, top, fx, motion, labelledLane, styleName,
+    lane: [styleName.toLowerCase(), ass?.layer || 0, top ? "top" : subtitlePositionGroup(cue)].join("|") };
+}
 
-export function looksLikeRomaji(text) {
-  const t = String(text || "").trim();
-  if (!t || isHebrewText(t)) return false;
-  const tokens = (t.match(/[A-Za-z]{2,}/g) || []).map((w) => w.toLowerCase());
-  if (tokens.length < 3) return false;
-  if (tokens.some((w) => ENGLISH_STOPWORDS.has(w))) return false;
-  const romajiish = tokens.filter((w) => ROMAJI_TOKEN.test(w));
-  if (romajiish.length / tokens.length < 0.8) return false;
-  const markers = tokens.filter((w) => ROMAJI_MARKERS.has(w)).length;
-  const avgLen = tokens.reduce((s, w) => s + w.length, 0) / tokens.length;
-  return markers >= 1 || (tokens.length >= 5 && avgLen <= 4.5);
+export function looksLikeRomaji(text, evidence = {}) {
+  const source = String(text || "").normalize("NFC");
+  if (!source || /[\u0590-\u05ff\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(source)) return false;
+  const signals = (line) => {
+    const hasLongVowels = /[āēīōūâêîôû]/i.test(line);
+    const normalized = line.toLowerCase().replace(/[’ʻ]/g, "'").normalize("NFD").replace(/\p{M}/gu, "");
+    const tokens = normalized.match(/[a-z]+(?:'[a-z]+)*/g)?.map((w) => w.replace(/(?<!n)'/g, "")) || [];
+    const core = tokens.filter((w) => JP_STRONG.has(w) && !EN_SHORT_AMBIGUOUS.has(w));
+    const particles = tokens.filter((w) => JP_PARTICLES.has(w));
+    const syllables = tokens.filter((w) => ROMAJI_TOKEN.test(w)).length;
+    const englishWords = tokens.filter((w) => EN_STRONG.has(w));
+    const englishLike = tokens.filter((w) => (EN_SHORT_AMBIGUOUS.has(w) || EN_STRONG.has(w)) && !JP_PARTICLES.has(w)).length;
+    const morphology = tokens.some((w) => w.length >= 5 && JP_END.test(w) && ROMAJI_TOKEN.test(w));
+    return { tokens, core, particles, syllables, englishWords, englishLike, morphology, hasLongVowels };
+  };
+  // Keep an explicitly bilingual cue eligible. A separate Japanese cue can be removed from the payload without changing English indices.
+  if (source.split(/\r?\n/).some((line) => {
+    const x = signals(line);
+    return x.englishWords.length >= 2 || (x.englishWords.length >= 1 && x.syllables < x.tokens.length && !x.core.length && !x.morphology);
+  })) return false;
+  const { tokens, core, particles, syllables, englishWords, englishLike, morphology, hasLongVowels } = signals(source);
+  const n = tokens.length;
+  if (!n || englishWords.length > Math.floor(n / 7) || englishLike > n / 3 || syllables < Math.ceil(n * 0.8)) return false;
+  if (evidence.english && !core.length && !morphology && !hasLongVowels) return false;
+  if (n === 1) return !englishLike && (hasLongVowels || ((evidence.explicit || evidence.song || evidence.top) && SHORT_JP.test(tokens[0])));
+  if (evidence.explicit && !englishLike && (core.length || particles.length || morphology || hasLongVowels || tokens.every((w) => w.length >= 4))) return true;
+  if (n >= 3 && ((core.length >= 2) || (core.length >= 1 && (particles.length || morphology || hasLongVowels)) || (morphology && particles.length))) return true;
+  if (n >= 2 && (evidence.song || evidence.top) && !englishLike) {
+    return core.length >= 2 || (core.length >= 1 && (particles.length || morphology || hasLongVowels)) ||
+      (n >= 3 && particles.length >= 2 && !tokens.every((w) => JP_PARTICLES.has(w))) || (hasLongVowels && (core.length || particles.length || morphology));
+  }
+  return n >= 4 && !englishLike && particles.length >= 2 && tokens.some((w) => w.length >= 4 && !JP_PARTICLES.has(w));
+}
+
+const romajiSource = (cue) => cue?.ass?.plain || cue?.original || cue?.text;
+
+export function isPreservedRomaji(cue, { scriptHeight } = {}) {
+  return looksLikeRomaji(romajiSource(cue), assRomajiEvidence(cue, scriptHeight));
+}
+
+// Only infer an ambiguous fragment from nearby, independently identified Japanese lines
+// in the same ASS style, layer and screen zone. Repeated display effects on one cue do not count as multiple lines.
+export function findPreservedRomaji(cues, { scriptHeight } = {}) {
+  const data = cues.map((cue) => {
+    const evidence = assRomajiEvidence(cue, scriptHeight);
+    const source = romajiSource(cue);
+    const authored = (evidence.explicit || evidence.labelledLane) && !evidence.english && (evidence.karaoke || evidence.fx && evidence.motion);
+    return { cue, source, evidence, authored, direct: authored || looksLikeRomaji(source, evidence) };
+  });
+  const romaji = new Set(data.filter((entry) => entry.direct).map(({ cue }) => cue));
+  const authored = data.filter((entry) => entry.authored);
+  const byLane = new Map();
+  for (const entry of data) {
+    const { evidence, cue } = entry;
+    // Karaoke generators sometimes emit a sibling style named e.g. "Echo".
+    // Require an animated, syllable-timed companion at the same time as an explicitly identified lane.
+    if (!entry.direct && !evidence.english && evidence.fx && evidence.karaoke && evidence.top &&
+        /^(?:echo|effect|kfx)(?:[ _-]*\d+)?$/i.test(evidence.styleName) &&
+        authored.some((a) => a.cue.ass.layer === cue.ass.layer && a.cue.start < cue.end && a.cue.end > cue.start)) {
+      entry.direct = true;
+      romaji.add(cue);
+    }
+    if (!entry.cue.ass || entry.evidence.english) continue;
+    const lane = byLane.get(entry.evidence.lane) || [];
+    lane.push(entry);
+    byLane.set(entry.evidence.lane, lane);
+  }
+  for (const lane of byLane.values()) {
+    lane.sort((a, b) => a.cue.start - b.cue.start);
+    for (let i = 0; i < lane.length; i++) {
+      const { cue, source, evidence, direct } = lane[i];
+      if (direct || !(evidence.explicit || evidence.song || evidence.top)) continue;
+      const fragment = String(source || "").trim().toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/[^a-z']/g, "");
+      if (!fragment || fragment.length > 5 || !ROMAJI_TOKEN.test(fragment) || EN_STRONG.has(fragment) || EN_SHORT_AMBIGUOUS.has(fragment)) continue;
+      if ((String(source).match(/[a-z]+/gi) || []).length !== 1) continue;
+      const anchors = new Map();
+      for (const delta of [-1, 1]) {
+        for (let j = i + delta; j >= 0 && j < lane.length && Math.abs(lane[j].cue.start - cue.start) <= 14; j += delta) {
+          const neighbor = lane[j];
+          if (Math.max(0, neighbor.cue.start - cue.end, cue.start - neighbor.cue.end) > 9 || !neighbor.direct) continue;
+          if (String(neighbor.source).trim().length < 6) continue;
+          const key = String(neighbor.source).toLowerCase().replace(/[^a-z]/g, "");
+          if (![...anchors.values()].some((time) => Math.abs(time - neighbor.cue.start) < 0.2)) anchors.set(key, neighbor.cue.start);
+          if (anchors.size >= 2) break;
+        }
+        if (anchors.size >= 2) break;
+      }
+      if (anchors.size >= 2) romaji.add(cue);
+    }
+  }
+  return romaji;
 }
 
 const normForCompare = (s) => String(s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
@@ -698,7 +861,7 @@ export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRt
 }
 
 // ניתוח בקרת איכות (מבקר כתוביות)
-export function analyzeSubtitlesQa(cues, { genre = "natural", romajiSkip = "top" } = {}) {
+export function analyzeSubtitlesQa(cues, { genre = "natural", scriptHeight } = {}) {
   const issues = [];
   let maxCps = 0;
   let untranslated = 0;
@@ -706,11 +869,12 @@ export function analyzeSubtitlesQa(cues, { genre = "natural", romajiSkip = "top"
 
   const sorted = (Array.isArray(cues) ? cues : []).slice().sort((a, b) => a.start - b.start);
 
+  const preservedRomaji = findPreservedRomaji(sorted, { scriptHeight });
   sorted.forEach((cue, i) => {
     const dur = Math.max(0.01, cue.end - cue.start);
     const txt = (cue.text || "").trim();
     const { cps, maxCps: readingLimit, lines, maxLine } = cueReadingMetrics(txt, dur, genre);
-    const keptRomaji = romajiSkip !== "off" && (romajiSkip === "all" || subtitlePositionGroup(cue) === "top") && looksLikeRomaji(txt);
+    const keptRomaji = !isHebrewDialogue(txt) && preservedRomaji.has(cue);
     if (!keptRomaji && cps > maxCps) maxCps = cps;
 
     const cueIssues = [];

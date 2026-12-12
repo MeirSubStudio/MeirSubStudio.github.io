@@ -4,11 +4,12 @@ export const isSpokenAssStyle = (value = '') => !String(value).trim() || STANDAR
 const DEFAULT_ASS = ['Default','Narkisim','66','&H00FFFFFF','&H000000FF','&H00000000','&H00000000','-1','0','0','0','100','100','0','0','1','3','0','2','60','60','69','1'];
 const APRIL_KEYS = 'name,fontname,fontsize,primarycolour,secondarycolour,outlinecolour,backcolour,bold,italic,underline,strikeout,scalex,scaley,spacing,angle,borderstyle,outline,shadow,alignment,marginl,marginr,marginv,encoding'.split(',');
 export const assTemplateMode = (mode) => ['april','may','source'].includes(mode) ? mode : 'source';
-export function applyAssTypography(header, mode, defaultColumns) {
+export function applyAssTypography(header, mode, defaultColumns, { originalStyles = new Set(), sharedStyles = new Set(), aliases = new Map() } = {}) {
   if (mode === 'source') return header;
   return header.replace(/^\[V4\+? Styles\][\s\S]*?(?=^\[|(?![\s\S]))/gim, (block) => {
     let columns = defaultColumns.map(k => k.toLowerCase());
     const names = new Set();
+    const originalAliases = [];
     const updated = block.replace(/^(Format:|Style:)([^\r\n]*)/gim, (line, type, rest) => {
       if (/^format/i.test(type)) {
         columns = rest.split(',').map(s => s.trim().toLowerCase());
@@ -19,6 +20,14 @@ export function applyAssTypography(header, mode, defaultColumns) {
       const name = cells[columns.indexOf('name')].trim();
       const key = name.toLowerCase();
       names.add(key);
+      if (originalStyles.has(key)) {
+        if (!sharedStyles.has(key)) return line;
+        const alias = `SubStudioOriginal_${name}`;
+        const original = cells.slice();
+        original[columns.indexOf("name")] = ` ${alias}`;
+        aliases.set(key, alias);
+        originalAliases.push(`${type}${original.join(",")}`);
+      }
       const recolor = (k, v) => {
         const at = columns.indexOf(k);
         if (at >= 0) cells[at] = cells[at].replace(/\S(?:.*?\S)?(?=\s*$)/, () => v).replace(/^\s*$/, v);
@@ -32,12 +41,13 @@ export function applyAssTypography(header, mode, defaultColumns) {
       if (mode === 'april') { recolor('bold','-1'); recolor('outline','3'); }
       return `${type}${cells.join(',')}`;
     });
-    if (mode !== 'april' || !columns.includes('fontsize')) return updated;
+    const withOriginals = originalAliases.length ? `${updated.trimEnd()}\n${originalAliases.join("\n")}\n\n` : updated;
+    if (mode !== 'april' || !columns.includes('fontsize')) return withOriginals;
     const missing = ['Default','Main'].filter(name => !names.has(name.toLowerCase())).map(name => {
       const style = aprilStyle(name, name === 'Main');
       return `Style: ${columns.map(k => style[k] ?? '0').join(',')}`;
     });
-    return missing.length ? `${updated.trimEnd()}\n${missing.join('\n')}\n\n` : updated;
+    return missing.length ? `${withOriginals.trimEnd()}\n${missing.join('\n')}\n\n` : withOriginals;
   });
 }
 function aprilStyle(name, main) {
