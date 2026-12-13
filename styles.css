@@ -521,6 +521,9 @@ kbd {
 html:has(body.player-expanded), body.player-expanded { overflow: hidden; scrollbar-width: none; }
 #playerShell.player-expanded { position: fixed; inset: 0; z-index: 1300; }
 #playerShell.is-full-view .video-stage { min-height: 0; border: 0; border-radius: 0; box-shadow: none; touch-action: manipulation; }
+/* Override both the caption hover cursor and the ASS canvas inline cursor, never the editor. */
+#playerShell.is-full-view.fullscreen-cursor-idle #videoStage,
+#playerShell.is-full-view.fullscreen-cursor-idle #videoStage * { cursor: none !important; }
 #playerShell.is-full-view > .player-controls,
 #playerShell.is-full-view :is(#aiVideoStatus, #dragOverlay, #emptyDropZone, #onVideoEditor:not(dialog *)) { display: none; }
 body.player-expanded > :is(.toast-container, .ai-bg-status, .global-loader) { visibility: hidden; }

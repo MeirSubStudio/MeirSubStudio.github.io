@@ -6,7 +6,7 @@ import {
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, planOverlapFixes
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS } from "./translator-engine.js?v=1.8.12";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.14";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -24,33 +24,9 @@ import { readProjectBackup, encodeBackupFonts, MAX_PROJECT_SIZE } from "./projec
 import { bindMediaControls, japaneseAudioIndex } from "./media-controls.js";
 import { applyAiTranslation, hasAiTranslation, removeAiTranslation, setManualCueText, previousAiTranslation, restorePreviousAiTranslation } from "./ai-cue-history.js";
 
-// ברירת המחדל של תיבת "הוראות למודל לפני התרגום". ניתנת לעריכה מלאה בחלון תרגום AI.
-const V183_AI_DEFAULT = [
-  "- תרגם את הכוונה, לא מילה במילה: עברית ישראלית טבעית וקולחת. אם תרגום ישיר נשמע מסורבל, שכתב את המשפט כך שיישמע טבעי תוך שמירה על המשמעות.",
-  "- בדוק מגדר של דובר ומאזין לפי ההקשר (כמה שורות אחורה וקדימה) לפני בחירת את/אתה, פעלים וכינויים. אל תנחש מגדר בלי ראיה.",
-  "- התאם את הניב לדמות: מתבגר מדבר בסלנג קל, דמות אימהית בחום, דמות צונדרה בחדות ובקיצור.",
-  "- כיבודים יפניים נשמרים עם מקף: מאסאטו-קון, אמא-סאמה, סמית'-סאן.",
-  "- מונחי גיימינג ו-RPG: Party = קבוצה (לא מפלגה), Skill = יכולת (לא מיומנות), Buff = באף.",
-  "- אל תקצץ: תרגם את כל תוכן השורה, בלי סיכום ובלי השמטה של קריאות ביניים, הערות או חלקי משפט.",
-  "- כתיב ושמות קבועים: אמא (לא אימא). שמור על תעתיק עקבי של שמות לאורך כל הפרויקט.",
-  "- שירי פתיחה וסיום (OP/ED) שמופיעים באצווה: תרגם את כל המילים בעברית פיוטית וקצבית, אל תדלג עליהן."
-].join("\n");
+const migrateInstructions = migrateAiInstructions;
 const ASS_TEMPLATE_KEY = "meir_substudio_ass_typography_v184";
 const ASS_LEGACY_RTL_KEY = "meir_substudio_ass_legacy_visual_rtl_v184";
-const OLD_ENGLISH_LYRIC_RULE = "Translate all requested OP/ED lyrics in rhythmic, poetic Hebrew and keep all meaning.";
-const ENGLISH_LYRIC_RULE = "Translate requested English OP/ED lyrics in rhythmic, poetic Hebrew. Leave romanized Japanese phrases as written.";
-const V187_AI_CUSTOM_INSTRUCTIONS = [
-  "Translate every requested cue into fluent, natural Israeli Hebrew. Translate intent, humor and idioms, not words. Match the speaker's age, relationship, register and emotion; do not add facts, cut clauses or lose interjections. " + ENGLISH_LYRIC_RULE,
-  "Read the surrounding 3–4 cues in both directions when available. Track who is speaking and who is addressed; inflect Hebrew verbs, pronouns and adjectives for the evidenced gender and number. Use natural neutral phrasing rather than guessing. In the relevant story only: Masato is male; Mamako, Wise, Medhi and Shirase are female. Use the Hebrew grammatical gender for creatures and objects. Use masculine plural when the dialogue expressly addresses a mixed group.",
-  "Use consistent phonetic spellings and preserve Japanese honorifics with a hyphen (-san, -sama, -kun). For the relevant names and senses: Mom/Mother = אמא, Masato = מאסאטו, Mamako = מאמאקו, Medhi = מדהי, Wise = ווייז; salesman = סוכן מכירות; traveling merchant = סוחר נוסע or סוכן נוסע; RPG party = קבוצה or פארטי, never מפלגה; skill = יכולת and buff = באף. Use the project glossary where it resolves the context.",
-  "Keep all cue indices and meaning in their own cues; never merge or invent timed cues. Keep intended line breaks and clearly distinct speaker turns. Prefer logical Hebrew and normal punctuation; keep apostrophes inside words, decimal/thousands punctuation, internal commas, clocks and Latin acronyms. Preserve Hebrew prefixes on retained foreign words. Do not move punctuation across line breaks. Use a speaker dash only when needed to distinguish turns.",
-  "Return only the requested Hebrew JSON, without citations, commentary, format tags, code fences or visual reversal. SubStudio handles ASS formatting: May uses Narkisim 66 for spoken styles and 75 for special styles, preserving other style fields; April is an alternative with bold and outline 3. The app preserves timestamps, merges untimed continuations into the preceding cue, and applies optional legacy RTL only when exporting. Do not put those changes in the returned text."
-].join("\n\n");
-const DEFAULT_AI_CUSTOM_INSTRUCTIONS = V187_AI_CUSTOM_INSTRUCTIONS
-  .replace("Track who is speaking and who is addressed; inflect Hebrew verbs, pronouns and adjectives for the evidenced gender and number. Use natural neutral phrasing rather than guessing. In the relevant story only: Masato is male; Mamako, Wise, Medhi and Shirase are female.",
-    "Track the speaker, the addressee and referenced characters separately. Inflect for each role's evidenced gender and number. Use neutral phrasing where the evidence is unclear. Put facts about specific characters in the project glossary instead of inferring them from names.");
-const migrateInstructions = (value) => value == null || value === V183_AI_DEFAULT || value === V187_AI_CUSTOM_INSTRUCTIONS || value === V187_AI_CUSTOM_INSTRUCTIONS.replace(ENGLISH_LYRIC_RULE, OLD_ENGLISH_LYRIC_RULE)
-  ? DEFAULT_AI_CUSTOM_INSTRUCTIONS : value;
 
 
 const AUTOSAVE_KEY = "meir_substudio_autosave_v1";
@@ -969,13 +945,13 @@ function renderDrawerList() {
             ${styleBadges ? `<span class="badge badge-accent">${escapeHtml(styleBadges)}</span>` : ""}
           </div>
           <div class="cue-time-inputs">
-            <input type="text" class="cue-time-inp" data-time-start="${safeId}" value="${formatSrtTime(c.start)}" />
+            <input type="text" class="cue-time-inp" aria-label="זמן התחלה, שורה ${idx + 1}" data-time-start="${safeId}" value="${formatSrtTime(c.start)}" />
             <span>→</span>
-            <input type="text" class="cue-time-inp" data-time-end="${safeId}" value="${formatSrtTime(c.end)}" />
+            <input type="text" class="cue-time-inp" aria-label="זמן סיום, שורה ${idx + 1}" data-time-end="${safeId}" value="${formatSrtTime(c.end)}" />
           </div>
         </div>
         ${c.original ? `<div class="cue-orig">${escapeHtml(c.original)}</div>` : ""}
-        <textarea class="cue-edit-area" rows="2" dir="rtl" data-edit-text="${safeId}">${escapeHtml(c.text || "")}</textarea>
+        <textarea class="cue-edit-area" rows="2" dir="rtl" aria-label="טקסט כתובית, שורה ${idx + 1}" data-edit-text="${safeId}">${escapeHtml(c.text || "")}</textarea>
         <div class="cue-once-row">
           <select class="input-glass cue-once-model" dir="ltr" data-once-model="${safeId}" title="בחר מודל לתרגום חד-פעמי של השורה, בלי לשנות את ברירת המחדל">${onceOptionsHtml}</select>
           <button type="button" class="btn btn-xs btn-glass" data-ai-once="${safeId}" title="תרגם את השורה במודל שנבחר כאן בלבד, ללא גיבוי ובלי לשנות הגדרות">✨ תרגם במודל זה</button>
@@ -1915,7 +1891,18 @@ async function runBatchAiTranslation({ resume = false } = {}) {
               }
               if (provider === "classic") lastClassicSend = performance.now();
             },
-            onLocalProgress: (pct) => { $("aiProgressLog").textContent = `מוריד חבילת תרגום מקומית: ${pct}%`; } }, config, signal: state.aiAbortCtrl.signal });
+            onLocalProgress: (pct) => { $("aiProgressLog").textContent = `מוריד חבילת תרגום מקומית: ${pct}%`; },
+            // Classic's anonymous window allows one request per slot, so a
+            // corrective retry waits for the next window like any other send.
+            beforeCorrectiveRetry: async () => {
+              if (config.provider === "classic" && lastClassicSend !== null) {
+                const waitMs = Math.max(0, lastClassicSend + 45500 - performance.now());
+                if (waitMs > 0) {
+                  $("aiProgressLog").textContent = `⏳ ממתין לחלון Classic החינמי הבא: ${Math.ceil(waitMs / 1000)} שניות. אפשר לעצור.`;
+                  await waitForAiRetry(waitMs, state.aiAbortCtrl.signal);
+                }
+              }
+            } }, config, signal: state.aiAbortCtrl.signal });
         } catch (err) {
           if (state.aiAbortCtrl.signal.aborted) break;
           if (err?.kind === "config") throw err;
@@ -2399,6 +2386,28 @@ function bindEvents() {
   ];
   const stage = $("videoStage"), cueEditor = $("onVideoEditor"), drawer = $("subtitleDrawer");
   const utility = $("utilityModal"), dialogContent = $("fullscreenEditorContent");
+  const cursorIdleMs = 3000;
+  const hasHoverMouse = window.matchMedia("(any-hover: hover) and (any-pointer: fine)");
+  let cursorIdleTimer;
+  function showFullscreenCursor() {
+    clearTimeout(cursorIdleTimer);
+    playerShell.classList.remove("fullscreen-cursor-idle");
+  }
+  function resetFullscreenCursorTimer() {
+    showFullscreenCursor();
+    if (!fullscreenActive() || fullDialog.open) return;
+    cursorIdleTimer = setTimeout(() => {
+      if (fullscreenActive() && !fullDialog.open) playerShell.classList.add("fullscreen-cursor-idle");
+    }, cursorIdleMs);
+  }
+  // Hide only the pointer. The caption targets and existing click handlers stay live.
+  for (const type of ["pointermove", "pointerdown", "pointerup"]) {
+    stage.addEventListener(type, (event) => {
+      if (!fullscreenActive() || fullDialog.open) return;
+      if (event.pointerType === "mouse" && !event.buttons) resetFullscreenCursorTimer();
+      else showFullscreenCursor();
+    }, { passive: true });
+  }
   // Reuse controls, handlers and values. Placeholders restore every node to its exact windowed position.
   const docks = new Map();
   function dock(node, destination) {
@@ -2437,6 +2446,7 @@ function bindEvents() {
     if (state.editingCueId) closeOnVideoEditor(false, true, true);
     setUtilityVisible(false);
     fullDialog.close();
+    if (hasHoverMouse.matches) resetFullscreenCursorTimer();
     for (const node of [utility, drawer, cueEditor, $("subtitleStyleControls"), $("mediaTrackControls"),
       $("subtitleEditCommands"), $("btnPrevCue"), $("btnNextCue"), $("btnToggleSubVisible"), ...playbackDocks.map(([node]) => node)]) restoreDock(node);
     drawer.classList.toggle("closed", !state.drawerOpen);
@@ -2462,6 +2472,7 @@ function bindEvents() {
       dock(utility, "fullscreenUtility");
       playbackDocks.forEach(([node, dest]) => dock(node, dest));
       drawer.classList.remove("closed");
+      showFullscreenCursor();
       fullDialog.showModal();
     }
     if (!state.editingCueId) openOnVideoEditor(cueId);
@@ -2497,7 +2508,11 @@ function bindEvents() {
       if (active) {
         if (state.editingCueId) closeOnVideoEditor(false, true, true);
         focusStage();
-      } else fullscreenButton.focus({ preventScroll: true });
+        if (hasHoverMouse.matches) resetFullscreenCursorTimer();
+      } else {
+        showFullscreenCursor();
+        fullscreenButton.focus({ preventScroll: true });
+      }
     }
     positionSubtitleOverlay();
     renderActiveSubtitleOnVideo(true);

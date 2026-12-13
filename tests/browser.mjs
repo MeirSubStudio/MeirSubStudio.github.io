@@ -166,6 +166,9 @@ async function ordinary(p, mode) {
     p,
     () => document.querySelectorAll('#drawerCueList .cue-card').length === 3,
   );
+  assert.equal(await p.getByRole('textbox', { name: 'זמן התחלה, שורה 1' }).count(), 1);
+  assert.equal(await p.getByRole('textbox', { name: 'זמן סיום, שורה 1' }).count(), 1);
+  assert.equal(await p.getByRole('textbox', { name: 'טקסט כתובית, שורה 1' }).count(), 1);
   assert.equal(await p.locator('#drawerCueList .cue-card').count(), 3);
   await shots(p, `${mode}-srt-editor`);
   await click(p, 'btnDrawerFindReplace');
@@ -196,7 +199,7 @@ async function ordinary(p, mode) {
   await p.locator('#videoPlayer').evaluate((v) => v.pause());
   await p.getByRole('button', { name: /Later updated/ }).click();
   await p.locator('#fullscreenStyle > summary').click();
-  assert.equal(await p.locator('#globalFontSize').isVisible(), true);
+  assert.equal(await p.getByRole('slider', { name: 'גודל כתובית:' }).isVisible(), true);
   await p.locator('#fullscreenTracks summary').click();
   assert.equal(await p.locator('#audioTrackSelect').isVisible(), true);
   await p.locator('#editorPlayback summary').click();
@@ -349,7 +352,8 @@ async function aiPage(initial = {}) {
     hold = false,
     calls = [],
     sampleCount = 0,
-    translationStep = null;
+    translationStep = null,
+    replyFor = null;
   const respond = (r, json, status = 200) => r.fulfill({ json, status });
   await c.route('**/*', async (r) => {
     const req = r.request(),
@@ -417,9 +421,11 @@ async function aiPage(initial = {}) {
         ).catch(() => {});
       const rows = payload.translate_these_lines.map(({ i, en }) => ({
         i,
-        he: /Captain Arlen/i.test(en)
-          ? 'קפטן ארלן שמר על שער השחר.'
-          : 'שורת בדיקה בעברית.',
+        he:
+          replyFor?.(en) ??
+          (/Captain Arlen/i.test(en)
+            ? 'קפטן ארלן שמר על שער עלות השחר.'
+            : 'שורת בדיקה בעברית.'),
       }));
       return respond(r, {
         choices: [{ message: { content: JSON.stringify(rows) } }],
@@ -452,6 +458,9 @@ async function aiPage(initial = {}) {
     release: () => gate?.(),
     setTranslation: (x) => {
       translationStep = x;
+    },
+    setReply: (f) => {
+      replyFor = f;
     },
   };
 }
@@ -785,7 +794,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.12'),
+        k.endsWith(':v1.8.14'),
       ),
     );
     await cc.unrouteAll();
@@ -797,7 +806,7 @@ async function extras() {
         typeof document.querySelector('#btnOpenAiModal').onclick === 'function',
     );
     await click(pp, 'btnOpenAiModal');
-    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.12/);
+    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.14/);
     console.log(
       'PASS ordinary transparent padding miss, Escape close, installed service worker and offline reload',
     );
@@ -1274,6 +1283,55 @@ async function onces() {
     assert.equal(await activeText(p), 'שורת בדיקה בעברית.');
     assert.equal(calls.length, 2);
     console.log('PASS one-time model retranslation, no settings mutation, successive restore/revert, failure keeps text');
+
+    // The reported failure mode on the actual editor: a contaminated name
+    // (מאסאטו for an explicit Takeru-sama) is rejected before saving; the
+    // corrective retry runs on the same model; a faithful reply then saves.
+    await p.locator('#fileInputSubs').setInputFiles({
+      name: 'takeru.srt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from(
+        '1\n00:00:01,000 --> 00:00:04,000\nTakeru-sama, you have to be patient until your Maken is found.\n',
+      ),
+    });
+    await check(p, () => +document.querySelector('#cueCountBadge').textContent === 1);
+    await p.locator('[data-open-ove]').first().click();
+    assert.equal(
+      await activeText(p),
+      'Takeru-sama, you have to be patient until your Maken is found.',
+    );
+    x.setReply(() => 'מאסאטו-סאמה, צריך להתאזר בסבלנות עד שהמאקו שלך יימצא.');
+    await p.locator('#oveOnceModel').selectOption(`ovh|${ovh}`);
+    x.setTranslation(() => 200);
+    let callsBefore = calls.length;
+    await click(p, 'btnOveAiOnce');
+    await check(p, () =>
+      document.querySelector('#oveAiRunStatus').textContent.includes('Takeru'),
+    );
+    assert.equal(
+      await activeText(p),
+      'Takeru-sama, you have to be patient until your Maken is found.',
+      'a contaminated reply never replaces the cue text',
+    );
+    assert.equal(calls.length, callsBefore + 2, 'initial attempt plus one corrective retry');
+    assert.match(await p.locator('#oveAiRunStatus').innerText(), /לא נשמרה/);
+    await shots(p, 'once-name-rejected');
+    x.setReply(() => 'טאקרו-סאמה, צריך להתאזר בסבלנות עד שהמאקו שלך יימצא.');
+    callsBefore = calls.length;
+    await click(p, 'btnOveAiOnce');
+    await check(
+      p,
+      () =>
+        document.querySelector('#oveTextInput').value ===
+        'טאקרו-סאמה, צריך להתאזר בסבלנות עד שהמאקו שלך יימצא.',
+    );
+    assert.equal(calls.length, callsBefore + 1, 'a faithful reply needs no retry');
+    assert.equal(
+      await activeText(p),
+      'טאקרו-סאמה, צריך להתאזר בסבלנות עד שהמאקו שלך יימצא.',
+    );
+    await shots(p, 'once-name-saved');
+    console.log('PASS one-row name rejection before save, corrective retry, faithful save');
   } finally {
     await c.close();
   }
@@ -1612,7 +1670,57 @@ async function fontsys() {
     await c.close();
   }
 }
-const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys').split(
+async function fullscreenCursor(mode) {
+  const [c, p] = await openContext(mode === 'app');
+  const cursorAt = (x, y) => p.evaluate(([x, y]) =>
+    getComputedStyle(document.elementFromPoint(x, y)).cursor, [x, y]);
+  const idle = async (x, y) => p.waitForFunction(([x, y]) =>
+    getComputedStyle(document.elementFromPoint(x, y)).cursor === 'none', [x, y]);
+  try {
+    await prepare(p, 'srt');
+    await full(p);
+    assert.equal(await p.evaluate(() => document.fullscreenElement?.id || 'app'),
+      mode === 'native' ? 'playerShell' : 'app');
+    const cue = p.getByRole('button', { name: /Second ordinary cue/ });
+    await cue.waitFor({ state: 'visible' });
+    const r = await cue.boundingBox();
+    const x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2);
+    await p.mouse.move(x, y - 1);
+    const started = Date.now();
+    await p.waitForTimeout(2000);
+    await p.mouse.move(x, y);
+    assert.equal(await cursorAt(x, y), 'pointer', 'visible over caption on movement');
+    await p.waitForTimeout(1400);
+    assert.equal(await cursorAt(x, y), 'pointer', 'idle timer restarts on movement');
+    await idle(x, y);
+    assert(Date.now() - started >= 4900, 'roughly three seconds after last movement');
+    await p.mouse.move(x + 1, y);
+    assert.equal(await cursorAt(x + 1, y), 'pointer', 'immediately restored on mouse move');
+    await idle(x + 1, y);
+    // Dispatch a click at the same point without mouse movement while hidden.
+    await p.mouse.down();
+    await p.mouse.up();
+    assert.equal(await activeText(p), 'Second ordinary cue');
+    await p.locator('#editorPlayback summary').click();
+    const vol = await p.locator('#playerVolume').boundingBox();
+    const vx = Math.round(vol.x + vol.width / 2), vy = Math.round(vol.y + vol.height / 2);
+    await p.mouse.move(vx, vy);
+    await p.waitForTimeout(3150);
+    assert.equal(await cursorAt(vx, vy), 'pointer', 'stays visible on the editor playback controls');
+    await click(p, 'btnCloseFullscreenSubtitles');
+    await p.mouse.move(x, y);
+    await idle(x, y);
+    await press(p, 'f');
+    await check(p, () => !document.querySelector('#playerShell').classList.contains('is-full-view'));
+    const winCue = await cue.boundingBox();
+    const wx = Math.round(winCue.x + winCue.width / 2), wy = Math.round(winCue.y + winCue.height / 2);
+    await p.mouse.move(wx, wy);
+    await p.waitForTimeout(3150);
+    assert.equal(await cursorAt(wx, wy), 'pointer', 'windowed cursor never hides');
+    console.log('PASS', mode, 'fullscreen cursor timeout, reset, instant reveal, hidden caption click, editor controls, windowed cursor');
+  } finally { await c.close(); }
+}
+const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor').split(
   ',',
 );
 try {
@@ -1627,6 +1735,8 @@ try {
         await c.close();
       }
     }
+  if (tasksToRun.includes('cursor'))
+    for (const mode of ['app', 'native']) await fullscreenCursor(mode);
   if (tasksToRun.includes('extras')) await extras();
   if (tasksToRun.includes('hitfill'))
     for (const mode of ['app', 'native'])
