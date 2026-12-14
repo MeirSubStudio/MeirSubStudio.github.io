@@ -6,7 +6,7 @@ import {
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, QA_LINE_LIMIT, QA_MIN_DURATION, QA_MAX_DURATION, QA_MAX_AUTO_OVERLAP, qaLineWrap
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.20";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.21";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -1387,6 +1387,9 @@ function showAiRouteCheck(provider, saved) {
   host.hidden = false;
   $(input ? "aiNoKeyTestSlot" : "aiAccessTestSlot").hidden = true;
   const check = aiRouteCheck?.route === selectedAiRoute(provider) ? aiRouteCheck : null;
+  const quotaButton = $("btnOpenRouterQuota");
+  quotaButton.hidden = provider !== "openrouter";
+  quotaButton.disabled = !saved || check?.state === "testing";
   button.textContent = input ? "בדוק את המפתח הפעיל במודל הנבחר" : "בדוק מודל יחיד";
   button.disabled = Boolean((input && !saved) || check?.state === "testing");
   $("aiTestHint").textContent = input
@@ -1397,6 +1400,7 @@ function showAiRouteCheck(provider, saved) {
   result.textContent = check?.text || (input && saved ? "המפתח הפעיל טרם נבדק במודל הנבחר." : "");
 }
 function describeAiTestError(err) {
+  if (err?.openRouterDiagnostic) return err.message;
   if (err?.kind === "billing") return "בקשת התרגום נחסמה או נעצרה עקב מגבלת חיוב. לא ייעשה ניסיון במסלול בתשלום.";
   if (err?.status === 403) return "הספק לא אישר גישה. ייתכן שנדרש אימות חשבון, הרשאה או מכסה; אי אפשר לקבוע שהמפתח שגוי.";
   if (err?.kind === "auth") return "הספק דיווח שהמפתח נדחה או פג. בדוק שהמפתח שייך לספק הזה.";
@@ -1715,6 +1719,7 @@ async function translateSingleCueById(cueId, btnEl = null, onceConfig = null) {
 
 // סיבה קצרה וברורה לכשל של מנוע, לתצוגה בדיווח המעברים
 function shortFailReason(err) {
+  if (err?.openRouterDiagnostic) return err.message;
   switch (fallbackFailureKind(err)) {
     case "provider_cooldown": return "הספק ביקש להמתין (HTTP 429). ספק זה ידולג בהרצה הנוכחית";
     case "auth": return err.status === 403 ? "הספק לא אישר גישה (HTTP 403). ספק זה ידולג בהרצה הנוכחית" : "המפתח נדחה או שאין הרשאה";
@@ -2027,7 +2032,10 @@ async function runBatchAiTranslation({ resume = false } = {}) {
             }
           }
           const failure = fallbackFailureKind(err, { exhausted: true });
-          const reason = failure === "provider_cooldown" ? "הספק הגביל את קצב הבקשות (HTTP 429); לא יישלחו אליו עוד אצוות בהרצה זו" : shortFailReason(err);
+          const reason = failure === "provider_cooldown"
+            ? err?.openRouterDiagnostic ? `${shortFailReason(err)} לא יישלחו עוד אצוות ל-OpenRouter בהרצה זו`
+              : "הספק הגביל את קצב הבקשות (HTTP 429); לא יישלחו אליו עוד אצוות בהרצה זו"
+            : shortFailReason(err);
           const failedLabel = aiModelLabel(config);
           stepIdx = nextPlanStepIndex(runnable, stepIdx, failure, (step) => loadAiSettings().autoFallback && fallbackStillApproved(step), blockedProviders);
           if (stepIdx >= runnable.length) {
@@ -3382,6 +3390,29 @@ function bindEvents() {
       update("failed", `בדיקה אחרונה נכשלה (${at}): ${label}. ${describeAiTestError(err)} לא הופעל גיבוי.`);
     } finally { if (aiTestController === ctrl) aiTestController = null; }
   }
+  async function runOpenRouterQuotaCheck() {
+    if ($("aiProviderQuick").value !== "openrouter") return;
+    resetAiTest();
+    const key = loadAiSettings().openrouterKey;
+    if (!key) return;
+    const ctrl = aiTestController = new AbortController();
+    const route = selectedAiRoute("openrouter");
+    const update = (state, text) => {
+      if (ctrl.signal.aborted || route !== selectedAiRoute()) return;
+      aiRouteCheck = { state, route, text };
+      syncProviderAccess("openrouter");
+    };
+    if (credentialInput("openrouter").value.trim()) $("aiCredentialStatus").textContent = "המפתח החדש טרם נשמר. נבדק רק המפתח השמור.";
+    try {
+      update("testing", "בודק מכסה בלבד מול OpenRouter…");
+      const quota = await checkOpenRouterQuota(key, ctrl.signal);
+      const at = new Date().toLocaleString("he-IL", { dateStyle: "short", timeStyle: "short" });
+      update(quota?.remaining === 0 ? "failed" : quota ? "passed" : "", `בדיקת מכסה (${at}): ${describeOpenRouterQuota(quota)} לא נשלח טקסט ולא נבדקה זמינות המודל.`);
+    } catch (err) {
+      update("failed", `בדיקת המכסה נכשלה. ${describeAiTestError(err)}`);
+    } finally { if (aiTestController === ctrl) aiTestController = null; }
+  }
+  $("btnOpenRouterQuota").onclick = runOpenRouterQuotaCheck;
   function focusProviderAccess(provider) {
     if (!Object.hasOwn(PROVIDER_ACCESS, provider)) return;
     $("aiProviderQuick").value = provider;
@@ -4134,7 +4165,7 @@ function bindEvents() {
       const archives = (await listProjectArchives().catch(() => [])).filter((row) => row?.snapshot && typeof row.id === "string")
         .map((row) => ({ id: row.id, name: row.name || "", cueCount: row.cueCount || 0, updatedAt: row.updatedAt || "", snapshot: projectBackupObject(row.snapshot) }));
       const backup = buildFullBackup({ project: projectBackupObject(buildSessionSnapshot()), settings: { ai, ass: { typography, legacyRtl }, player },
-        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.20" });
+        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.21" });
       const textOut = JSON.stringify(backup);
       assertNoPlainSecrets(textOut, Object.values(keys).flat());
       if (textOut.length > SITE_BACKUP_LIMIT) throw new BackupError("הגיבוי גדול מהמגבלה (192 MB). ייצא את הפרויקט והארכיון בנפרד.");

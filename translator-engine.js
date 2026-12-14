@@ -150,7 +150,86 @@ function providerError(label, status, payload, retryAfterMs = 0) {
   return error;
 }
 
+// Only format documented structured fields and numeric headers. Never show the
+// remote message, request, provider name, raw payload, or server-supplied hint.
+const orTime = (ms) => new Intl.DateTimeFormat("he-IL", { dateStyle: "short", timeStyle: "short" }).format(ms);
+const orCount = (n) => Number.isSafeInteger(n) && n >= 0;
+function orNextUtcDay() {
+  const now = new Date();
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+}
+export function describeOpenRouterQuota(quota) {
+  return quota ? `מכסת החשבון היומית: ⁦${quota.used}/${quota.limit}⁩ בקשות נוצלו; נותרו ${quota.remaining}. איפוס ב-00:00 UTC (${orTime(orNextUtcDay())} לפי שעון המכשיר).`
+    : "OpenRouter לא החזיר מונה יומי; המכסה שנותרה אינה ידועה.";
+}
+function orError(stage, status, payload, headers, retryAfterMs) {
+  const m = payload?.error?.metadata;
+  const key = stage === "key";
+  const where = key ? "אימות מפתח" : stage === "catalog" ? "טעינת קטלוג" : "תרגום לדוגמה או אצווה";
+  let kind = status >= 500 ? "server" : "unknown";
+  let reason = "OpenRouter לא השלים את הבקשה. לא ניתן לקבוע את הסיבה מהתגובה.";
+  if (status === 401) {
+    kind = "auth";
+    reason = key ? "OpenRouter דחה את המפתח הפעיל. בדוק שהוא פעיל בדף המפתחות ושנשמר הנכון כאן." : "בקשת התרגום לא קיבלה הרשאה. בדוק את המפתח הפעיל ואת הגישה למודל.";
+  } else if (status === 402) {
+    kind = "billing";
+    reason = m?.limit_source === "openrouter_key_limit" ? "הבקשה נחסמה בגלל מגבלת הוצאה במפתח."
+      : m?.limit_source === "openrouter_in_flight_budget" ? "הבקשה נחסמה בגלל מגבלת הוצאה זמנית על בקשות במקביל."
+      : m?.limit_source === "openrouter_credits" ? "OpenRouter דיווח על מגבלת קרדיטים או תקציב לבקשה."
+      : "OpenRouter דיווח על מגבלת קרדיטים או חיוב, בלי לפרט את סוג המגבלה.";
+    reason += " לא יופעל מסלול בתשלום. אל תוסיף קרדיטים כדי לבדוק את המסלול החינמי.";
+  } else if (status === 403) {
+    kind = "auth";
+    reason = ["openrouter_guardrail_budget", "openrouter_workspace_budget", "openrouter_key_limit"].includes(m?.limit_source)
+      ? "הבקשה נחסמה בגלל מגבלת הוצאה שהוגדרה בחשבון או במפתח."
+      : "הגישה נחסמה. ייתכן שמדובר בהרשאה או בהגבלת חשבון; זה לא מוכיח שהמפתח שגוי.";
+  } else if (status === 404 || status === 410) {
+    kind = "model_gone";
+    reason = "המודל או הנתיב שסומן לא נמצאו. טען מחדש את קטלוג החינם ובחר מודל זמין.";
+  } else if (status === 429) {
+    kind = "quota";
+    const upstream = stage === "chat" && ((typeof m?.provider_code === "string" && m.provider_code.length > 0) || Number.isInteger(m?.provider_code));
+    const header = (name) => {
+      const v = headers.get(name)?.trim();
+      return /^\d{1,16}$/.test(v || "") && orCount(Number(v)) ? Number(v) : null;
+    };
+    const reportedLimit = header("X-RateLimit-Limit"), reportedRemaining = header("X-RateLimit-Remaining"), resetAt = header("X-RateLimit-Reset");
+    const platform = reportedLimit !== null && reportedLimit > 0 && reportedRemaining !== null && reportedRemaining <= reportedLimit;
+    const now = Date.now();
+    if (platform && !upstream) {
+      reason = `OpenRouter הגביל את הבקשות: נותרו ${reportedRemaining} מתוך ${reportedLimit} בחלון שהוגבל.`;
+      if (resetAt > now && resetAt <= now + 86400000) {
+        reason += ` איפוס ב-${orTime(resetAt)} לפי שעון המכשיר.`;
+        retryAfterMs = Math.max(retryAfterMs, resetAt - now);
+      }
+    } else if (upstream && !platform) {
+      reason = "ספק המודל דיווח על הגבלת קצב או עומס. זה לא מוכיח שהמכסה היומית של OpenRouter נגמרה.";
+    } else {
+      reason = key ? "OpenRouter הגביל את קצב בדיקת המפתח. לא נשלח טקסט לתרגום."
+        : "בקשת התרגום הוגבלה. התגובה לא מאפשרת להבדיל בין מגבלת OpenRouter לעומס אצל ספק המודל.";
+    }
+    if (retryAfterMs > 0 && retryAfterMs <= 86400000) reason += ` נסה שוב בעוד לפחות ${Math.ceil(retryAfterMs / 1000)} שניות.`;
+    else reason += " המתן לפני ניסיון חוזר.";
+  } else if (status === 503) {
+    reason = stage !== "chat" ? "שירות OpenRouter לא זמין לבדיקה הזאת כרגע. נסה שוב מאוחר יותר."
+      : m?.error_type === "provider_overloaded" ? "ספק המודל עמוס זמנית. המתן או בחר מודל חינמי אחר."
+      : "אין כרגע ספק זמין שעומד בתנאי המסלול שנבחר. נסה מאוחר יותר או בחר מודל חינמי אחר.";
+    if (retryAfterMs > 0 && retryAfterMs <= 86400000) reason += ` המתן לפחות ${Math.ceil(retryAfterMs / 1000)} שניות.`;
+    // Don't use another OpenRouter model to get around a long provider cooldown.
+    if (retryAfterMs > 30000) kind = "provider_cooldown";
+  } else if (status === 400 || status === 422) {
+    reason = "OpenRouter דחה את פורמט הבקשה או את אחד מהפרמטרים. זה לא מוכיח שהמכסה נגמרה.";
+  } else if (status >= 500) {
+    reason = "OpenRouter או ספק המודל לא זמינים כרגע. נסה שוב מאוחר יותר.";
+  }
+  const err = new AiRequestError(`OpenRouter (${where}${status ? `, HTTP ${status}` : ""}): ${reason}`, { status, kind, retryAfterMs });
+  err.openRouterDiagnostic = true;
+  return err;
+}
+
 async function requestJson(url, init, label) {
+  const orStage = url === `${OPENROUTER_BASE}/key` ? "key" : url === `${OPENROUTER_BASE}/models` ? "catalog"
+    : url === `${OPENROUTER_BASE}/chat/completions` ? "chat" : "";
   const controller = new AbortController();
   const relay = () => controller.abort(init.signal.reason);
   if (init.signal?.aborted) relay();
@@ -168,10 +247,13 @@ async function requestJson(url, init, label) {
       if (url === `${CLASSIC_BASE}/openai` && res.status === 402 && retryAfterMs > 0 && retryAfterMs <= 50000) {
         throw new AiRequestError("Pollinations Classic: ממתין לחלון החינמי הבא.", { status: 402, kind: "classic_wait", retryAfterMs });
       }
-      throw providerError(label, res.status, json, retryAfterMs);
+      throw orStage ? orError(orStage, res.status, json, res.headers, retryAfterMs) : providerError(label, res.status, json, retryAfterMs);
     }
     const code = Number(json?.error?.code);
-    if (json?.error) throw providerError(label, Number.isInteger(code) && code >= 400 && code <= 599 ? code : 0, json, retryAfterMs);
+    if (json?.error) {
+      const errorCode = Number.isInteger(code) && code >= 400 && code <= 599 ? code : 0;
+      throw orStage ? orError(orStage, errorCode, json, res.headers, retryAfterMs) : providerError(label, errorCode, json, retryAfterMs);
+    }
     return json;
   } catch (err) {
     if (init.signal?.aborted) throw init.signal.reason;
@@ -384,6 +466,11 @@ export async function fetchProviderModels(provider, signal, { force = false } = 
       }
     } catch (err) {
       signal?.throwIfAborted();
+      if (provider === "openrouter" && err?.openRouterDiagnostic) {
+        err.kind = "catalog";
+        err.message += " לא נשלח מפתח ולא נשלח טקסט לתרגום.";
+        throw err;
+      }
       if (err?.status === 403) throw new AiRequestError(`קטלוג ${AI_LABELS[provider]}: HTTP 403. הספק לא אישר גישה לקטלוג הציבורי. לא נשלח מפתח ולא נשלחו כתוביות. נסה שוב מאוחר יותר או בחר מסלול חינמי אחר.`, { status: 403, kind: "catalog" });
     }
     const models = [...new Set((ids || []).filter((id) => legalModel(provider, id)))];
@@ -426,15 +513,27 @@ export async function checkFreeCloudConfig(config, signal) {
   }
   if (config.provider === "pollinations") await attestQuestKey(config.key, signal);
   if (config.provider === "openrouter") {
-    const info = await requestJson(`${OPENROUTER_BASE}/key`, { headers: { Authorization: `Bearer ${config.key}` }, signal, cache: "no-store" }, "אימות מפתח OpenRouter");
-    if (info?.data?.is_free_tier !== true || info.data.byok_usage !== 0 || info.data.is_management_key !== false || info.data.is_provisioning_key !== false) {
-      throw new AiRequestError("OpenRouter: לא אומת מפתח בחשבון חינמי ללא חיובי BYOK. השתמש בחשבון אישי ללא רכישת קרדיטים, ללא BYOK ועם תוספים כבויים. לא נשלחו כתוביות.", { kind: "free_key" });
+    const quota = await checkOpenRouterQuota(config.key, signal);
+    if (quota?.remaining === 0) {
+      const err = new AiRequestError(`OpenRouter: המכסה החינמית היומית נגמרה. ${describeOpenRouterQuota(quota)} לא נשלח טקסט לתרגום.`, { kind: "account_quota" });
+      err.openRouterDiagnostic = true;
+      throw err;
     }
-    const quota = info.data.free_model_daily_requests;
-    if (Number.isFinite(quota?.used) && Number.isFinite(quota?.limit) && quota.used >= quota.limit) {
-      throw new AiRequestError("OpenRouter: המכסה היומית החינמית נגמרה. לא נשלחו כתוביות.", { kind: "account_quota" });
-    }
+    return quota;
   }
+}
+
+export async function checkOpenRouterQuota(key, signal) {
+  if (typeof key !== "string" || !OPENROUTER_KEY.test(key)) throw new AiRequestError("הזן מפתח OpenRouter אישי שמתחיל ב-sk-or-v1-.", { kind: "config" });
+  const data = (await requestJson(`${OPENROUTER_BASE}/key`, { headers: { Authorization: `Bearer ${key}` }, signal, cache: "no-store" }, "אימות מפתח OpenRouter"))?.data;
+  if (data?.is_free_tier !== true || data.byok_usage !== 0 || data.is_management_key !== false || data.is_provisioning_key !== false) {
+    throw new AiRequestError("OpenRouter: לא אומת מפתח בחשבון חינמי ללא חיובי BYOK. השתמש בחשבון אישי ללא רכישת קרדיטים, ללא BYOK ועם תוספים כבויים. לא נשלח טקסט לתרגום.", { kind: "free_key" });
+  }
+  const quota = data.free_model_daily_requests;
+  if (!orCount(quota?.used) || !orCount(quota?.limit)) return null;
+  const remaining = Math.max(0, quota.limit - quota.used);
+  if (quota.remaining !== undefined && quota.remaining !== remaining) return null;
+  return { used: quota.used, limit: quota.limit, remaining };
 }
 
 const LOCAL_OPTIONS = Object.freeze({ sourceLanguage: "en", targetLanguage: "he" });
@@ -900,14 +999,15 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, beforeSend
   if (provider === "classic" && systemPrompt.length + userPrompt.length > 15000) {
     throw new AiRequestError("הקטע וההקשר ארוכים מדי ל-Pollinations Classic. הקטן את האצווה או את המילון.", { kind: "size" });
   }
-  await checkFreeCloudConfig(config, signal);
+  const quota = await checkFreeCloudConfig(config, signal);
   signal?.throwIfAborted();
   beforeSend?.(provider);
   const headers = { "Content-Type": "application/json" };
   // No Authorization, cookies, payment negotiation, tool, redirect, user-defined
   // URL, provider override or billed fallback on the anonymous routes.
   if (Object.hasOwn(AI_KEY_LINKS, provider)) headers.Authorization = `Bearer ${key}`;
-  const json = await requestJson(CHAT_ENDPOINTS[provider], {
+  let json;
+  try { json = await requestJson(CHAT_ENDPOINTS[provider], {
     method: "POST", headers, signal,
     body: JSON.stringify({ model, stream: false, ...(provider === "classic" ? { max_tokens: 1500 } : {}),
       ...(provider === "openrouter" ? {
@@ -916,7 +1016,13 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, beforeSend
       } : {}), messages: [
       { role: "system", content: systemPrompt }, { role: "user", content: userPrompt }
     ] })
-  }, aiModelLabel(config));
+  }, aiModelLabel(config)); }
+  catch (err) {
+    if (provider === "openrouter" && err?.openRouterDiagnostic && err.status === 429 && quota) {
+      err.message += ` לפני הבקשה: ${describeOpenRouterQuota(quota)}`;
+    }
+    throw err;
+  }
   if (provider === "openrouter" && json?.usage?.cost !== undefined && json.usage.cost !== 0 && json.usage.cost !== "0") {
     throw new AiRequestError("OpenRouter החזיר נתון עלות שאינו אפס. התרגום נעצר ולא נשמר. בדוק את הפעילות בחשבונך.", { kind: "billing" });
   }

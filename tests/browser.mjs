@@ -353,6 +353,7 @@ async function aiPage(initial = {}) {
     hold = false,
     calls = [],
     sampleCount = 0,
+    orUsed = 12,
     translationStep = null,
     replyFor = null;
   const respond = (r, json, status = 200) => r.fulfill({ json, status });
@@ -367,7 +368,7 @@ async function aiPage(initial = {}) {
     }
     if (url.hostname === orHost && url.pathname === '/api/v1/key') {
       assert.equal(req.headers().authorization, `Bearer ${orKey}`);
-      return respond(r, { data: { is_free_tier: true, is_management_key: false, is_provisioning_key: false, byok_usage: 0 } });
+      return respond(r, { data: { is_free_tier: true, is_management_key: false, is_provisioning_key: false, byok_usage: 0, free_model_daily_requests: {used: orUsed,limit:50,remaining:50-orUsed} } });
     }
     if (url.hostname === msHost && url.pathname === '/v1/models')
       return respond(r, { data: ms.map((id) => ({ id, owned_by: 'system' })) });
@@ -413,6 +414,7 @@ async function aiPage(initial = {}) {
         gate = null;
       }
       if (status === 'network') return r.abort().catch(() => {});
+      if (status === 'or-upstream') return r.fulfill({status:429, headers:{'Retry-After':'59', 'access-control-expose-headers':'Retry-After'}, json:{error:{message:orKey,metadata:{provider_code:'429',provider_name:orKey,raw:'mock raw text'}}}});
       if (status === 'badjson')
         return respond(r, {
           choices: [{ message: { content: 'definitely not json' } }],
@@ -466,6 +468,7 @@ async function aiPage(initial = {}) {
       hold = x;
     },
     release: () => gate?.(),
+    setOrUsed: (x) => { orUsed = x; },
     setTranslation: (x) => {
       translationStep = x;
     },
@@ -607,11 +610,31 @@ async function credentials() {
   }
 }
 async function openRouter() {
-  const {p, c, calls, setNext} = await aiPage();
+  const {p, c, calls, setNext, setOrUsed} = await aiPage();
   try {
     const select = p.locator('#aiProviderQuick'), field = p.locator('#setOpenRouterKey');
     const button = p.locator('#btnQuickAiTest'), order = p.locator('#aiOrderList > li');
     const initialCount = await order.count();
+    const deepl = p.locator('#deeplQuickOpen');
+    assert.equal(await deepl.getAttribute('href'), 'https://www.deepl.com/en/translator/l/en/he');
+    assert.equal(await deepl.getAttribute('target'), '_blank');
+    assert.equal(await deepl.getAttribute('referrerpolicy'), 'no-referrer');
+    let deepOpens = 0;
+    await c.route('https://www.deepl.com/**', async r => {
+      deepOpens++;
+      const req = r.request();
+      assert.equal(req.method(), 'GET');
+      assert.equal(req.postData(), null);
+      assert(!req.headers().authorization && !req.headers().referer);
+      assert.equal(req.url(), 'https://www.deepl.com/en/translator/l/en/he');
+      await r.fulfill({contentType:'text/html',body:'<title>Mock official DeepL destination</title>'});
+    });
+    const [popup] = await Promise.all([p.waitForEvent('popup'),deepl.click()]);
+    await popup.waitForLoadState();
+    assert.equal(await popup.title(), 'Mock official DeepL destination');
+    assert.equal(deepOpens,1);
+    assert.equal(calls.length,0);
+    await popup.close();
     await select.selectOption('openrouter');
     assert.equal(await field.getAttribute('type'), 'password');
     assert.equal(await button.isDisabled(), true);
@@ -635,11 +658,30 @@ async function openRouter() {
     assert(calls[0].body.plugins.every(x => x.enabled === false));
     assert.equal(calls[0].payload.translate_these_lines.length, 1);
     await shots(p, 'openrouter-mock-test-passed');
+    await click(p, 'btnOpenRouterQuota');
+    await check(p, () => document.querySelector('#aiQuickResult').textContent.includes('נותרו 38'));
+    assert.equal(calls.length, 1);
+    assert.match(await p.locator('#aiQuickResult').innerText(), /לא נשלח טקסט ולא נבדקה זמינות המודל/);
+    await shots(p, 'openrouter-mock-quota-only');
+    setOrUsed(50);
+    await button.click();
+    await check(p, () => document.querySelector('#aiQuickResult').textContent.includes('המכסה החינמית היומית נגמרה'));
+    assert.equal(calls.length, 1, 'exhausted daily quota does not send even the sample');
+    await shots(p, 'openrouter-mock-daily-exhausted');
+    setOrUsed(12);
+    setNext('or-upstream');
+    await button.click();
+    await check(p, () => document.querySelector('#aiQuickResult').textContent.includes('HTTP 429'));
+    assert.equal(calls.length, 2);
+    const throttle = await p.locator('#aiQuickResult').innerText();
+    assert.match(throttle, /ספק המודל דיווח.*59 שניות.*נותרו 38.*לא הופעל גיבוי/);
+    assert(!throttle.includes(orKey) && !throttle.includes('mock raw text'));
+    await shots(p, 'openrouter-mock-upstream-429');
     setNext(402);
     await button.click();
     await check(p, () => document.querySelector('#aiQuickResult').dataset.state === 'failed');
-    assert.equal(calls.length, 2);
-    assert.match(await p.locator('#aiQuickResult').innerText(), /לא הופעל גיבוי/);
+    assert.equal(calls.length, 3);
+    assert.match(await p.locator('#aiQuickResult').innerText(), /HTTP 402.*לא הופעל גיבוי/);
     await shots(p, 'openrouter-mock-billing-stopped');
     await select.selectOption('ovh');
     assert.equal(await field.isVisible(), false);
@@ -847,7 +889,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.20'),
+        k.endsWith(':v1.8.21'),
       ),
     );
     await cc.unrouteAll();
