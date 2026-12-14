@@ -338,6 +338,7 @@ const ms = ['Qwen/Qwen3.8-27B', 'Qwen/Qwen3.6-Plus', 'Qwen/Qwen3.6-35B-A3B'];
 const ovh = 'DeepSeek-V4.1-Flash-1017',
   msHost = 'api-inference.modelscope.cn',
   ovhHost = 'oai.endpoints.kepler.ai.cloud.ovh.net';
+const orHost = 'openrouter.ai', orModel = 'z-ai/glm-5.3:free', orKey = 'sk-or-v1-synthetic-mask-test-9236';
 const settingsKey = 'meir_substudio_settings_free_v1';
 const dummy = ['fixture', 'saved', 'alpha'].join('-'),
   replacement = ['fixture', 'new', 'beta'].join('-'),
@@ -359,6 +360,15 @@ async function aiPage(initial = {}) {
     const req = r.request(),
       url = new URL(req.url());
     if (req.url().startsWith(origin)) return r.continue();
+    if (url.hostname === orHost && url.pathname === '/api/v1/models') {
+      assert.equal(req.headers().authorization, undefined);
+      const entry = { architecture: { input_modalities: ['text'], output_modalities: ['text'] }, pricing: { prompt: '0', completion: '0' } };
+      return respond(r, { data: [{...entry, id: orModel}, {...entry, id: 'z-ai/glm-5.3'}, {...entry, id: 'example/paid:free', pricing: { prompt: '1', completion: '0' }}] });
+    }
+    if (url.hostname === orHost && url.pathname === '/api/v1/key') {
+      assert.equal(req.headers().authorization, `Bearer ${orKey}`);
+      return respond(r, { data: { is_free_tier: true, is_management_key: false, is_provisioning_key: false, byok_usage: 0 } });
+    }
     if (url.hostname === msHost && url.pathname === '/v1/models')
       return respond(r, { data: ms.map((id) => ({ id, owned_by: 'system' })) });
     if (url.hostname === ovhHost && url.pathname === '/v1/models')
@@ -381,8 +391,8 @@ async function aiPage(initial = {}) {
         },
       ]);
     if (
-      [msHost, ovhHost].includes(url.hostname) &&
-      url.pathname === '/v1/chat/completions'
+      ([msHost, ovhHost].includes(url.hostname) && url.pathname === '/v1/chat/completions') ||
+      (url.hostname === orHost && url.pathname === '/api/v1/chat/completions')
     ) {
       const body = req.postDataJSON(),
         payload = JSON.parse(body.messages[1].content),
@@ -596,6 +606,49 @@ async function credentials() {
     await c.close();
   }
 }
+async function openRouter() {
+  const {p, c, calls, setNext} = await aiPage();
+  try {
+    const select = p.locator('#aiProviderQuick'), field = p.locator('#setOpenRouterKey');
+    const button = p.locator('#btnQuickAiTest'), order = p.locator('#aiOrderList > li');
+    const initialCount = await order.count();
+    await select.selectOption('openrouter');
+    assert.equal(await field.getAttribute('type'), 'password');
+    assert.equal(await button.isDisabled(), true);
+    await field.fill(orKey);
+    await click(p, 'btnSaveSettings');
+    assert.equal(await field.inputValue(), '');
+    assert.equal(await p.locator('.ai-credential-mask').innerText(), '••••9236');
+    assert.equal(calls.length, 0);
+    await click(p, 'btnLoadModelsQuick');
+    await check(p, () => document.querySelector('#aiCatalogStatus').textContent.includes('1'));
+    const modelOptions = await p.locator('#aiModelQuick option').allTextContents();
+    assert(modelOptions.some(t => t.includes(orModel)));
+    assert(!modelOptions.some(t => /example\/paid|glm-5\.3(?!:free)/.test(t)));
+    assert.equal(await order.count(), initialCount);
+    await button.click();
+    await check(p, () => document.querySelector('#aiQuickResult').dataset.state === 'passed');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].key, `Bearer ${orKey}`);
+    assert.equal(calls[0].body.model, orModel);
+    assert.deepEqual(calls[0].body.provider, {allow_fallbacks:false,max_price:{prompt:0,completion:0,request:0,image:0}});
+    assert(calls[0].body.plugins.every(x => x.enabled === false));
+    assert.equal(calls[0].payload.translate_these_lines.length, 1);
+    await shots(p, 'openrouter-mock-test-passed');
+    setNext(402);
+    await button.click();
+    await check(p, () => document.querySelector('#aiQuickResult').dataset.state === 'failed');
+    assert.equal(calls.length, 2);
+    assert.match(await p.locator('#aiQuickResult').innerText(), /לא הופעל גיבוי/);
+    await shots(p, 'openrouter-mock-billing-stopped');
+    await select.selectOption('ovh');
+    assert.equal(await field.isVisible(), false);
+    await select.selectOption('openrouter');
+    assert.equal(await field.inputValue(), '');
+    assert.equal(await p.locator('.ai-credential-mask').innerText(), '••••9236');
+    console.log('PASS OpenRouter masked credential, filtered catalog, zero-price test payload, billing stop, settings and default ranked order');
+  } finally { await c.close(); }
+}
 async function continuity() {
   const x = await aiPage({
       provider: 'modelscope',
@@ -794,7 +847,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.15'),
+        k.endsWith(':v1.8.18'),
       ),
     );
     await cc.unrouteAll();
@@ -806,7 +859,7 @@ async function extras() {
         typeof document.querySelector('#btnOpenAiModal').onclick === 'function',
     );
     await click(pp, 'btnOpenAiModal');
-    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.15/);
+    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.18/);
     console.log(
       'PASS ordinary transparent padding miss, Escape close, installed service worker and offline reload',
     );
@@ -1729,7 +1782,9 @@ async function savedQa() {
     await p.locator('#fileInputSubs').setInputFiles({ name: 'qa-sample.srt', mimeType: 'text/plain', buffer });
     await check(p, () => document.querySelector('#cueCountBadge').textContent === '4');
     await click(p,'btnOpenQaModal');
-    await p.locator('#qaIssueList button').filter({hasText:'Takeru-sama'}).click();
+    const originalRow = p.locator('#qaIssueList details').filter({hasText:'Takeru-sama'});
+    await originalRow.locator('summary').click();
+    await originalRow.locator('[data-qa-jump]').click();
     await p.locator('#oveTextInput').fill('מאסאטו, חכה כאן!');
     await click(p,'btnOveSaveResume');
     await p.locator('video').evaluate((v) => v.pause());
@@ -1765,7 +1820,8 @@ async function savedQa() {
     assert.match(before,/מאסאטו, חכה כאן!/);
     assert.match(before,/זה ממש awkward\./);
     await click(p,'btnQaFromExport');
-    await rows.nth(1).click();
+    await rows.nth(1).locator('summary').click();
+    await rows.nth(1).locator('[data-qa-jump]').click();
     await check(p,() => Math.abs(document.querySelector('video').currentTime - 7.02) < 0.02);
     assert.equal(await p.locator('#onVideoEditor').isVisible(),true);
     assert.equal(await activeText(p),'זה ממש awkward.');
@@ -1773,7 +1829,137 @@ async function savedQa() {
     console.log('PASS saved QA warnings, optional export navigation, byte-identical SRT before/after QA, real cue seek and editor');
   } finally { await c.close(); }
 }
-const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa').split(
+async function qaFixes() {
+  const [c,p] = await openContext();
+  const long = 'באקדמיית טנבי יש קבוצת תלמידים שמייצגת את כל הכיתה שלנו.';
+  const lines = [
+    ['02,000','05,090','אני כבר חוזר.'], ['05,000','05,670','אוי!'],
+    ['07,000','14,800',long], ['16,000','16,200','הכתובית הזאת מופיעה מהר מדי!'],
+    ...Array.from({length: 15},(_,i) => [`${String(20+i*2).padStart(2,'0')},000`,`${21+i*2},800`,`שלום , מה נשמע ? ${i % 2 ? 'היי!' : 'שוב!'}`]),
+    ['50,000','55,600','בינתיים נבדוק שזה באמת עובד.'], ['53,000','55,000','פעם נוספת.'],
+  ];
+  const buffer = Buffer.from(lines.map(([a,b,text],i) => `${i+1}\n00:00:${a} --> 00:00:${b}\n${text}`).join('\n\n'));
+  const load = async (page) => {
+    await page.locator('#fileInputVideo').setInputFiles(path.join(fixtures, 'test-wide.webm'));
+    await check(page, () => document.querySelector('video').readyState >= 2);
+    await page.locator('#fileInputSubs').setInputFiles({ name: 'qa-check.srt', mimeType: 'text/plain', buffer });
+    await check(page, () => document.querySelector('#cueCountBadge').textContent === '21');
+  };
+  try {
+    await load(p);
+    const exportSrt = async () => {
+      const pending = p.waitForEvent('download');
+      await click(p,'btnExportSrt');
+      return fs.readFile(await (await pending).path(), 'utf8');
+    };
+      const reportRows = p.locator('#qaIssueList .qa-row');
+    const preview = p.locator('#qaFixPreview');
+    const compare = p.locator('#qaFixList .qa-compare');
+    await click(p,'btnOpenExportModal');
+    const baseline = await exportSrt();
+    await click(p,'btnQaFromExport');
+    await p.locator('.qa-guide summary').click();
+    assert.equal(await p.locator('#qaMetricHelp dt').count(), 7);
+    await p.locator('.qa-guide summary').click();
+    assert.match(await p.locator('#qaResultsLimit').innerText(), /מתוך 19/);
+    assert.equal(await reportRows.count(),12);
+    await click(p,'btnQaNextPage');
+    assert.equal(await reportRows.count(),7);
+    await click(p,'btnQaPrevPage');
+    await p.locator('#qaIssueFilter').selectOption('overlap');
+    assert.equal(await reportRows.count(),2);
+    const overlapRow = reportRows.first();
+    await overlapRow.locator('summary').click();
+    assert.match(await overlapRow.innerText(), /0\.09/);
+    assert.match(await overlapRow.innerText(), /משך קצר מדי \(0\.67 שנ׳\)/);
+    assert.equal(await overlapRow.locator('[data-qa-proposal="overlap"]').count(), 1);
+    await p.locator('#qaModal .modal-body').evaluate((el) => el.scrollTop = 0);
+    await p.waitForTimeout(100);
+    await shots(p,'qa-report-details');
+    await overlapRow.locator('[data-qa-proposal="overlap"]').click();
+    assert.equal(await preview.isVisible(),true);
+    assert.match(await compare.innerText(), /05,090/);
+    assert.match(await compare.innerText(), /04,960/);
+    await shots(p,'qa-preview-timing');
+    await press(p,'Escape');
+    assert.equal(await preview.isVisible(),false);
+    await click(p,'btnQaBackToExport');
+    assert.equal(await exportSrt(),baseline,'canceling preview cannot change exported text');
+    await click(p,'btnQaFromExport');
+    await click(p,'btnQaPeak');
+    assert.equal(await p.locator('#qaIssueFilter').inputValue(),'speed');
+    assert.match(await p.locator('#qaIssueList details[open]').innerText(), /הכתובית הזאת מופיעה מהר מדי/);
+    await click(p,'btnQaFixPunct');
+    assert.equal(await p.locator('#btnQaApplyFixes').isDisabled(),true);
+    assert.equal(await compare.count(),8);
+    await p.locator('#qaFixList input').first().check();
+    await click(p,'btnQaNextFixPage');
+    assert.equal(await compare.count(),7);
+    await p.locator('#qaFixList input').first().check();
+    await click(p,'btnQaPrevFixPage');
+    assert.equal(await p.locator('#qaFixList input').first().isChecked(),true);
+    await shots(p,'qa-preview-text');
+    await click(p,'btnQaApplyFixes');
+    assert.equal(await p.locator('#btnQaUndoFix').isVisible(),true);
+    assert.match(await p.locator('#qaNotice').innerText(), /הוחלו 2 תיקונים/);
+    await shots(p,'qa-undo');
+    await click(p,'btnQaBackToExport');
+    const selected = await exportSrt();
+    const replacements = (selected.match(/שלום, מה נשמע\?/g) || []).length;
+    assert.equal(replacements,2,'only the selected rows change, including across pages');
+    await click(p,'btnQaFromExport');
+    await click(p,'btnQaUndoFix');
+    await click(p,'btnQaBackToExport');
+    assert.equal(await exportSrt(), baseline, 'SHA-equivalent source after dedicated undo');
+    await click(p,'btnQaFromExport');
+    await click(p,'btnQaWrapLines');
+    assert.equal(await compare.count(),1);
+    const after = await compare.locator(':scope > div').nth(1).locator('.qa-text').innerText();
+    assert.equal(after.replace('\n',' '),long);
+    assert.equal(after.split('\n').length,2);
+    await p.locator('#qaFixList input').check();
+    await click(p,'btnQaApplyFixes');
+    await click(p,'btnQaBackToExport');
+    assert.notEqual(await exportSrt(), baseline);
+    await click(p,'btnQaFromExport');
+    await click(p,'btnQaUndoFix');
+    await click(p,'btnQaFixOverlaps');
+    assert.equal(await compare.count(),1,'the long collision is not proposed');
+    await p.locator('#qaFixList input').check();
+    await click(p,'btnQaApplyFixes');
+    await click(p,'btnQaBackToExport');
+    assert.match(await exportSrt(), /00:00:02,000 --> 00:00:04,960/);
+    await click(p,'btnQaFromExport');
+    await click(p,'btnQaUndoFix');
+    await click(p,'btnQaBackToExport');
+    assert.equal(await exportSrt(),baseline);
+    await click(p,'btnQaFromExport');
+    await p.locator('#qaIssueFilter').selectOption('overlap');
+    await reportRows.first().locator('summary').click();
+    await reportRows.first().getByRole('button',{name:'פתח זמנים של #1',exact:true}).click();
+    assert.equal(await p.locator('#drawerCueList [data-time-end]').first().evaluate((el) => document.activeElement === el),true);
+    assert.equal(await p.locator('#drawerCueList [data-time-end]').first().inputValue(),'00:00:05,090');
+    await p.locator('#drawerCueList [data-time-end]').first().fill('00:00:04,900');
+    await press(p,'Tab');
+    await click(p,'btnOpenQaModal');
+    assert.equal(await p.locator('#btnQaFixOverlaps').isDisabled(),true);
+    console.log('PASS QA metrics and details, filter/pagination, timing and text before/after, cancel, cross-page selection, exact SRT apply/undo, manual timing link');
+  } finally { await c.close(); }
+  const mobile = await browser.newContext({ ...flags, viewport: {width:390,height:844}, hasTouch: true, isMobile: true });
+  try {
+    const page = await mobile.newPage();
+    watch(page);
+    await page.goto(origin);
+    await load(page);
+    await click(page,'btnOpenQaModal');
+    await click(page,'btnQaWrapLines');
+    assert.equal(await page.locator('#qaModal .modal-body').evaluate((el) => el.scrollWidth <= el.clientWidth + 1),true);
+    await page.locator('#qaFixList input').check();
+    await shots(page,'qa-mobile-preview');
+  } finally { await mobile.close(); }
+}
+
+const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,openrouter').split(
   ',',
 );
 try {
@@ -1789,6 +1975,7 @@ try {
       }
     }
   if (tasksToRun.includes('qa')) await savedQa();
+  if (tasksToRun.includes('qafix')) await qaFixes();
   if (tasksToRun.includes('cursor'))
     for (const mode of ['app', 'native']) await fullscreenCursor(mode);
   if (tasksToRun.includes('extras')) await extras();
@@ -1805,6 +1992,7 @@ try {
   if (tasksToRun.includes('onces')) await onces();
   if (tasksToRun.includes('fonts')) await fonts();
   if (tasksToRun.includes('keys')) await credentials();
+  if (tasksToRun.includes('openrouter')) await openRouter();
   if (tasksToRun.includes('continuity')) await continuity();
   if (tasksToRun.includes('multkeys')) await multkeys();
   if (tasksToRun.includes('dpr')) await dpr();

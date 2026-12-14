@@ -12,7 +12,7 @@ globalThis.localStorage = { getItem: (k) => mem.get(k), setItem: (k, v) => mem.s
 const oldKey = 'meir_substudio_settings_v1';
 const newKey = 'meir_substudio_settings_free_v1';
 const primary = AI_MODELS.modelscope[0], second = AI_MODELS.modelscope[1], third = AI_MODELS.modelscope[2];
-const defaults = { provider: 'modelscope', modelscopeKey: '', modelscopeKeys: [], pollinationsKey: '', pollinationsKeys: [], ...Object.fromEntries(Object.entries(AI_MODELS).filter(([p])=>p!=='local').map(([p, list])=>[`${p}Model`,list[0]])), autoFallback: true, rankedMode: true, modelOrder: DEFAULT_MODEL_ORDER, crossCloudV182: false, localLast: false };
+const defaults = { provider: 'modelscope', modelscopeKey: '', modelscopeKeys: [], pollinationsKey: '', pollinationsKeys: [], openrouterKey: '', openrouterKeys: [], ...Object.fromEntries(Object.entries(AI_MODELS).filter(([p])=>p!=='local').map(([p, list])=>[`${p}Model`,list[0]])), autoFallback: true, rankedMode: true, modelOrder: DEFAULT_MODEL_ORDER, crossCloudV182: false, localLast: false };
 const savedLegacy = JSON.stringify({ provider: 'gemini', autoFallback: true, crossProvider: true, freeLast: true,
   fallbackApprovedV2: true, geminiKey: 'legacy-gemini', groqKey: 'legacy-groq', openRouterKey: 'legacy-or' });
 mem.set(oldKey, savedLegacy);
@@ -63,7 +63,7 @@ for (const err of [
 saveAiSettings({ modelscopeKeys: ['test-only'], modelscopeKey: 'test-only' });
 mem.set(newKey, JSON.stringify({ provider: 'groq', modelscopeModel: `${primary}:DashScope`, crossProvider: true }));
 assert.deepEqual(loadAiSettings(), defaults);
-assert.throws(() => resolveAiConfig(loadAiSettings(), 'openrouter'), {kind:'config'});
+assert.equal(resolveAiConfig(loadAiSettings(), 'openrouter').key, '');
 
 assert.equal(buildTranslationPlan(saved,{crossCloud:true}).every(s=>s.provider==='modelscope'),true);
 const multi = saveAiSettings({crossCloudV182:true,pollinationsKey:'sk_synthetic',modelscopeKey:'test-only'});

@@ -4,9 +4,9 @@ import {
   fixHebrewTypography, smartWrapHebrew,
   exportToSrt, exportToAss, exportToVtt,
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit,
-  looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, planOverlapFixes
+  looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, QA_LINE_LIMIT, QA_MIN_DURATION, QA_MAX_DURATION, QA_MAX_AUTO_OVERLAP
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.15";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.18";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -1234,6 +1234,7 @@ async function loadModelCatalog(provider, { force = false } = {}) {
     redrawModelPicker(QUICK_MODEL, provider, readModelPicker(QUICK_MODEL, provider), $(QUICK_MODEL.search)?.value);
     syncProviderAccess(provider);
   }
+  renderMoreModels();
 }
 
 function aiPlan(settings = loadAiSettings(), opts = getCurrentAiTranslateOpts()) {
@@ -1300,6 +1301,48 @@ function renderModelOrder(settings = loadAiSettings(), focus = null) {
     const button = root.querySelector(`button[data-order-index="${focus.index}"][data-order-action="${focus.action}"]`);
     (button && !button.disabled ? button : root.querySelector(`button[data-order-index="${focus.index}"]:not(:disabled)`) || $("btnAiOrderAdd")).focus({ preventScroll: true });
   }
+  renderMoreModels(settings);
+}
+
+// שאר המודלים הניתנים לבחירה, מתחת לרשימת הגיבוי. תצוגה בלבד: לא משנה את
+// הסדר ולא מוסיפה מודלים בפני עצמה. הוספה היא ידנית בלבד דרך "הוסף לסדר".
+function renderMoreModels(settings = loadAiSettings()) {
+  const box = $("aiMoreModelsGroups");
+  if (!box) return;
+  const inOrder = new Set(settings.modelOrder.map((row) => `${row.provider}:${row.model}`));
+  const groups = [];
+  let total = 0;
+  for (const provider of AI_CLOUD_PROVIDERS) {
+    const catalog = catalogFor(provider);
+    const source = (catalog ? catalog.models.map((m) => m.id) : AI_MODELS[provider]).filter((id) => !inOrder.has(`${provider}:${id}`));
+    if (!source.length) continue;
+    total += source.length;
+    const section = document.createElement("section");
+    section.className = "more-models-group";
+    const heading = document.createElement("h5");
+    heading.textContent = `${AI_LABELS[provider]} · ${PROVIDER_ACCESS[provider].type}`;
+    const list = document.createElement("ul");
+    list.className = "more-models-list";
+    for (const id of source) {
+      const li = document.createElement("li");
+      const name = document.createElement("bdi");
+      name.textContent = id;
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "btn btn-xs btn-glass";
+      add.dataset.moreAddProvider = provider;
+      add.dataset.moreAddModel = id;
+      add.textContent = "הוסף לסדר";
+      add.setAttribute("aria-label", `הוסף לסוף סדר הגיבוי: ${AI_LABELS[provider]} / ${id}`);
+      li.append(name, add);
+      list.append(li);
+    }
+    section.append(heading, list);
+    groups.push(section);
+  }
+  box.replaceChildren(...groups);
+  $("aiMoreModelsCount").textContent = total ? `${total} מודלים נוספים` : "";
+  $("aiMoreModels").hidden = total === 0;
 }
 
 function configFromPicker(picker, provider, settings = loadAiSettings()) {
@@ -1311,11 +1354,13 @@ function configFromPicker(picker, provider, settings = loadAiSettings()) {
 const PROVIDER_ACCESS = {
   modelscope: { type: "נדרש טוקן", hint: "אפשר לשמור כמה טוקנים; הטוקן הפעיל משמש את כל המודלים הקהילתיים של ModelScope. המכסה הקהילתית נקבעת לפי חשבון ModelScope ולא לפי טוקן, ולכן טוקנים נוספים אינם מגדילים מכסה. מעבר אוטומטי לטוקן שמור אחר מתרחש רק כשהספק מודיע במפורש שהטוקן לא תקין או פג (HTTP 401); בכל דחייה אחרת אפשר להחליף ידנית עם הגדר כפעיל." },
   pollinations: { type: "נדרש מפתח Quest", hint: "אפשר לשמור כמה מפתחות Quest; הם אינם נדרשים ל-Pollinations Classic. יתרת Quest היא לפי חשבון ולא לפי מפתח, ולכן מפתחות נוספים אינם מוסיפים יתרה. מפתח שלא עבר אימות לא רץ כלל: בחר מפתח אחר ידנית עם הגדר כפעיל או בדוק את הגדרות המפתח." },
+  openrouter: { type: "נדרש מפתח · חינם בלבד", hint: "צור מפתח רגיל בחשבון אישי חינמי. אל תוסיף כרטיס, קרדיטים, מפתחות ספק חיצוניים (BYOK) או תוספים בתשלום. לפי OpenRouter, ללא רכישה יש עד 50 בקשות חינם ביום במצטבר ועד 20 בדקה. זמינות המודלים משתנה." },
   ovh: { type: "ללא מפתח", hint: "בקשות אנונימיות במסלול OVHcloud החינמי. המכסה מוגבלת לפי כתובת IP." },
   classic: { type: "ללא מפתח", hint: "Pollinations Classic הוא מסלול נפרד. יש המתנה בין אצוות ומכסה יומית לפי כתובת IP." },
   local: { type: "מקומי · ללא מפתח", hint: "הכתוביות לא נשלחות לספק. בדיקת מודל יכולה להכין חבילת שפה בדפדפן תומך." },
 };
-const credentialInput = (provider) => provider === "modelscope" ? $("setModelScopeKey") : provider === "pollinations" ? $("setPollinationsKey") : null;
+const credentialFieldIds = Object.freeze({ modelscope: "setModelScopeKey", pollinations: "setPollinationsKey", openrouter: "setOpenRouterKey" });
+const credentialInput = (provider) => Object.hasOwn(credentialFieldIds, provider) ? $(credentialFieldIds[provider]) : null;
 let aiRouteCheck = null;
 function selectedAiRoute(provider = $("aiProviderQuick").value) {
   return `${provider}:${readModelPicker(QUICK_MODEL, provider)}`;
@@ -1337,6 +1382,7 @@ function showAiRouteCheck(provider, saved) {
   result.textContent = check?.text || (input && saved ? "המפתח הפעיל טרם נבדק במודל הנבחר." : "");
 }
 function describeAiTestError(err) {
+  if (err?.kind === "billing") return "בקשת התרגום נחסמה או נעצרה עקב מגבלת חיוב. לא ייעשה ניסיון במסלול בתשלום.";
   if (err?.status === 403) return "הספק לא אישר גישה. ייתכן שנדרש אימות חשבון, הרשאה או מכסה; אי אפשר לקבוע שהמפתח שגוי.";
   if (err?.kind === "auth") return "הספק דיווח שהמפתח נדחה או פג. בדוק שהמפתח שייך לספק הזה.";
   if (["quota", "account_quota", "ratelimit", "billing", "classic_wait"].includes(err?.kind)) return "הספק דיווח על מגבלת בקשות, מכסה או יתרה. הבדיקה לא קובעת שהמפתח שגוי.";
@@ -1403,10 +1449,9 @@ function syncProviderAccess(provider, settings = loadAiSettings()) {
   }
   const count = input ? listAiCredentials(provider, settings).length : 0;
   const saved = count > 0;
-  $("setModelScopeKeyGroup").hidden = provider !== "modelscope";
-  $("setPollinationsKeyGroup").hidden = provider !== "pollinations";
+  for (const [p, id] of Object.entries(credentialFieldIds)) $(`${id}Group`).hidden = provider !== p;
   $("aiSaveCredentialActions").hidden = !input;
-  if (input) input.placeholder = saved ? "הדבק מפתח נוסף להוספה" : provider === "modelscope" ? "הדבק Access Token" : "הדבק מפתח sk_…";
+  if (input) input.placeholder = saved ? "הדבק מפתח נוסף להוספה" : ({ modelscope: "הדבק Access Token", pollinations: "הדבק מפתח sk_…", openrouter: "הדבק מפתח sk-or-v1-…" })[provider];
   renderCredentialList(provider, settings);
   $("aiAccessBadge").textContent = input ? (saved ? (count === 1 ? "מפתח אחד שמור" : `נשמרו ${count} מפתחות`) : "לא שמור מפתח") : info.type;
   $("aiAccessBadge").classList.toggle("badge-ok", !input || saved);
@@ -1661,7 +1706,7 @@ function shortFailReason(err) {
     case "quota": return "מכסת המודל נגמרה";
     case "account_quota": return "המכסה החינמית של הספק לא זמינה";
     case "billing": return "הספק דחה את הבקשה בגלל מכסה, יתרה או חיוב. לא בוצע מעבר למסלול בתשלום";
-    case "free_key": return "מפתח Pollinations לא אומת כמוגבל ל-Quest בלבד";
+    case "free_key": return err.message || "המפתח לא אומת למסלול החינמי";
     case "classic_wait": return "לא נפתח חלון Classic חינמי נוסף";
     case "ratelimit": return "חריגה מקצב הבקשות";
     case "model_gone": return "המודל לא זמין או הוצא משימוש";
@@ -1922,7 +1967,7 @@ async function runBatchAiTranslation({ resume = false } = {}) {
           // may try another saved credential of the same provider and model.
           // A generic or ambiguous 401, Quest attestation failures, quota,
           // balance, throttle and 403 never rotate: fall back or stop.
-          if (credentialRotationAllowed(err) && fallbackStillApproved(runnable[stepIdx])) {
+          if (config.provider !== "openrouter" && credentialRotationAllowed(err) && fallbackStillApproved(runnable[stepIdx])) {
             const credRun = credentialRunFor(config.provider);
             if (credRun) {
               credRun.rejected.add(config.key);
@@ -2038,51 +2083,244 @@ async function runBatchAiTranslation({ resume = false } = {}) {
 // =========================================================================
 // 🔍 בקרת איכות QA + מודאל ייצוא ו-MKV
 // =========================================================================
-function openQaModal() {
+const qaKinds = {
+  overlap: ['חפיפות זמנים', 'שתי כתוביות מופיעות יחד באותו אזור. אם זה לא מכוון, צפה במעבר ובחר איזו מהן תסתיים לפני שהאחרת מתחילה. אם שתיהן שייכות לדוברים שונים, ייתכן שצריך לשנות מיקום במקום לקצר.'],
+  speed: ['קריאה מהירה', 'יש יותר מדי תווים ביחס לזמן התצוגה. קצר את הניסוח בלי לאבד משמעות, או הארך את זמן התצוגה אם יש מקום לפני הכתובית הבאה. ירידת שורה אינה מוסיפה זמן לקריאה.'],
+  short: ['משך קצר', `הכתובית מוצגת פחות מ-${QA_MIN_DURATION} שניות. בדוק אם אפשר להאריך מעט בהתאם לדיבור ובלי ליצור חפיפה. שורה קצרה מאוד כמו קריאת ביניים יכולה להיות מכוונת.`],
+  long: ['משך ארוך', `הכתובית מוצגת מעל ${QA_MAX_DURATION} שניות. צפה בסצנה ובדוק אם אפשר לקצר את הסיום או לחלק לפי הפסקה טבעית. השאר משך ארוך אם הוא מכוון.`],
+  width: ['שורה רחבה', `אחת השורות חורגת מ-${QA_LINE_LIMIT} תווים. פצל במקום טבעי עד לשתי שורות, בלי לשבור מילה או שם. אם אין פיצול מתאים, קצר את הניסוח או חלק לשתי כתוביות בתזמון מתאים.`],
+  lines: ['יותר מדי שורות', 'יש יותר משתי שורות באותה כתובית. ערוך את מעברי השורה או חלק את הטקסט לשתי כתוביות לפי הדיבור. אם אלה דוברים שונים, שמור על ההפרדה ביניהם.'],
+  punctuation: ['פיסוק ורווחים', 'נמצא רווח מיותר או סימן פיסוק חשוד. בדוק את סדר הטקסט ואת התוצאה בנגן. ההצעה אינה מתרגמת או מחליפה מילים.'],
+  untranslated: ['חשד שלא תורגמה', 'הטקסט נראה אנגלי, או נשאר כמו המקור האנגלי. השווה למקור ותרגם אם מדובר בדיאלוג. אם זו כתובית מקור שנשארה בכוונה, אין צורך לתקן.'],
+  mixed: ['לטינית לצד עברית', 'נמצאו אותיות לטיניות בטקסט השמור בעברית. בדוק אם מדובר במילה שלא תורגמה, בשם שצריך לתעתק או בכתיב מכוון שאפשר להשאיר.'],
+  glossary: ['בדיקת מילון', 'מונח מהמילון נמצא במקור, אבל לא נמצא האיות העברי הצפוי בתרגום. השווה למקור ולהקשר. תקן את השם בשורה או עדכן את ערך המילון אם הוא לא מתאים.'],
+  empty: ['טקסט ריק', 'אין טקסט שמור לכתובית. השווה למקור והוסף את התרגום החסר. אם זו שורה עיצובית או ריקה בכוונה, אין צורך למלא אותה.']
+};
+const qaSpecs = {
+  overlap: ['חפיפות קצרות', `רק חפיפות של עד ${QA_MAX_AUTO_OVERLAP} שניות שבהן קיצור הכתובית המוקדמת משאיר זמן קריאה מספיק. תחילת הכתובית והטקסט נשארים כמו שהם.`],
+  punctuation: ['פיסוק ורווחים', 'רק תיקוני סימנים ורווחים בטקסט עברי פשוט. הטקסט המלא מוצג להשוואה והזמנים נשארים כמו שהם.'],
+  width: ['שבירת שורה', `רק כשאפשר להחליף רווח במעבר שורה ולקבל שתי שורות של עד ${QA_LINE_LIMIT} תווים. אין שינוי במילים, בסימנים או בזמנים.`]
+};
+const QA_RESULTS_PER_PAGE = 12, QA_FIXES_PER_PAGE = 8;
+let qaState = null, lastQaUndo = null;
+const qaBody = () => $('qaModal').querySelector('.modal-body');
+const qaAttrs = (value) => escapeHtml(String(value));
+const qaTextBlock = (value) => `<span class="qa-text" dir="${cueDisplayDirection(value)}">${escapeHtml(value) || 'אין טקסט'}</span>`;
+
+function openQaModal({ reset = false } = {}) {
   const qa = getQaOptions();
   const report = analyzeSubtitlesQa(committedCues(), qa);
-  $("qaTarget").textContent = `יעדי קריאה: עד ${subtitleReadingLimit(qa.genre)} תווים לשנייה, 42 תווים בשורה, שתי שורות לכתובית. הערות על תרגום שמור הן המלצה לבדיקה ידנית, לא אישור של דיוק.`;
-  $("qaStatsBar").innerHTML = `
-    <div class="qa-stat"><strong>${report.total}</strong><span>סה״כ שורות</span></div>
-    <div class="qa-stat"><strong>${report.untranslated}</strong><span>טרם תורגמו</span></div>
-    <div class="qa-stat"><strong>${report.overlaps}</strong><span>חפיפות זמנים</span></div>
-    <div class="qa-stat"><strong>${report.maxCps}</strong><span>מקסימום CPS</span></div>
-    <div class="qa-stat"><strong>${report.issueCount}</strong><span>שורות עם הערות</span></div>
-    <div class="qa-stat"><strong>${report.mixedLanguage}</strong><span>לטינית לצד עברית</span></div>
-    <div class="qa-stat"><strong>${report.glossaryMismatch}</strong><span>לבדיקה מול המילון</span></div>
-  `;
-
-  const list = $("qaIssueList");
-  const limit = 120;
-  const limitNote = $("qaResultsLimit");
-  limitNote.hidden = report.issues.length <= limit;
-  limitNote.textContent = `מוצגות ${limit} מתוך ${report.issueCount} שורות עם הערות. את כל השורות אפשר למצוא בסינון ״בעיות QA״ ברשימת הכתוביות.`;
-  if (!report.issues.length) {
-    list.innerHTML = `<div class="info-callout">✅ לא נמצאו הערות בבדיקות המקומיות. עדיין מומלץ לצפות ולבדוק משמעות, מגדר וסגנון מול המקור.</div>`;
-  } else {
-    list.innerHTML = report.issues.slice(0, limit).map((iss) => `
-      <button type="button" class="qa-row" data-qa-jump="${escapeHtml(iss.cueId)}">
-        <span class="qa-copy">
-          <strong>#${iss.index + 1} (${formatSrtTime(iss.start)})</strong>
-          <span class="small-note qa-text" dir="${cueDisplayDirection(iss.text)}">${escapeHtml(iss.text.slice(0, 140))}</span>
-          ${iss.original && iss.original !== iss.text ? `<span class="small-note muted qa-text" dir="auto">${escapeHtml(iss.original.slice(0, 140))}</span>` : ""}
-        </span>
-        <span class="badge badge-warn">${escapeHtml(iss.reasons.join(" • "))}</span>
-      </button>
-    `).join("");
-
-    list.querySelectorAll("[data-qa-jump]").forEach((row) => {
-      row.onclick = () => {
-        const c = state.cues.find((x) => x.id === row.dataset.qaJump);
-        $("qaModal").classList.add("hidden");
-        if (c) {
-          $("videoPlayer").currentTime = c.start + 0.02;
-          openOnVideoEditor(c.id);
-        }
-      };
-    });
+  setQaNotice();
+  if (reset || !qaState) qaState = { filter: 'all', page: 0, expanded: new Set() };
+  Object.assign(qaState, { report, draft: null });
+  $('qaTarget').textContent = `בדיקה מקומית של קריאות, תזמון ותרגום שמור. יעדי הפרויקט: עד ${subtitleReadingLimit(qa.genre)} תווים לשנייה, ${QA_LINE_LIMIT} תווים לשורה ושתי שורות לכתובית. הערה אינה בהכרח טעות, ודוח נקי לא מאמת את התרגום.`;
+  const stats = [
+    [report.total, 'סה״כ כתוביות', 'כל הכתוביות ברצועה הראשית, כולל אלה שלא סומנו. כתובית אחת יכולה להכיל שתי שורות טקסט.'],
+    [report.issueCount, 'כתוביות עם הערות', 'מספר הכתוביות עם הערה אחת או יותר. כל כתובית נספרת פעם אחת, גם אם סומנו בה כמה בעיות.'],
+    [report.overlaps, 'כתוביות עם חפיפה', 'מספר הכתוביות שמתחילות לפני שכתובית קודמת באותו אזור הסתיימה. זו ספירת כתוביות, לא זוגות. שכבות ומיקומי ASS נפרדים שזוהו לא נספרים.'],
+    [report.maxCps, 'שיא תווים לשנייה', 'המהירות הגבוהה ביותר שנמדדה, לא כמות הכתוביות החריגות. המהירות היא מספר התווים חלקי זמן התצוגה. רומאג׳י שזוהה ונשמר לא נכלל.'],
+    [report.untranslated, 'חשד שלא תורגמו', 'מספר הכתוביות שנראות אנגליות בבדיקה המקומית. אפס אינו אומר שכל הטקסט תורגם נכון.'],
+    [report.mixedLanguage, 'לטינית לצד עברית', 'מספר הכתוביות בעברית שבהן נמצאו אותיות לטיניות חשודות. קישורים וראשי תיבות נפוצים אינם בדרך כלל בעיה. הטקסט מתחת לכותרת ״מקור״ אינו התרגום ואינו נספר במדד זה.'],
+    [report.glossaryMismatch, 'לבדיקה מול המילון', 'מספר הכתוביות שהאיות העברי הצפוי לא נמצא בהן. הבדיקה דורשת טקסט מקור וערך במילון הפרויקט. אפס יכול גם לומר שאחד מהם חסר.']
+  ];
+  $('qaStatsBar').innerHTML = stats.map(([value, title], i) => i === 3 && report.maxCpsCue && report.issues.some((iss) => iss.cueId === report.maxCpsCue && iss.findings.some((f) => f.kind === 'speed'))
+    ? `<button type="button" id="btnQaPeak" class="qa-stat" title="הצג את הכתובית עם מהירות הקריאה הגבוהה ביותר"><strong>${value}</strong><span>${title} ↗</span></button>`
+    : `<div class="qa-stat"><strong>${value}</strong><span>${title}</span></div>`).join('');
+  $('btnQaPeak')?.addEventListener('click', () => {
+    qaState.filter = 'speed';
+    const targetIndex = qaMatchingIssues().findIndex((iss) => iss.cueId === report.maxCpsCue);
+    qaState.page = Math.max(0, Math.floor(targetIndex / QA_RESULTS_PER_PAGE));
+    qaState.expanded.add(report.maxCpsCue);
+    $('qaIssueFilter').value = 'speed'; renderQaResults();
+    const target = $('qaIssueList').querySelector(`[data-qa-key="${CSS.escape(report.maxCpsCue)}"] summary`);
+    target?.focus(); target?.scrollIntoView({ block: 'nearest' });
+  });
+  $('qaMetricHelp').innerHTML = stats.map(([, title, description]) => `<div><dt>${title}</dt><dd>${description}</dd></div>`).join('');
+  const buttons = [['overlap','btnQaFixOverlaps'], ['punctuation','btnQaFixPunct'], ['width','btnQaWrapLines']];
+  for (const [kind, id] of buttons) {
+    const count = report.proposals.filter((p) => p.kind === kind).length;
+    $(id).textContent = `${qaSpecs[kind][0]} · ${count}`;
+    $(id).disabled = !count;
   }
-  $("qaModal").classList.remove("hidden");
+  $('qaOverlapNote').hidden = !report.manualOverlapPairs;
+  $('qaOverlapNote').textContent = 'חפיפות שאינן מתאימות לקיצור בטוח נשארות לבדיקה ידנית, למשל חפיפה ארוכה או כתובית שתיעלם מהר מדי.';
+  const issueCounts = {};
+  for (const { findings } of report.issues) for (const kind of new Set(findings.map((f) => f.kind))) issueCounts[kind] = (issueCounts[kind] || 0) + 1;
+  $('qaIssueFilter').replaceChildren(new Option(`כל ההערות (${report.issueCount})`, 'all'), ...Object.entries(qaKinds)
+    .filter(([kind]) => issueCounts[kind] || qaState.filter === kind)
+    .map(([kind, [label]]) => new Option(`${label} (${issueCounts[kind] || 0})`, kind)));
+  $('qaIssueFilter').value = qaState.filter;
+  renderQaResults();
+  setQaPreviewMode(false);
+  $('qaModal').classList.remove('hidden');
+}
+
+function qaMatchingIssues() {
+  return qaState.report.issues.filter((i) => qaState.filter === 'all' || i.findings.some((f) => f.kind === qaState.filter));
+}
+function renderQaResults() {
+  const hits = qaMatchingIssues();
+  const last = Math.max(0, Math.ceil(hits.length / QA_RESULTS_PER_PAGE) - 1);
+  qaState.page = Math.min(last, Math.max(0, qaState.page));
+  const start = qaState.page * QA_RESULTS_PER_PAGE, page = hits.slice(start, start + QA_RESULTS_PER_PAGE);
+  $('qaResultsLimit').textContent = hits.length ? `מוצגות ${start + 1}–${start + page.length} מתוך ${hits.length} כתוביות בסינון` : 'אין כתוביות בסינון הזה.';
+  $('qaIssuePager').hidden = !last;
+  $('btnQaPrevPage').disabled = qaState.page === 0;
+  $('btnQaNextPage').disabled = qaState.page === last;
+  const proposals = new Map();
+  for (const p of qaState.report.proposals) {
+    for (const id of p.kind === 'overlap' ? p.peers : [p.cueId]) {
+      const entries = proposals.get(id) || [];
+      entries.push(p); proposals.set(id, entries);
+    }
+  }
+  $('qaIssueList').innerHTML = page.length ? page.map((iss) => {
+    const sid = qaAttrs(iss.cueId), relevant = proposals.get(iss.cueId) || [];
+    const needsTiming = iss.findings.some((f) => ['overlap','speed','short','long'].includes(f.kind));
+    return `<details class="qa-row" data-qa-key="${sid}"${qaState.expanded.has(iss.cueId) ? ' open' : ''}>
+      <summary><span class="qa-copy"><strong>#${iss.index + 1} <bdi>${formatSrtTime(iss.start)}</bdi></strong>
+        ${qaTextBlock(iss.text.length <= 180 ? iss.text : `${iss.text.slice(0,180)}…`)}</span>
+        <span class="qa-chips">${[...new Set(iss.findings.map((f) => f.kind))].map((kind) => `<span class="badge badge-warn">${qaKinds[kind][0]}</span>`).join('')}</span>
+      </summary>
+      <div class="qa-detail">
+        <p class="qa-time small-note">זמן תצוגה: <bdi dir="ltr">${formatSrtTime(iss.start)} → ${formatSrtTime(iss.end)}</bdi> · <bdi>${iss.duration.toFixed(2)}</bdi> שניות</p>
+        <div class="qa-full-text"><div><b>כתובית שמורה</b>${qaTextBlock(iss.text)}</div>${iss.original ? `<div><b>מקור להשוואה</b><span class="qa-text" dir="auto">${escapeHtml(iss.original)}</span></div>` : ''}</div>
+        <ul class="qa-findings">${iss.findings.map((f) => {
+          const extra = f.kind === 'speed' ? ` לפי אורך הטקסט הנוכחי, יעד הקריאה דורש כ-${f.suggestedDuration} שניות. זה אומדן בלבד, לא הצעת תזמון אוטומטית.` : '';
+          const related = f.kind === 'overlap' ? ` <button type="button" class="btn btn-xs btn-glass" data-qa-time="${qaAttrs(f.withId)}">פתח זמנים של #${f.withIndex + 1}</button>` : '';
+          return `<li><strong>${escapeHtml(f.label)}</strong><p>${qaKinds[f.kind][1]}${extra}</p>${related}</li>`;
+        }).join('')}</ul>
+        <div class="btn-row">
+          ${relevant.map((p) => `<button type="button" class="btn btn-xs btn-primary" data-qa-proposal="${p.kind}" data-qa-proposal-index="${p.index}">תצוגה מקדימה: ${qaSpecs[p.kind][0]}${p.kind === 'overlap' ? ` של #${p.index + 1}` : ''}</button>`).join('')}
+          <button type="button" class="btn btn-xs btn-glass" data-qa-jump="${sid}">פתח בעורך על הווידאו</button>
+          ${needsTiming ? `<button type="button" class="btn btn-xs btn-glass" data-qa-time="${sid}">פתח זמנים של #${iss.index + 1}</button>` : ''}
+        </div>
+      </div>
+    </details>`;
+  }).join('') : `<div class="info-callout">${qaState.report.issueCount ? 'אין הערות בסוג שנבחר.' : 'לא נמצאו הערות בבדיקות המקומיות. עדיין כדאי לצפות ולבדוק משמעות, מגדר וסגנון מול המקור.'}</div>`;
+  $('qaIssueList').querySelectorAll('details').forEach((el) => el.addEventListener('toggle', () => {
+    if (el.open) qaState.expanded.add(el.dataset.qaKey); else qaState.expanded.delete(el.dataset.qaKey);
+  }));
+  $('qaIssueList').onclick = (event) => {
+    const btn = event.target.closest('button');
+    if (!btn) return;
+    if (btn.dataset.qaProposal) showQaPreview(btn.dataset.qaProposal, Number(btn.dataset.qaProposalIndex), btn);
+    else if (btn.dataset.qaJump) jumpFromQa(btn.dataset.qaJump, false);
+    else if (btn.dataset.qaTime) jumpFromQa(btn.dataset.qaTime, true);
+  };
+}
+
+function jumpFromQa(cueId, timing) {
+  const cue = state.cues.find((c) => c.id === cueId);
+  if (!cue) return;
+  if (state.editingCueId) closeOnVideoEditor(false, true, true);
+  $('qaModal').classList.add('hidden');
+  $('videoPlayer').currentTime = cue.start + 0.02;
+  if (!timing) return openOnVideoEditor(cueId);
+  $('videoPlayer').pause();
+  $('drawerSearchInput').value = '';
+  $('drawerFilterSel').value = 'all';
+  setDrawerOpen(true);
+  const time = $('drawerCueList').querySelector(`[data-time-end="${CSS.escape(cueId)}"]`);
+  time?.closest('.cue-card')?.scrollIntoView({ block: 'center' });
+  time?.focus({ preventScroll: true });
+}
+
+function syncQaUndo() {
+  $('btnQaUndoFix').hidden = Boolean(qaState?.draft) || !lastQaUndo || state.undoStack.at(-1) !== lastQaUndo;
+}
+function setQaPreviewMode(on) {
+  $('qaReport').hidden = on;
+  for (const id of ['qaFixPreview','btnQaApplyFixes','btnQaCancelFixes']) $(id).hidden = !on;
+  $('btnQaBackToExport').hidden = on || $('qaModal').dataset.fromExport !== 'yes';
+  syncQaUndo();
+}
+function setQaNotice(text = '', tone = 'success') {
+  const host = $('qaNotice');
+  host.dataset.tone = tone;
+  host.textContent = text;
+  host.hidden = !text;
+}
+function showQaPreview(kind, index, source) {
+  setQaNotice();
+  const proposals = qaState.report.proposals.filter((p) => p.kind === kind && (index === null || p.index === index));
+  if (!proposals.length) return;
+  qaState.draft = { kind, index, proposals, page: 0, choices: new Set(index === null ? [] : [0]), source, scrollTop: qaBody().scrollTop };
+  $('qaFixTitle').textContent = `תצוגה מקדימה: ${qaSpecs[kind][0]}`;
+  $('qaFixPreservedNote').textContent = qaSpecs[kind][1] + ' שום דבר לא ישתנה לפני הלחיצה על ״החל״.';
+  setQaPreviewMode(true);
+  renderQaPreview();
+  $('qaFixTitle').focus(); qaBody().scrollTop = 0;
+}
+function renderQaPreview() {
+  const { proposals, choices, page } = qaState.draft;
+  const first = page * QA_FIXES_PER_PAGE, lastPage = Math.ceil(proposals.length / QA_FIXES_PER_PAGE) - 1;
+  $('qaFixPager').hidden = !lastPage;
+  $('btnQaPrevFixPage').disabled = page === 0;
+  $('btnQaNextFixPage').disabled = page === lastPage;
+  $('qaPreviewCount').textContent = `מוצגות ${first + 1}–${Math.min(first + QA_FIXES_PER_PAGE, proposals.length)} מתוך ${proposals.length} הצעות. סמן את ההצעות שבדקת.`;
+  $('qaFixList').innerHTML = proposals.slice(first, first + QA_FIXES_PER_PAGE).map((p, i) => {
+    const pos = first + i;
+    const timing = (end) => `<bdi class="qa-clock">${formatSrtTime(p.start)} → ${formatSrtTime(end)}</bdi>`;
+    const change = (text) => qaTextBlock(text) + (p.kind === 'width' ? `<div class="qa-line-count small-note">${text.split('\n').length === 1 ? 'שורה אחת' : 'שתי שורות'}</div>` : '');
+    return `<div class="qa-fix-row">
+      <label class="qa-choice"><input type="checkbox" data-qa-choice="${pos}"${choices.has(pos) ? ' checked' : ''}> <strong>החל תיקון לכתובית #${p.index + 1}</strong></label>
+      ${p.kind === 'overlap' ? `<p class="small-note muted">קיצור הסיום כדי לפנות מקום לכתובית #${p.withIndex + 1}</p>${qaTextBlock(p.text)}` : ''}
+      <div class="qa-compare">
+        <div><strong>לפני</strong>${p.kind === 'overlap' ? timing(p.oldEnd) : change(p.text)}</div>
+        <div><strong>אחרי</strong>${p.kind === 'overlap' ? timing(p.newEnd) : change(p.proposed)}</div>
+      </div>
+    </div>`;
+  }).join('');
+  $('qaFixList').onchange = (event) => {
+    const box = event.target.closest('[data-qa-choice]');
+    if (!box) return;
+    const index = Number(box.dataset.qaChoice);
+    if (box.checked) choices.add(index); else choices.delete(index);
+    syncQaApplyButton();
+  };
+  syncQaApplyButton();
+}
+function syncQaApplyButton() {
+  const count = qaState.draft.choices.size;
+  $('btnQaApplyFixes').textContent = count === 0 ? 'החל תיקונים נבחרים' : count === 1 ? 'החל תיקון אחד' : `החל ${count} תיקונים נבחרים`;
+  $('btnQaApplyFixes').disabled = !count;
+}
+function cancelQaPreview() {
+  const draft = qaState?.draft;
+  if (!draft) return;
+  qaState.draft = null;
+  setQaPreviewMode(false);
+  qaBody().scrollTop = draft.scrollTop;
+  draft.source?.focus({ preventScroll: true });
+}
+
+function qaFixSignature(p) {
+  return JSON.stringify([p.kind, p.cueId, p.index, p.text, p.start, p.oldEnd, p.newEnd, p.proposed, p.peers]);
+}
+function applyQaPreview() {
+  const draft = qaState?.draft;
+  if (!draft?.choices.size) return;
+  if (state.aiAbortCtrl || state.singleAiController) return setQaNotice('המתן לסיום התרגום או עצור אותו לפני החלת התיקון.', 'info');
+  const chosen = [...draft.choices].map((i) => draft.proposals[i]);
+  // Recompute against committed cues. If anything selected changed, require a fresh preview, not a partial apply.
+  const now = new Set(analyzeSubtitlesQa(committedCues(), getQaOptions()).proposals.map(qaFixSignature));
+  if (chosen.some((p) => !now.has(qaFixSignature(p)) || state.editingCueId === p.cueId || state.editorDrafts.has(p.cueId))) {
+    openQaModal();
+    $('qaModal').querySelector('[data-close-modal]').focus();
+    return setQaNotice('אחת הכתוביות השתנתה או שיש לה טיוטה פתוחה. שמור או בטל את הטיוטה ואז פתח תצוגה מקדימה מחדש.', 'info');
+  }
+  const byId = new Map(state.cues.map((cue) => [cue.id, cue]));
+  pushUndo();
+  lastQaUndo = state.undoStack.at(-1);
+  for (const p of chosen) {
+    const cue = byId.get(p.cueId);
+    if (p.kind === 'overlap') cue.end = p.newEnd;
+    else setManualCueText(cue, p.proposed);
+  }
+  persistAutosave(true); refreshAllViews(); openQaModal();
+  $('btnQaUndoFix').focus();
+  setQaNotice(chosen.length === 1 ? 'התיקון הוחל. אפשר לבטל אותו מכפתור הביטול בדוח.' : `הוחלו ${chosen.length} תיקונים. אפשר לבטל אותם מכפתור הביטול בדוח.`);
 }
 
 function renderExportModalState() {
@@ -2870,7 +3108,7 @@ function bindEvents() {
     for (const provider of Object.keys(AI_KEY_LINKS)) credentialInput(provider).value = "";
     $("aiCredentialStatus").textContent = "";
   };
-  $("setModelScopeKey").oninput = $("setPollinationsKey").oninput = (e) => {
+  for (const id of Object.values(credentialFieldIds)) $(id).oninput = (e) => {
     $("aiCredentialStatus").textContent = e.target.value.trim() ? "המפתח החדש טרם נשמר. הבדיקה והתרגום ישתמשו רק במפתח השמור." : "";
   };
   $("btnSaveSettings").onclick = () => {
@@ -2943,7 +3181,7 @@ function bindEvents() {
       const settings = loadAiSettings();
       const candidate = resolveAiConfig({ ...settings, [`${provider}Model`]: model }, provider);
       try {
-        validateAiConfig({ ...candidate, key: provider === "pollinations" ? "sk_not_a_request" : provider === "modelscope" ? "not-a-request" : "" });
+        validateAiConfig({ ...candidate, key: provider === "pollinations" ? "sk_not_a_request" : provider === "modelscope" ? "not-a-request" : provider === "openrouter" ? "sk-or-v1-not-a-request" : "" });
         saveAiSettings({ provider, [`${provider}Model`]: model });
       } catch { /* Keep the last valid selection in stored settings. */ }
     }
@@ -2958,6 +3196,19 @@ function bindEvents() {
     const settings = loadAiSettings(), provider = $("aiProviderQuick").value;
     const model = provider === "local" ? "" : readModelPicker(QUICK_MODEL, provider);
     const next = sanitizeModelOrder([...settings.modelOrder, { provider, model }]);
+    if (next.length === settings.modelOrder.length) {
+      $("aiOrderStatus").textContent = settings.modelOrder.length >= MAX_MODEL_ORDER ? "הרשימה הגיעה למגבלת 40 מודלים." : "המודל כבר ברשימה או שהמזהה אינו מתאים למסלול החינמי.";
+      return;
+    }
+    renderModelOrder(saveAiSettings({ modelOrder: next }));
+    $("aiOrderStatus").textContent = "המודל נוסף לסוף הרשימה.";
+    renderChainPreview();
+  };
+  $("aiMoreModelsGroups").onclick = (e) => {
+    const el = e.target.closest("button[data-more-add-provider]");
+    if (!el) return;
+    const settings = loadAiSettings();
+    const next = sanitizeModelOrder([...settings.modelOrder, { provider: el.dataset.moreAddProvider, model: el.dataset.moreAddModel }]);
     if (next.length === settings.modelOrder.length) {
       $("aiOrderStatus").textContent = settings.modelOrder.length >= MAX_MODEL_ORDER ? "הרשימה הגיעה למגבלת 40 מודלים." : "המודל כבר ברשימה או שהמזהה אינו מתאים למסלול החינמי.";
       return;
@@ -3172,10 +3423,10 @@ function bindEvents() {
   $("btnAiCancelRun").onclick = () => { state.aiAbortCtrl?.abort(); showToast("⏹ התרגום נעצר", "info"); };
 
   const launchQa = (fromExport) => {
-    $("btnQaBackToExport").hidden = !fromExport;
-    $("qaFixPreview").classList.add("hidden");
+    $("qaModal").dataset.fromExport = fromExport ? "yes" : "no";
     if (fromExport) $("exportModal").classList.add("hidden");
-    openQaModal();
+    openQaModal({ reset: true });
+    qaBody().scrollTop = 0;
     $("qaModal").querySelector("[data-close-modal]").focus({ preventScroll: true });
   };
   $("btnOpenQaModal").onclick = () => launchQa(false);
@@ -3185,59 +3436,28 @@ function bindEvents() {
     $("btnOpenExportModal").click();
     $("btnQaFromExport").focus();
   };
-  // תיקון חפיפות קצרות בלבד (עד 0.12 שנ׳) ורק אחרי תצוגה מקדימה ואישור מפורש.
-  // הסריקה בודקת את כל הזוגות, מתחשבת במיקום על המסך ומשאירה חפיפות ארוכות לבדיקה ידנית.
-  $("btnQaFixOverlaps").onclick = () => {
-    const preview = $("qaFixPreview");
-    const { fixes, preserved } = planOverlapFixes(committedCues());
-    if (!fixes.length) {
-      preview.classList.add("hidden");
-      showToast(preserved.length
-        ? `נמצאו ${preserved.length} חפיפות ארוכות מ-0.12 שנ׳ — הן לא מתוקנות אוטומטית כדי לא למחוק תוכן מכוון. עבור עליהן ידנית.`
-        : "לא נמצאו חפיפות זמן באותו מיקום.", preserved.length ? "info" : "success");
-      return;
-    }
-    $("qaFixList").innerHTML = fixes.slice(0, 60).map((f) => `
-      <div class="qa-fix-row">
-        <span><strong>#${f.index + 1}</strong> ${escapeHtml(f.text)}</span>
-        <span class="mono-tag" dir="ltr">${formatSrtTime(f.oldEnd)} ← ${formatSrtTime(f.newEnd)}</span>
-      </div>`).join("")
-      + (fixes.length > 60 ? `<div class="small-note muted">ועוד ${fixes.length - 60} תיקונים נוספים…</div>` : "");
-    $("qaFixPreservedNote").textContent = preserved.length
-      ? `נשארו ${preserved.length} חפיפות ארוכות מ-0.12 שנ׳ לבדיקה ידנית — הן לא ישתנו.`
-      : "";
-    $("btnQaApplyFixes").textContent = `✔ אשר והחל ${fixes.length} תיקונים`;
-    preview.classList.remove("hidden");
-    preview.dataset.pending = "yes";
-
-    $("btnQaApplyFixes").onclick = () => {
-      pushUndo();
-      let applied = 0;
-      for (const f of fixes) {
-        const cue = state.cues.find((c) => c.id === f.cueId);
-        // הגנה מעריכה בזמן התצוגה המקדימה: מחילים רק אם הסיום עדיין כפי שחושב
-        if (cue && Math.abs(cue.end - f.oldEnd) < 0.005 && f.newEnd > cue.start + 0.1) {
-          cue.end = f.newEnd;
-          applied++;
-        }
-      }
-      preview.classList.add("hidden");
-      persistAutosave(); refreshAllViews(); openQaModal();
-      showToast(`🛠️ תוקנו ${applied} חפיפות קצרות.${preserved.length ? ` נשארו ${preserved.length} חפיפות ארוכות לבדיקה ידנית.` : ""} אפשר לבטל עם ↩️`, preserved.length ? "info" : "success");
-    };
-    $("btnQaCancelFixes").onclick = () => preview.classList.add("hidden");
+  $("qaIssueFilter").onchange = (event) => { qaState.filter = event.target.value; qaState.page = 0; renderQaResults(); };
+  const qaPageBy = (delta) => {
+    qaState.page += delta;
+    renderQaResults();
+    $("qaIssueList").querySelector("summary")?.focus();
   };
-  $("btnQaFixPunct").onclick = () => {
-    pushUndo();
-    state.cues.forEach((c) => setManualCueText(c, fixHebrewTypography(c.text)));
-    persistAutosave(); refreshAllViews(); openQaModal();
-    showToast("🛠️ פיסוק, רווחים ודיאלוגים תוקנו בכל הקובץ!", "success");
-  };
-  $("btnQaWrapLines").onclick = () => {
-    pushUndo();
-    state.cues.forEach((c) => { if (isHebrewDialogue(c.text)) setManualCueText(c, smartWrapHebrew(c.text, 42)); });
-    persistAutosave(); refreshAllViews(); openQaModal();
-    showToast("↩️ שורות ארוכות פוצלו בצורה מאוזנת!", "success");
+  $("btnQaPrevPage").onclick = () => qaPageBy(-1);
+  $("btnQaNextPage").onclick = () => qaPageBy(1);
+  for (const [kind,id] of [["overlap","btnQaFixOverlaps"],["punctuation","btnQaFixPunct"],["width","btnQaWrapLines"]]) {
+    $(id).onclick = (event) => showQaPreview(kind, null, event.currentTarget);
+  }
+  const qaFixPageBy = (delta) => { qaState.draft.page += delta; renderQaPreview(); $("qaFixTitle").focus(); qaBody().scrollTop = 0; };
+  $("btnQaPrevFixPage").onclick = () => qaFixPageBy(-1);
+  $("btnQaNextFixPage").onclick = () => qaFixPageBy(1);
+  $("btnQaApplyFixes").onclick = applyQaPreview;
+  $("btnQaCancelFixes").onclick = cancelQaPreview;
+  $("btnQaUndoFix").onclick = () => {
+    if (state.undoStack.at(-1) !== lastQaUndo) return syncQaUndo();
+    if (state.aiAbortCtrl || state.singleAiController) return setQaNotice('המתן לסיום התרגום או עצור אותו לפני ביטול הפעולה.', 'info');
+    undo(); persistAutosave(true); openQaModal();
+    setQaNotice('תיקון בקרת האיכות בוטל.');
+    $("qaModal").querySelector("[data-close-modal]").focus();
   };
 
   $("btnOpenExportModal").onclick = () => { renderExportModalState(); $("exportModal").classList.remove("hidden"); };
@@ -3597,6 +3817,26 @@ function bindEvents() {
 
   // קיצורי מקלדת
   document.addEventListener("keydown", (e) => {
+    if (!$("qaModal").classList.contains("hidden")) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (qaState?.draft) cancelQaPreview();
+        else {
+          $("qaModal").classList.add("hidden");
+          $("btnOpenQaModal").focus();
+        }
+        return;
+      }
+      if (e.key === "Tab") {
+        const focusable = [...$("qaModal").querySelectorAll("button:not(:disabled), select, summary, input:not(:disabled)")].filter((n) => n.getClientRects().length);
+        const i = focusable.indexOf(document.activeElement);
+        if (i < 0 || (e.shiftKey && i === 0) || (!e.shiftKey && i === focusable.length - 1)) {
+          e.preventDefault(); focusable[e.shiftKey ? focusable.length - 1 : 0]?.focus();
+        }
+      }
+      // No app-wide history or playback shortcuts underneath a pending preview.
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !$("onVideoEditor").classList.contains("hidden")) {
       e.preventDefault();
       $("btnOveSaveResume").click();

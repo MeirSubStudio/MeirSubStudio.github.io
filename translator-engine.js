@@ -13,7 +13,8 @@ const OVH_BASE = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1";
 const OVH_CATALOG = "https://catalog.endpoints.ai.ovh.net/rest/v1/models_v2";
 const POLL_BASE = "https://gen.pollinations.ai";
 const CLASSIC_BASE = "https://text.pollinations.ai";
-export const AI_CLOUD_PROVIDERS = Object.freeze(["modelscope", "pollinations", "ovh", "classic"]);
+const OPENROUTER_BASE = "https://openrouter.ai/api/v1";
+export const AI_CLOUD_PROVIDERS = Object.freeze(["modelscope", "pollinations", "ovh", "classic", "openrouter"]);
 const PROVIDERS = new Set([...AI_CLOUD_PROVIDERS, "local"]);
 // The paid external API-Provider path requires a suffix such as :DashScope.
 // ASCII owner/model IDs only; reject every suffix, escape, URL and extra segment.
@@ -35,12 +36,16 @@ const OVH_MODELS = Object.freeze([
   "gemma-4-26b-a4b", "qwen3.6-35b-a3b", "Mistral-Small-3.2-24B-Instruct-2506", "laguna-xs-2.1"
 ]);
 const CLASSIC_MODELS = Object.freeze(["openai-fast"]);
-export const AI_MODELS = Object.freeze({ modelscope: MS_MODELS, pollinations: P_MODELS, ovh: OVH_MODELS, classic: CLASSIC_MODELS, local: Object.freeze([]) });
-export const AI_KEY_LINKS = Object.freeze({ modelscope: "https://modelscope.cn/my/myaccesstoken", pollinations: "https://enter.pollinations.ai/keys" });
-export const AI_LABELS = Object.freeze({ modelscope: "ModelScope", pollinations: "Pollinations Quest", ovh: "OVHcloud", classic: "Pollinations Classic", local: "תרגום מקומי בדפדפן" });
+const OR_MODELS = Object.freeze(["z-ai/glm-5.3:free", "google/gemma-4-26b-a4b-it:free", "nvidia/nemotron-3.5-lightning:free"]);
+const OPENROUTER_FREE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,95}:free$/;
+const OPENROUTER_KEY = /^sk-or-v1-[A-Za-z0-9_-]{1,480}$/;
+export const AI_MODELS = Object.freeze({ modelscope: MS_MODELS, pollinations: P_MODELS, ovh: OVH_MODELS, classic: CLASSIC_MODELS, openrouter: OR_MODELS, local: Object.freeze([]) });
+export const AI_KEY_LINKS = Object.freeze({ modelscope: "https://modelscope.cn/my/myaccesstoken", pollinations: "https://enter.pollinations.ai/keys", openrouter: "https://openrouter.ai/keys" });
+export const AI_LABELS = Object.freeze({ modelscope: "ModelScope", pollinations: "Pollinations Quest", ovh: "OVHcloud", classic: "Pollinations Classic", openrouter: "OpenRouter", local: "תרגום מקומי בדפדפן" });
 const CATALOG_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}(?:\/[A-Za-z0-9][A-Za-z0-9_.-]{0,95})?$/;
 const legalModel = (p, model) => p === "modelscope" ? isCommunityModel(model) : p === "classic" ? CLASSIC_MODELS.includes(model)
   : p === "pollinations" ? typeof model === "string" && CATALOG_ID.test(model) && model.includes("/") && !/^(?:community|agent)\//i.test(model) && !NON_CHAT.test(model)
+  : p === "openrouter" ? typeof model === "string" && OPENROUTER_FREE_ID.test(model) && !NON_CHAT.test(model)
   : p === "ovh" ? typeof model === "string" && CATALOG_ID.test(model) && !model.includes("/") && !NON_CHAT.test(model) : false;
 export const MODEL_NOTES = Object.freeze({
   "Qwen/Qwen3.8-27B": "ברירת מחדל להשוואה: מודל כללי של Qwen. האיכות בעברית לא דורגה כאן.",
@@ -77,7 +82,9 @@ export function aiSelectionNotice(config) {
   if (config.provider === "local") return "מתרגם במכשיר, ללא מפתח וללא שליחת כתוביות. בתמיכה מתאימה של הדפדפן בלבד.";
   if (config.model && !legalModel(config.provider, config.model)) return config.provider === "modelscope"
     ? "מותר רק מזהה מקטלוג הקהילה החינמי בצורת owner/model, בלי סיומת ספק, כתובת או תוספות."
+    : config.provider === "openrouter" ? "הזן מזהה OpenRouter שמסתיים בדיוק ב-:free ומופיע בקטלוג החינמי."
     : "מותר רק מזהה רשמי ממסלול החינם הנבחר. אין גם סיומות, כתובות, סוכנים או מודלים קהילתיים של צד שלישי.";
+  if (config.provider === "openrouter") return "רק מודלי :free עם מחיר אפס בקטלוג החי. אין מעבר למודל בתשלום.";
   if (config.provider === "classic") return "GPT-6 Luna ללא מפתח. מכסה לפי כתובת IP ואצוות קצרות בלבד.";
   if (config.provider === "ovh" && !Object.hasOwn(MODEL_NOTES, config.model)) return "מסלול אנונימי ללא מפתח. OVHcloud מגביל את הקצב לפי כתובת IP ומודל.";
   return "";
@@ -273,6 +280,7 @@ export function validateAiConfig(config) {
     return;
   }
   if (!config.key) throw new AiRequestError(`חסר מפתח ${AI_LABELS[provider]}. הוסף אותו בהגדרות.`, { kind: "config" });
+  if (provider === "openrouter" && (typeof config.key !== "string" || !OPENROUTER_KEY.test(config.key))) throw new AiRequestError("הדבק מפתח OpenRouter אישי שמתחיל ב-sk-or-v1-.", { kind: "config" });
   if (typeof config.key !== "string" || !/^[!-~]{1,512}$/.test(config.key) || (provider === "pollinations" && !/^sk_[A-Za-z0-9_-]+$/.test(config.key))) {
     throw new AiRequestError(provider === "pollinations" ? "הדבק מפתח סודי של Pollinations שמוגבל ל-Quest balance only." : "הדבק רק את המפתח של ModelScope, ללא רווחים או תווים מיוחדים.", { kind: "config" });
   }
@@ -295,7 +303,7 @@ export function buildTranslationPlan(settings = loadAiSettings(), { provider = s
     const after = auto.indexOf(steps[0].model);
     for (const m of [...auto.slice(after + 1), ...auto.slice(0, Math.max(0, after))]) push(provider, m, "גיבוי חינמי באותו ספק");
     if (settings.crossCloudV182 && crossCloud) {
-      for (const p of AI_CLOUD_PROVIDERS) if (p !== provider) push(p, settings[`${p}Model`], "ספק נוסף; נדרש אישור שיתוף להרצה");
+      for (const p of AI_CLOUD_PROVIDERS) if (p !== provider && (p !== "openrouter" || settings.openrouterKey)) push(p, settings[`${p}Model`], "ספק נוסף; נדרש אישור שיתוף להרצה");
     }
     if (settings.localLast && localLast) push("local", "", "גיבוי מקומי שבחרת, ללא שליחת כתוביות לאף ספק");
   }
@@ -346,7 +354,8 @@ const CATALOGS = Object.freeze({
   modelscope: [`${MODELSCOPE_BASE}/models`],
   pollinations: [`${POLL_BASE}/text/models`],
   ovh: [`${OVH_BASE}/models`, OVH_CATALOG],
-  classic: [`${CLASSIC_BASE}/models`]
+  classic: [`${CLASSIC_BASE}/models`],
+  openrouter: [`${OPENROUTER_BASE}/models`]
 });
 export async function fetchProviderModels(provider, signal, { force = false } = {}) {
   if (!Object.hasOwn(CATALOGS, provider)) throw new AiRequestError("אין קטלוג ענן לספק זה.", { kind: "config" });
@@ -357,6 +366,12 @@ export async function fetchProviderModels(provider, signal, { force = false } = 
     let ids;
     try {
       const [body, ovhDetails] = await Promise.all(CATALOGS[provider].map((url) => requestJson(url, { signal, cache: "no-store" }, `קטלוג ${AI_LABELS[provider]}`)));
+      if (provider === "openrouter") {
+        const zero = (value) => value === 0 || (typeof value === "string" && /^0(?:\.0+)?$/.test(value));
+        ids = body.data.filter((m) => Array.isArray(m?.architecture?.input_modalities) && m.architecture.input_modalities.includes("text")
+          && Array.isArray(m?.architecture?.output_modalities) && m.architecture.output_modalities.includes("text")
+          && zero(m?.pricing?.prompt) && zero(m?.pricing?.completion) && Object.values(m.pricing).every(zero)).map((m) => m.id);
+      }
       if (provider === "modelscope") ids = body.data.filter((m) => m?.owned_by === "system").map((m) => m.id);
       if (provider === "pollinations") ids = body.filter((m) => m?.community === false && m.paid_only === false && m.category === "text"
         && m.input_modalities?.includes?.("text") && m.output_modalities?.includes?.("text")
@@ -410,6 +425,16 @@ export async function checkFreeCloudConfig(config, signal) {
     throw new AiRequestError("המודל אינו מופיע כעת בקטלוג החינם של הספק. לא נשלחו אליו כתוביות.", { kind: "model_gone" });
   }
   if (config.provider === "pollinations") await attestQuestKey(config.key, signal);
+  if (config.provider === "openrouter") {
+    const info = await requestJson(`${OPENROUTER_BASE}/key`, { headers: { Authorization: `Bearer ${config.key}` }, signal, cache: "no-store" }, "אימות מפתח OpenRouter");
+    if (info?.data?.is_free_tier !== true || info.data.byok_usage !== 0 || info.data.is_management_key !== false || info.data.is_provisioning_key !== false) {
+      throw new AiRequestError("OpenRouter: לא אומת מפתח בחשבון חינמי ללא חיובי BYOK. השתמש בחשבון אישי ללא רכישת קרדיטים, ללא BYOK ועם תוספים כבויים. לא נשלחו כתוביות.", { kind: "free_key" });
+    }
+    const quota = info.data.free_model_daily_requests;
+    if (Number.isFinite(quota?.used) && Number.isFinite(quota?.limit) && quota.used >= quota.limit) {
+      throw new AiRequestError("OpenRouter: המכסה היומית החינמית נגמרה. לא נשלחו כתוביות.", { kind: "account_quota" });
+    }
+  }
 }
 
 const LOCAL_OPTIONS = Object.freeze({ sourceLanguage: "en", targetLanguage: "he" });
@@ -869,7 +894,7 @@ function extractJsonArray(rawText) {
 }
 
 const CHAT_ENDPOINTS = Object.freeze({ modelscope: `${MODELSCOPE_BASE}/chat/completions`, ovh: `${OVH_BASE}/chat/completions`,
-  classic: `${CLASSIC_BASE}/openai`, pollinations: `${POLL_BASE}/v1/chat/completions` });
+  classic: `${CLASSIC_BASE}/openai`, pollinations: `${POLL_BASE}/v1/chat/completions`, openrouter: `${OPENROUTER_BASE}/chat/completions` });
 async function callFreeChat(systemPrompt, userPrompt, config, signal, beforeSend) {
   const { model, key, provider } = config;
   if (provider === "classic" && systemPrompt.length + userPrompt.length > 15000) {
@@ -884,10 +909,17 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, beforeSend
   if (Object.hasOwn(AI_KEY_LINKS, provider)) headers.Authorization = `Bearer ${key}`;
   const json = await requestJson(CHAT_ENDPOINTS[provider], {
     method: "POST", headers, signal,
-    body: JSON.stringify({ model, stream: false, ...(provider === "classic" ? { max_tokens: 1500 } : {}), messages: [
+    body: JSON.stringify({ model, stream: false, ...(provider === "classic" ? { max_tokens: 1500 } : {}),
+      ...(provider === "openrouter" ? {
+        provider: { allow_fallbacks: false, max_price: { prompt: 0, completion: 0, request: 0, image: 0 } },
+        plugins: ["web", "file-parser", "response-healing"].map(id => ({ id, enabled: false }))
+      } : {}), messages: [
       { role: "system", content: systemPrompt }, { role: "user", content: userPrompt }
     ] })
   }, aiModelLabel(config));
+  if (provider === "openrouter" && json?.usage?.cost !== undefined && json.usage.cost !== 0 && json.usage.cost !== "0") {
+    throw new AiRequestError("OpenRouter החזיר נתון עלות שאינו אפס. התרגום נעצר ולא נשמר. בדוק את הפעילות בחשבונך.", { kind: "billing" });
+  }
   const text = json?.choices?.[0]?.message?.content;
   if (typeof text !== "string" || !text.trim()) throw new AiRequestError(`${aiModelLabel(config)}: התקבלה תגובה ללא תרגום.`, { kind: "bad_response", retryable: true });
   return text.trim();

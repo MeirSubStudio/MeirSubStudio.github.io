@@ -658,31 +658,69 @@ export function isUnchangedTranslation(cue) {
   return Boolean(orig && curr && orig === curr && looksUntranslatedEnglish(cue?.text));
 }
 
-// תכנון תיקוני חפיפה קצרים בלבד (ברירת מחדל: עד 0.12 שנ׳), מבלי לשנות את המערך.
-// סורק את כל הזוגות (לא רק שורות סמוכות) ומתחשב במיקום על המסך ובחפיפות ASS מכוונות.
-// חפיפות ארוכות נשמרות לבדיקה ידנית — הן עלולות להיות דיאלוג או כתובית מכוונת.
-export function planOverlapFixes(cues, { maxAutoOverlap = 0.12 } = {}) {
-  const sorted = (Array.isArray(cues) ? cues : []).slice().sort((a, b) => a.start - b.start);
-  const ends = sorted.map((c) => c.end);
-  const fixes = [];
-  const preserved = [];
-  for (let i = 0; i < sorted.length; i++) {
-    const a = sorted[i];
-    for (let j = i + 1; j < sorted.length && sorted[j].start < ends[i] - 0.01; j++) {
-      const b = sorted[j];
-      if (subtitlePositionGroup(a) !== subtitlePositionGroup(b) || isIntentionalOverlap(a, b)) continue;
-      const overlap = ends[i] - b.start;
-      if (overlap > 0 && overlap <= maxAutoOverlap + 1e-9) {
-        const newEnd = Math.max(a.start + 0.2, b.start - 0.04);
-        if (newEnd < ends[i] - 0.005) {
-          fixes.push({ cueId: a.id, index: i, withId: b.id, withIndex: j, oldEnd: ends[i], newEnd, text: String(a.text || a.original || "").slice(0, 60) });
-          ends[i] = newEnd;
-        }
-      } else if (overlap > maxAutoOverlap + 1e-9) {
-        preserved.push({ cueId: a.id, index: i, withId: b.id, withIndex: j, overlap: Number(overlap.toFixed(2)) });
+export const QA_LINE_LIMIT = 42, QA_LINE_COUNT = 2;
+export const QA_MIN_DURATION = 0.7, QA_MAX_DURATION = 7.5;
+export const QA_MAX_AUTO_OVERLAP = 0.12;
+
+// Compare only simultaneously active cues. Keep every same-lane match, including
+// non-adjacent ones, rather than assuming only the previous subtitle can overlap.
+function qaOverlapScan(sorted) {
+  const active = new Set();
+  const position = sorted.map(subtitlePositionGroup);
+  const incoming = sorted.map(() => []), outgoing = sorted.map(() => []);
+  sorted.forEach((b, j) => {
+    for (const i of active) {
+      const a = sorted[i];
+      if (a.end <= b.start + 0.01 + 1e-9) active.delete(i);
+      else if (position[i] === position[j] && !isIntentionalOverlap(a, b)) {
+        const pair = { earlier: i, later: j, seconds: a.end - b.start };
+        incoming[j].push(pair);
+        outgoing[i].push(pair);
       }
     }
-  }
+    active.add(j);
+  });
+  return { incoming, outgoing };
+}
+
+// Skip authored inline formatting, animation, positioning, song styles and effects.
+// Editing such text could flatten styling when exporting it back to ASS.
+function qaProtected(cue) {
+  const raw = cue.ass?.raw || '';
+  const style = cue.ass?.columns?.findIndex((col) => String(col).toLowerCase() === 'style') ?? -1;
+  const effect = cue.ass?.columns?.findIndex((col) => String(col).toLowerCase() === 'effect') ?? -1;
+  return /[{}<>]|\\[Nnh]/u.test(cue.text || '') || /[{}]|\\h/u.test(raw)
+    || Boolean(String(cue.ass?.fields?.[effect] || '').trim())
+    || (cue.ass && !isSpokenAssStyle(cue.ass.fields?.[style] || 'Default'));
+}
+
+// Only offer a cut if it resolves every outgoing collision and the resulting
+// cue still meets the minimum time and reading rate. Never lengthen a cue.
+export function planOverlapFixes(cues, { maxAutoOverlap = QA_MAX_AUTO_OVERLAP, genre = 'natural', scriptHeight, preservedRomaji } = {}) {
+  const sorted = (Array.isArray(cues) ? cues : []).slice().sort((a, b) => a.start - b.start);
+  const romaji = preservedRomaji || findPreservedRomaji(sorted, { scriptHeight });
+  const { outgoing } = qaOverlapScan(sorted);
+  return qaOverlapProposals(sorted, outgoing, romaji, { maxAutoOverlap, genre });
+}
+
+function qaOverlapProposals(sorted, outgoing, romaji, { maxAutoOverlap = QA_MAX_AUTO_OVERLAP, genre } = {}) {
+  const fixes = [], preserved = [];
+  outgoing.forEach((pairs, i) => {
+    if (!pairs.length) return;
+    const cue = sorted[i];
+    const newEnd = Math.round((sorted[pairs[0].later].start - 0.04) * 1000) / 1000;
+    const duration = newEnd - cue.start;
+    const collisionLength = pairs[0].seconds;
+    const unsafe = collisionLength > maxAutoOverlap + 1e-9 || romaji.has(cue) || qaProtected(cue)
+      || !String(cue.text || '').trim() || duration + 1e-9 < QA_MIN_DURATION
+      || cueReadingMetrics(cue.text, duration, genre).cps > subtitleReadingLimit(genre);
+    if (unsafe) {
+      for (const pair of pairs) preserved.push({ cueId: cue.id, withId: sorted[pair.later].id, overlap: Number(pair.seconds.toFixed(2)) });
+      return;
+    }
+    fixes.push({ kind: 'overlap', cueId: cue.id, index: i, withId: sorted[pairs[0].later].id, withIndex: pairs[0].later,
+      start: cue.start, oldEnd: cue.end, newEnd, text: String(cue.text || ''), peers: pairs.map(({ later }) => sorted[later].id) });
+  });
   return { fixes, preserved };
 }
 
@@ -947,92 +985,100 @@ function qaMixedLatin(visible, withoutLiterals) {
   return [...found.values()];
 }
 
-// ניתוח בקרת איכות (מבקר כתוביות)
-export function analyzeSubtitlesQa(cues, { genre = "natural", scriptHeight, glossary = "" } = {}) {
+// Replace only a single ordinary space, keeping all other characters and the
+// cue's timing. Do not reflow existing line breaks or multi-speaker cues.
+export function qaLineWrap(text) {
+  if (/[\r\n\t]|(?:^|\s)[-–—](?:\s|$)/u.test(text) || /^[-–—]/u.test(text)
+      || text.trim() !== text || countSubtitleChars(text) <= QA_LINE_LIMIT) return text;
+  let best = text, gap = Infinity;
+  for (const match of text.matchAll(/(?<=\S) (?=\S)/gu)) {
+    const left = text.slice(0, match.index), right = text.slice(match.index + 1);
+    const a = countSubtitleChars(left), b = countSubtitleChars(right);
+    // Keep common opening/closing punctuation attached to the adjacent word.
+    if (a > QA_LINE_LIMIT || b > QA_LINE_LIMIT || /[(\[{«“]$/u.test(left) || /^[.,!?;:)\]»”]/u.test(right)) continue;
+    if (Math.abs(a - b) < gap) { best = `${left}\n${right}`; gap = Math.abs(a - b); }
+  }
+  return best;
+}
+
+function qaTextProposals(cue, index, visible, glyphs, keptRomaji) {
+  const text = String(cue.text || '');
+  if (keptRomaji || qaProtected(cue) || !isHebrewDialogue(visible)) return [];
+  const possible = [];
+  // Plain Hebrew only for punctuation; leave links, identifiers, Latin and
+  // formatted text to the editor. Reflow never changes words or punctuation.
+  if (!/[\p{Script=Latin}\p{N}]/u.test(visible)) {
+    const proposed = fixHebrewTypography(text);
+    if (proposed !== text && proposed.trim()) possible.push({ kind: 'punctuation', proposed });
+  }
+  if (glyphs.maxLine > QA_LINE_LIMIT) {
+    const proposed = qaLineWrap(text);
+    if (proposed !== text) possible.push({ kind: 'width', proposed });
+  }
+  return possible.map((p) => ({ ...p, text, cueId: cue.id, index, start: cue.start, oldEnd: cue.end }));
+}
+
+export function analyzeSubtitlesQa(cues, { genre = 'natural', scriptHeight, glossary = '' } = {}) {
   const issues = [];
-  let maxCps = 0;
-  let untranslated = 0;
-  let overlaps = 0;
-  let mixedLanguage = 0;
-  let glossaryMismatch = 0;
+  let maxCps = 0, maxCpsCue = null, untranslated = 0, overlaps = 0, mixedLanguage = 0, glossaryMismatch = 0;
   const terms = compileQaGlossary(glossary);
-
   const sorted = (Array.isArray(cues) ? cues : []).slice().sort((a, b) => a.start - b.start);
-
   const preservedRomaji = findPreservedRomaji(sorted, { scriptHeight });
+  const { incoming, outgoing } = qaOverlapScan(sorted);
+  const overlapPlans = qaOverlapProposals(sorted, outgoing, preservedRomaji, { genre });
+  const proposals = overlapPlans.fixes.slice();
   sorted.forEach((cue, i) => {
-    const dur = Math.max(0.01, cue.end - cue.start);
-    const txt = (cue.text || "").trim();
-    const { cps, maxCps: readingLimit, lines, maxLine } = cueReadingMetrics(txt, dur, genre);
+    const dur = Math.max(0, cue.end - cue.start);
+    const txt = (cue.text || '').trim();
+    const glyphs = cueReadingMetrics(txt, dur, genre);
+    const { cps, maxCps: readingLimit, lines, maxLine } = glyphs;
     const keptRomaji = !isHebrewDialogue(txt) && preservedRomaji.has(cue);
-    if (!keptRomaji && cps > maxCps) maxCps = cps;
-
-    const visible = qaVisible(txt);
-    const dialogue = qaWithoutLiterals(visible);
-    const cueIssues = [];
-    if (!txt) cueIssues.push("שורה ריקה");
-    else if (!keptRomaji && !isHebrewLetter(visible) && looksUntranslatedEnglish(dialogue) && isUnchangedTranslation(cue)) {
+    if (!keptRomaji && cps > maxCps) { maxCps = cps; maxCpsCue = cue.id; }
+    const visible = qaVisible(txt), dialogue = qaWithoutLiterals(visible);
+    const findings = [];
+    const add = (kind, label, details = {}) => findings.push({ kind, label, ...details });
+    if (!txt) add('empty', 'שורה ריקה');
+    else if (!keptRomaji && !isHebrewLetter(visible) && looksUntranslatedEnglish(dialogue)) {
       untranslated++;
-      cueIssues.push("הטקסט עדיין זהה למקור האנגלי");
-    } else if (!keptRomaji && !isHebrewLetter(visible) && looksUntranslatedEnglish(dialogue)) {
-      untranslated++;
-      cueIssues.push("טרם תורגמה לעברית");
+      add('untranslated', isUnchangedTranslation(cue) ? 'הטקסט עדיין זהה למקור האנגלי' : 'טרם תורגמה לעברית');
     }
     if (!preservedRomaji.has(cue) && !/\{[^}]*\\p[1-9]\d*[^}]*\}/i.test(cue.ass?.raw || txt)) {
       const residual = qaMixedLatin(visible, dialogue);
       if (residual.length) {
         mixedLanguage++;
         const examples = residual.slice(0, 4).map((word) => `\u2068${word.slice(0, 32)}\u2069`);
-        cueIssues.push(`אותיות לטיניות לצד עברית: ${examples.join(", ")}${residual.length > 4 ? " ועוד" : ""}`);
+        add('mixed', `אותיות לטיניות לצד עברית: ${examples.join(', ')}${residual.length > 4 ? ' ועוד' : ''}`);
       }
       if (terms.length && isHebrewLetter(visible) && cue.original && cue.original.trim() !== txt) {
-        const source = qaWithoutLiterals(qaVisible(cue.original), true);
-        const saved = qaSpelling(visible);
+        const source = qaWithoutLiterals(qaVisible(cue.original), true), saved = qaSpelling(visible);
         const absent = terms.filter((term) => term.original.test(source) && !term.expected.some((re) => re.test(saved)));
         if (absent.length) {
           glossaryMismatch++;
-          const examples = absent.slice(0, 3).map(({source, spellings}) => `\u2068${source}\u2069: ${spellings.slice(0, 3).map((value) => `\u2068${value.slice(0, 48)}\u2069`).join(" / ")}`);
-          cueIssues.push(`לפי המילון כדאי לבדוק: ${examples.join("; ")}${absent.length > 3 ? " ועוד" : ""}`);
+          const examples = absent.slice(0, 3).map(({source, spellings}) => `\u2068${source}\u2069: ${spellings.slice(0, 3).map((value) => `\u2068${value.slice(0, 48)}\u2069`).join(' / ')}`);
+          add('glossary', `לפי המילון כדאי לבדוק: ${examples.join('; ')}${absent.length > 3 ? ' ועוד' : ''}`);
         }
       }
     }
-    if (!keptRomaji && cps > readingLimit) cueIssues.push(`קריאה מהירה (${cps.toFixed(1)} תווים לשנייה; יעד ${readingLimit})`);
-    if (!keptRomaji && dur < 0.7) cueIssues.push(`משך קצר מדי (${dur.toFixed(2)} שנ׳)`);
-    if (!keptRomaji && dur > 7.5) cueIssues.push(`משך ארוך מדי (${dur.toFixed(1)} שנ׳)`);
-    if (!keptRomaji && lines > 2) cueIssues.push(`יותר מ-2 שורות (${lines})`);
-    if (!keptRomaji && maxLine > 42) cueIssues.push("שורה ארוכה מ-42 תווים");
-    if (isHebrewDialogue(txt) && fixHebrewTypography(txt) !== txt) cueIssues.push("כדאי לבדוק רווחים או מיקום פיסוק");
-
-    // חפיפה אמיתית היא רק בין כתוביות שמוצגות באותו אזור על המסך.
-    // הסריקה אחורה מכסה גם שורות לא סמוכות (חפיפה ארוכה שמכסה כמה שורות),
-    // ומדלגת על חפיפות ASS מכוונות (שכבות, מיקומים, קריוקי).
-    for (let k = i - 1; k >= 0 && k >= i - 60; k--) {
-      const prev = sorted[k];
-      // שורה קודמת שכבר הסתיימה אינה חופפת; שורות קודמות עוד יותר עשויות להיות ארוכות, לכן ממשיכים לסרוק
-      if (prev.end > cue.start + 0.01
-        && subtitlePositionGroup(prev) === subtitlePositionGroup(cue)
-        && !isIntentionalOverlap(prev, cue)) {
-        overlaps++;
-        cueIssues.push(`חפיפת זמן באותו מיקום עם שורה #${k + 1}`);
-        break;
-      }
+    if (!keptRomaji && cps > readingLimit) add('speed', `קריאה מהירה (${cps.toFixed(1)} תווים לשנייה; יעד ${readingLimit})`, {
+      readingLimit, suggestedDuration: Math.ceil((cps * Math.max(.01, dur) / readingLimit) * 100 - 1e-9) / 100
+    });
+    if (!keptRomaji && dur < QA_MIN_DURATION - 1e-9) add('short', `משך קצר מדי (${dur.toFixed(2)} שנ׳)`);
+    if (!keptRomaji && dur > QA_MAX_DURATION + 1e-9) add('long', `משך ארוך מדי (${dur.toFixed(1)} שנ׳)`);
+    if (!keptRomaji && lines > QA_LINE_COUNT) add('lines', `יותר מ-${QA_LINE_COUNT} שורות (${lines})`);
+    if (!keptRomaji && maxLine > QA_LINE_LIMIT) add('width', `שורה ארוכה מ-${QA_LINE_LIMIT} תווים (${maxLine})`);
+    if (!preservedRomaji.has(cue) && isHebrewDialogue(txt) && fixHebrewTypography(cue.text) !== cue.text) add('punctuation', 'כדאי לבדוק רווחים או מיקום פיסוק');
+    if (incoming[i].length) overlaps++;
+    for (const { earlier, seconds } of incoming[i]) {
+      add('overlap', `חפיפת זמן באותו אזור עם שורה #${earlier + 1} (${seconds.toFixed(2)} שנ׳)`, {
+        withId: sorted[earlier].id, withIndex: earlier, withEnd: sorted[earlier].end, seconds
+      });
     }
-
-    if (cueIssues.length) {
-      issues.push({ index: i, cueId: cue.id, start: cue.start, text: txt, original: cue.original || "", cps: Number(cps.toFixed(1)), reasons: cueIssues });
-    }
+    proposals.push(...qaTextProposals(cue, i, visible, glyphs, preservedRomaji.has(cue)));
+    if (findings.length) issues.push({ index: i, cueId: cue.id, start: cue.start, end: cue.end,
+      duration: dur, text: txt, original: cue.original || '', cps: Number(cps.toFixed(1)), findings, reasons: findings.map((f) => f.label) });
   });
-
-  return {
-    total: sorted.length,
-    untranslated,
-    overlaps,
-    mixedLanguage,
-    glossaryMismatch,
-    maxCps: Number(maxCps.toFixed(1)),
-    issueCount: issues.length,
-    issues
-  };
+  return { total: sorted.length, untranslated, overlaps, mixedLanguage, glossaryMismatch, maxCps: Number(maxCps.toFixed(1)),
+    maxCpsCue, issueCount: issues.length, issues, proposals, manualOverlapPairs: overlapPlans.preserved.length };
 }
 
 // =========================================================================

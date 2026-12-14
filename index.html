@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; connect-src 'self' https://api-inference.modelscope.cn https://gen.pollinations.ai https://text.pollinations.ai https://oai.endpoints.kepler.ai.cloud.ovh.net https://catalog.endpoints.ai.ovh.net https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: blob: https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; connect-src 'self' https://api-inference.modelscope.cn https://openrouter.ai https://gen.pollinations.ai https://text.pollinations.ai https://oai.endpoints.kepler.ai.cloud.ovh.net https://catalog.endpoints.ai.ovh.net https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: blob: https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'" />
   <meta name="theme-color" content="#090d16" />
   <meta name="description" content="Meir SubStudio — סטודיו מקצועי לתרגום, עריכה, עיצוב ואיחוד כתוביות לסרטים וסדרות מאנגלית לעברית תקנית." />
   <meta name="author" content="מאיר חדד (Meir Hadad)" />
@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.15" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.18" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -374,7 +374,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.15</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.18</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -409,6 +409,7 @@
               <option value="pollinations">Pollinations · מפתח Quest בלבד</option>
               <option value="ovh">OVHcloud · חינם ללא מפתח</option>
               <option value="classic">Pollinations Classic · חינם ללא מפתח</option>
+              <option value="openrouter">OpenRouter · מודלים בחינם בלבד</option>
               <option value="local">תרגום מקומי בדפדפן · ללא מפתח</option>
             </select>
           </div>
@@ -442,6 +443,11 @@
               <input type="text" id="setPollinationsKey" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" spellcheck="false" autocorrect="off" autocapitalize="none" class="input-glass" dir="ltr" placeholder="sk_…" />
               <p class="small-note muted">צור מפתח <b dir="ltr">Secret</b> אישי, הפעל <b dir="ltr">Quest balance only</b> והשאר הרשאות חשבון ריקות. השתמש ב<a href="https://enter.pollinations.ai/quests" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">נקודות Quest חינמיות</a> בלבד. אם אין נקודות, אל תקנה: בחר מסלול ללא מפתח.</p>
             </div>
+            <div id="setOpenRouterKeyGroup" class="form-group" hidden>
+              <div class="api-key-header"><label for="setOpenRouterKey">OpenRouter API Key</label>
+                <a class="api-key-link" href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">צור מפתח ב-OpenRouter ↗</a></div>
+              <input type="password" id="setOpenRouterKey" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" spellcheck="false" autocorrect="off" autocapitalize="none" maxlength="512" class="input-glass" dir="ltr" placeholder="sk-or-v1-…" />
+            </div>
             <div id="aiSaveCredentialActions" class="btn-row" hidden>
               <button type="button" id="btnSaveSettings" class="btn btn-sm btn-primary">הוסף מפתח</button>
             </div>
@@ -456,7 +462,7 @@
             </div>
           </section>
           </div>
-        <p id="aiLegacyNotice" class="small-note muted hidden">מפתחות ישנים של Gemini, Groq ו-OpenRouter לא מופעלים. מפתח ModelScope שנשמר בגרסת החינם והפרויקט נשמרו.</p>
+        <p id="aiLegacyNotice" class="small-note muted hidden">מפתחות מהגדרות ישנות של Gemini, Groq ו-OpenRouter לא מיובאים. ל-OpenRouter יש להוסיף מפתח במפורש. מפתח ModelScope שנשמר בגרסת החינם והפרויקט נשמרו.</p>
         </section>
         <details class="ai-group" id="aiFallbackSection">
           <summary><span>סדר מודלים וגיבוי</span><small>החלפה אוטומטית, הרשאות, סדר הרצה</small></summary>
@@ -479,6 +485,13 @@
           <h4 id="aiOrderTitle">סדר מודלים לתרגום מאנגלית לעברית</h4>
           <p class="small-note muted">Pollinations Classic נתן את העברית הטבעית יותר מבין שני המנועים שסיימו את פרק הניסיון. שאר המודלים לא דורגו במבחן פרק מלא. Classic חינמי ללא מפתח, אבל מוגבל לאצווה אחת בכל 45 שניות ולמכסה יומית לפי כתובת IP. אפשר לשנות את הסדר; המודל הראשון קובע את הספק הראשי.</p>
           <ol id="aiOrderList"></ol>
+          <details class="ai-more-models" id="aiMoreModels">
+            <summary><span>עוד מודלים לבחירה</span><small id="aiMoreModelsCount"></small></summary>
+            <div class="ai-more-models-body">
+              <p class="small-note muted">כל שאר המודלים שניתן לבחור במסלולים החינמיים, מקובצים לפי ספק. התצוגה כאן אינה משנה את סדר הגיבוי ואינה מוסיפה מודלים בפני עצמה; לחיצה על "הוסף לסדר" ליד מודל מוסיפה אותו לסוף הרשימה בלבד. טעינת הקטלוג החי של ספק (בחלונית הספק למעלה) מציגה כאן גם מודלים מעבר לרשימה המובנית.</p>
+              <div id="aiMoreModelsGroups"></div>
+            </div>
+          </details>
           <div class="btn-row">
             <button type="button" id="btnAiOrderAdd" class="btn btn-sm btn-primary">הוסף לרשימה את המודל שנבחר בספק</button>
             <button type="button" id="btnAiOrderReset" class="btn btn-sm btn-glass">שחזר את סדר הפתיחה</button>
@@ -564,7 +577,7 @@
             <p id="aiCompareCaption" class="small-note muted"></p>
             <div class="form-grid-2">
               <div class="form-group"><label for="aiCompareProvider">ספק למודל ב׳</label>
-                <select id="aiCompareProvider" class="input-glass"><option value="modelscope">ModelScope</option><option value="pollinations">Pollinations Quest</option><option value="ovh">OVHcloud</option><option value="classic">Pollinations Classic</option></select>
+                <select id="aiCompareProvider" class="input-glass"><option value="modelscope">ModelScope</option><option value="pollinations">Pollinations Quest</option><option value="ovh">OVHcloud</option><option value="classic">Pollinations Classic</option><option value="openrouter">OpenRouter</option></select>
               </div>
               <div class="form-group"><label for="aiCompareModel">מזהה מודל ב׳</label>
                 <input id="aiCompareModel" class="input-glass" dir="ltr" placeholder="בחר מהרשימה או הזן מזהה" maxlength="160" list="aiCompareModelsList" autocomplete="off" />
@@ -610,26 +623,48 @@
         <button type="button" class="icon-btn" aria-label="סגור בקרת איכות" data-close-modal="qaModal">✕</button>
       </div>
       <div class="modal-body">
-        <p id="qaTarget" class="small-note muted"></p>
-        <div id="qaStatsBar" class="qa-stats-grid"></div>
-        <div class="btn-row" style="margin:12px 0;">
-          <button type="button" id="btnQaFixOverlaps" class="btn btn-sm btn-primary">🛠️ תקן אוטומטית חפיפות זמנים</button>
-          <button type="button" id="btnQaFixPunct" class="btn btn-sm btn-accent">🛠️ תקן פיסוק ורווחים בשורות עברית</button>
-          <button type="button" id="btnQaWrapLines" class="btn btn-sm btn-glass">↩️ פצל שורות ארוכות (עד 42 תווים)</button>
-        </div>
-        <div id="qaFixPreview" class="qa-fix-preview hidden">
-          <h4>🛠️ הצעות תיקון לחפיפות קצרות (עד 0.12 שנ׳) — שום דבר לא משתנה לפני שמאשרים</h4>
-          <div id="qaFixList" class="qa-fix-list"></div>
-          <p id="qaFixPreservedNote" class="small-note muted"></p>
-          <div class="btn-row">
-            <button type="button" id="btnQaApplyFixes" class="btn btn-sm btn-primary">✔ אשר והחל</button>
-            <button type="button" id="btnQaCancelFixes" class="btn btn-sm btn-glass">בטל</button>
+        <p id="qaNotice" class="qa-notice" role="status" hidden></p>
+        <div id="qaReport" class="qa-report">
+          <p id="qaTarget" class="qa-intro"></p>
+          <div id="qaStatsBar" class="qa-stats-grid"></div>
+          <details class="qa-guide">
+            <summary>מה כל מדד אומר?</summary>
+            <dl id="qaMetricHelp"></dl>
+          </details>
+          <section class="qa-actions" aria-label="תיקונים מוצעים">
+            <div><strong>תיקונים מוצעים</strong><p class="small-note muted">בחר סוג תיקון כדי לראות מה ישתנה. עד לאישור שלך, דבר לא נשמר.</p></div>
+            <div class="btn-row">
+              <button type="button" id="btnQaFixOverlaps" class="btn btn-sm btn-glass"></button>
+              <button type="button" id="btnQaFixPunct" class="btn btn-sm btn-glass"></button>
+              <button type="button" id="btnQaWrapLines" class="btn btn-sm btn-glass"></button>
+            </div>
+            <p id="qaOverlapNote" class="small-note muted" hidden></p>
+          </section>
+          <div class="qa-list-head">
+            <div><h4>מה צריך בדיקה?</h4><p id="qaResultsLimit" class="small-note muted" aria-live="polite"></p></div>
+            <label class="qa-filter">סוג הערה <select id="qaIssueFilter" class="input-glass"></select></label>
           </div>
+          <div id="qaIssueList" class="qa-list"></div>
+          <nav id="qaIssuePager" class="qa-pager" aria-label="עמודי הערות" hidden>
+            <button id="btnQaPrevPage" class="btn btn-xs btn-glass" type="button">העמוד הקודם</button>
+            <button id="btnQaNextPage" class="btn btn-xs btn-glass" type="button">העמוד הבא</button>
+          </nav>
         </div>
-        <p id="qaResultsLimit" class="small-note muted" hidden></p>
-        <div id="qaIssueList" class="qa-list"></div>
+        <section id="qaFixPreview" class="qa-fix-preview" hidden aria-labelledby="qaFixTitle">
+          <h4 id="qaFixTitle" tabindex="-1"></h4>
+          <p id="qaFixPreservedNote" class="small-note muted"></p>
+          <p id="qaPreviewCount" class="small-note muted" aria-live="polite"></p>
+          <div id="qaFixList" class="qa-fix-list"></div>
+          <nav id="qaFixPager" class="qa-pager" aria-label="עמודי תיקונים" hidden>
+            <button id="btnQaPrevFixPage" class="btn btn-xs btn-glass" type="button">העמוד הקודם</button>
+            <button id="btnQaNextFixPage" class="btn btn-xs btn-glass" type="button">העמוד הבא</button>
+          </nav>
+        </section>
       </div>
-      <div class="modal-footer">
+      <div class="modal-footer qa-footer">
+        <button type="button" id="btnQaUndoFix" class="btn btn-sm btn-glass" hidden>↩ בטל את תיקון ה-QA האחרון</button>
+        <button type="button" id="btnQaApplyFixes" class="btn btn-sm btn-primary" hidden disabled>החל תיקונים נבחרים</button>
+        <button type="button" id="btnQaCancelFixes" class="btn btn-sm btn-glass" hidden>חזרה לדוח בלי שינוי</button>
         <button type="button" id="btnQaBackToExport" class="btn btn-sm btn-glass" hidden>חזרה לייצוא</button>
         <button type="button" class="btn btn-sm btn-glass" data-close-modal="qaModal">סגור</button>
       </div>
@@ -851,6 +886,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.15"></script>
+  <script type="module" src="./app.js?v=1.8.18"></script>
 </body>
 </html>

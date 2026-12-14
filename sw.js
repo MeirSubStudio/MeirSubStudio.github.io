@@ -1,8 +1,8 @@
 const CACHE_PREFIX = `MeirSubStudio:${self.registration.scope}:`;
-const CACHE_NAME = `${CACHE_PREFIX}v1.8.15`;
+const CACHE_NAME = `${CACHE_PREFIX}v1.8.18`;
 const ASSETS = [
-  "./", "./index.html", "./styles.css?v=1.8.15", "./app.js?v=1.8.15", "./storage-db.js", "./subtitle-engine.js", "./glossary.js", "./ass-template.js",
-  "./translator-engine.js?v=1.8.15", "./ai-cue-history.js", "./mkv-exporter.js", "./ass-preview.js", "./media-controls.js", "./project-backup.js", "./manifest.json", "./icon.svg",
+  "./", "./index.html", "./styles.css?v=1.8.18", "./app.js?v=1.8.18", "./storage-db.js", "./subtitle-engine.js", "./glossary.js", "./ass-template.js",
+  "./translator-engine.js?v=1.8.18", "./ai-cue-history.js", "./mkv-exporter.js", "./ass-preview.js", "./media-controls.js", "./project-backup.js", "./manifest.json", "./icon.svg",
   ...["index", "classes", "const", "errors", "types", "utils", "worker"].map((name) => `./vendor/ffmpeg/${name}.js`),
   ...["heebo/Heebo.ttf", "assistant/Assistant-400.ttf", "assistant/Assistant-700.ttf", "rubik/Rubik-400.ttf", "rubik/Rubik-700.ttf", "rubik/Rubik-Italic-400.ttf", "rubik/Rubik-Italic-700.ttf"].map((name) => `./vendor/fonts/${name}`),
   ...["jassub.es.js", "jassub-worker.js", "jassub-worker.wasm", "default.woff2"].map((name) => `./vendor/jassub/${name}`)
