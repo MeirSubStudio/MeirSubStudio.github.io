@@ -56,7 +56,7 @@ export async function openKeys(envelope, password) {
   return out;
 }
 
-const ASS_TYPOGRAPHY = new Set(["may", "april", "source"]);
+const ASS_TYPOGRAPHY = new Set(["may", "april", "source", "custom"]);
 function cleanSettings(raw, providers) {
   const s = isRecord(raw) ? raw : {};
   const ai = isRecord(s.ai) ? s.ai : {};
@@ -67,7 +67,7 @@ function cleanSettings(raw, providers) {
   for (const flag of ["autoFallback", "rankedMode", "crossCloudV182", "localLast"]) if (typeof ai[flag] === "boolean") out.ai[flag] = ai[flag];
   if (Array.isArray(ai.modelOrder)) out.ai.modelOrder = ai.modelOrder.slice(0, 40).flatMap((r) => isRecord(r) && str(r.provider, 20) !== undefined && str(r.model, 200) !== undefined ? [{ provider: r.provider, model: r.model }] : []);
   const a = isRecord(s.ass) ? s.ass : {};
-  if (typeof a.typography === "string" && a.typography.length <= 32) out.ass.typography = a.typography;
+  if (ASS_TYPOGRAPHY.has(a.typography)) out.ass.typography = a.typography;
   if (typeof a.legacyRtl === "boolean") out.ass.legacyRtl = a.legacyRtl;
   const pl = isRecord(s.player) ? s.player : {};
   if (Number.isFinite(pl.volume) && pl.volume >= 0 && pl.volume <= 1) out.player.volume = pl.volume;

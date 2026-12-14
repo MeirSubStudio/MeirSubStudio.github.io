@@ -2,11 +2,11 @@ import {
   uid, parseTimeToSec, formatSrtTime, formatShortClock,
   readSubtitleFileSmart, parseSubtitleText, createEmptyCue,
   fixHebrewTypography, smartWrapHebrew,
-  exportToSrt, exportToAss, exportToVtt,
+  exportToSrt, exportToAss, exportToVtt, customSubtitleStyle, usesCustomSubtitleStyle,
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, QA_LINE_LIMIT, QA_MIN_DURATION, QA_MAX_DURATION, QA_MAX_AUTO_OVERLAP, qaLineWrap
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.22";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.23";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -575,7 +575,7 @@ function syncFontAvailability() {
   const el = $("assFontAvailability");
   if (!el) return;
   const mode = selectedAssTypography();
-  if (mode === "source") { el.hidden = true; el.textContent = ""; return; }
+  if (mode !== "april" && mode !== "may") { el.hidden = true; el.textContent = ""; return; }
   el.hidden = false;
   const ready = narkisimReady();
   el.dataset.state = ready ? "ok" : "warn";
@@ -672,26 +672,41 @@ function renderActiveSubtitleOnVideo(tick = false) {
     const shouldHide = !active.length;
     box.classList.toggle("hidden", shouldHide);
     if (shouldHide) return;
-    const key = JSON.stringify([active.map((c) => [c.id, c.text, c.original, c.style]), gs, selectedAssTypography(), video.clientHeight]);
+    const key = JSON.stringify([active.map((c) => [c.id, c.text, c.original, c.style]), gs, selectedAssTypography(), overlay.clientHeight, overlay.clientWidth]);
     if (key === lastFallback) return;
     lastFallback = key;
     const groups = new Map();
+    const mode = selectedAssTypography();
+    const width = overlay.clientWidth || video.clientWidth || 800;
+    const height = overlay.clientHeight || video.clientHeight || 450;
+    const custom = mode === "custom" ? customSubtitleStyle(gs, height, width) : null;
+    const preserved = custom && state.assDoc ? findPreservedRomaji(state.cues, { scriptHeight: state.assDoc.playResY }) : null;
     for (const cue of active) {
       const st = cue.style || {};
       // יישור 2 הוא ברירת המחדל: שורה שלא הוגדר לה מיקום מפורש עוקבת אחרי היישור הגלובלי
-      const explicitAlign = Number(st.align) && Number(st.align) !== 2 ? Number(st.align) : 0;
-      const align = Math.min(9, Math.max(1, explicitAlign || Number(gs.align) || 2));
-      let group = groups.get(align);
+      const customCue = custom && usesCustomSubtitleStyle(cue, state.assDoc?.playResY, preserved?.has(cue));
+      const styleEdited = (key) => !cue.ass || st[key] !== cue.ass.style?.[key];
+      const explicitAlign = Number(st.align) && Number(st.align) !== 2 && (!customCue || styleEdited("align")) ? Number(st.align) : 0;
+      const align = Math.min(9, Math.max(1, explicitAlign || Number(customCue ? custom.align : gs.align) || 2));
+      const groupKey = `${align}:${Boolean(customCue)}`;
+      let group = groups.get(groupKey);
       if (!group) {
         group = document.createElement("div");
         group.className = "sub-live-group";
         group.dataset.align = String(align);
-        groups.set(align, group);
+        if (customCue) {
+          if (align % 3 === 1) group.style.left = `${custom.marginL}px`;
+          if (align % 3 === 0) group.style.right = `${custom.marginR}px`;
+          if (align <= 3) group.style.bottom = `${custom.marginV}px`;
+          if (align >= 7) group.style.top = `${custom.marginV}px`;
+          group.style.maxWidth = `calc(100% - ${custom.marginL + custom.marginR}px)`;
+        }
+        groups.set(groupKey, group);
       }
       const node = document.createElement("button");
       node.type = "button";
       node.className = "sub-live-box";
-      node.classList.toggle("has-bg", Boolean(gs.bgBox) && /\S/u.test(cue.text ?? cue.original ?? ""));
+      node.classList.toggle("has-bg", Boolean(customCue ? custom.boxed : gs.bgBox) && /\S/u.test(cue.text ?? cue.original ?? ""));
       node.dataset.visibleCue = cue.id;
       node.setAttribute("aria-label", `${cue.text || cue.original || ""} (לחץ לעריכת השורה)`);
       const paragraph = cue.text ?? cue.original ?? "";
@@ -701,9 +716,8 @@ function renderActiveSubtitleOnVideo(tick = false) {
         row.textContent = line || "\u00a0";
         node.append(row);
       });
-      const mode = selectedAssTypography();
       const assStyle = cue.ass?.fields?.[cue.ass.columns.findIndex((k) => k.toLowerCase() === "style")];
-      const template = mode !== "source" && !(cue.ass && cue.text === cue.ass.plain &&
+      const template = (mode === "may" || mode === "april") && !(cue.ass && cue.text === cue.ass.plain &&
         /^\s*fx\s*$/i.test(cue.ass.fields[cue.ass.columns.findIndex((k) => k.toLowerCase() === "effect")] || ""));
       const previewFont = !isPreservedRomaji(cue, {scriptHeight: state.assDoc?.playResY}) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(paragraph) && !(cue.ass && cue.text === cue.ass.plain && /\\(?:k[oft]?\d|p[1-9])/i.test(cue.ass.raw || "")) ? selectedPlaybackFont() : "";
       node.style.fontFamily = `"${String(previewFont || (template ? "Narkisim" : st.fontFamily || gs.fontFamily || "Heebo")).replace(/["\\]/g, "")}", sans-serif`;
@@ -712,12 +726,29 @@ function renderActiveSubtitleOnVideo(tick = false) {
       const displayedHeight = overlay.clientHeight || video.clientHeight || 450;
       node.style.fontSize = `${template ? Math.max(12, Math.round((isSpokenAssStyle(assStyle) ? 66 : mode === "april" ? st.fontSize || 75 : 75) * displayedHeight / designHeight)) : cue.ass && !template && st.fontSize ? Math.max(12, Math.round(st.fontSize * displayedHeight / designHeight)) : Number(gs.fontSize) || 28}px`;
       node.style.color = st.color || gs.color || "#ffffff";
-      node.style.fontWeight = (mode !== "source" || st.bold || gs.bold) ? "800" : "600";
+      node.style.fontWeight = (template || st.bold || gs.bold) ? "800" : "600";
       node.style.fontStyle = (st.italic || gs.italic) ? "italic" : "normal";
       node.style.textDecoration = (st.underline || gs.underline) ? "underline" : "none";
       node.style.transform = st.rotate ? `rotate(${-Number(st.rotate)}deg)` : "";
       const outline = st.outlineColor || gs.outlineColor || "#000000";
       node.style.textShadow = `0 2px 6px ${outline}, -1.5px -1.5px 0 ${outline}, 1.5px -1.5px 0 ${outline}, -1.5px 1.5px 0 ${outline}, 1.5px 1.5px 0 ${outline}`;
+      if (customCue) {
+        node.style.fontFamily = `"${custom.font}", sans-serif`;
+        node.style.fontSize = `${Math.max(1, custom.size * .92)}px`;
+        node.style.color = styleEdited("color") && st.color ? st.color : custom.color;
+        node.style.fontWeight = (styleEdited("bold") && st.bold || custom.bold) ? "700" : "400";
+        node.style.fontStyle = (styleEdited("italic") && st.italic || custom.italic) ? "italic" : "normal";
+        node.style.textDecoration = (styleEdited("underline") && st.underline || custom.underline) ? "underline" : "none";
+        node.style.textShadow = custom.shadow ? `${custom.shadow}px ${custom.shadow}px 0 #0008` : "none";
+        if (custom.boxed) {
+          node.style.background = `${custom.outlineColor}99`;
+          node.style.borderRadius = "0";
+          node.style.padding = `${custom.outline}px`;
+        } else {
+          node.style.webkitTextStroke = `${custom.outline * 2}px ${custom.outlineColor}`;
+          node.style.paintOrder = "stroke fill";
+        }
+      }
       group.append(node);
     }
     box.replaceChildren(...groups.values());
@@ -2841,7 +2872,7 @@ function bindEvents() {
     $("curTimeLbl").textContent = formatShortClock(video.currentTime);
     if (video.duration) $("videoScrubber").value = Math.round((video.currentTime / video.duration) * 1000);
     renderActiveSubtitleOnVideo(true);
-    if (Date.now() - lastSavedTimeTick > 2500) {
+    if (!$("videoStage").classList.contains("is-scrubbing") && Date.now() - lastSavedTimeTick > 2500) {
       lastSavedTimeTick = Date.now();
       savePlaybackPosition();
       persistAutosave(false);
@@ -2857,7 +2888,10 @@ function bindEvents() {
     positionSubtitleOverlay();
     renderActiveSubtitleOnVideo();
   });
-  video.addEventListener("seeked", () => { savePlaybackPosition(); persistAutosave(true); renderActiveSubtitleOnVideo(true); });
+  video.addEventListener("seeked", () => {
+    if (!$("videoStage").classList.contains("is-scrubbing")) { savePlaybackPosition(); persistAutosave(true); }
+    renderActiveSubtitleOnVideo(true);
+  });
   const renderPlayButton = () => {
     const button = $("btnPlayPause"), playing = !video.paused && !video.ended;
     button.textContent = playing ? "⏸️" : "▶️";
@@ -2881,7 +2915,7 @@ function bindEvents() {
     else video.pause();
   };
   function captionTextHit(caption, event) {
-    if (event.detail === 0 || caption.classList.contains("has-bg")) return true;
+    if ((event.type === "click" && event.detail === 0) || caption.classList.contains("has-bg")) return true;
     // Count the whole visible line, including gaps between letters and words.
     // Button padding, empty lines, unused line width and the vertical gaps
     // between distinct rows still do not count.
@@ -2900,7 +2934,75 @@ function bindEvents() {
   }
   let lastTap = null;
   const isTouch = (e) => e.pointerType === "touch" || e.pointerType === "pen" || e.sourceCapabilities?.firesTouchEvents;
-  $("videoStage").addEventListener("click", (event) => {
+  const picture = $("videoStage"), dragTime = $("videoDragTime");
+  const isPictureTarget = (el) => el === video || Boolean(el?.closest?.(".JASSUB canvas, [data-visible-cue]"));
+  let drag = null, dragFrame = 0, suppressPictureClickUntil = 0;
+  function drawDrag() {
+    dragFrame = 0;
+    if (!drag?.started || video.currentSrc !== drag.src) return;
+    if (Math.abs(video.currentTime - drag.target) > .015) video.currentTime = drag.target;
+    dragTime.textContent = formatShortClock(drag.target);
+  }
+  function moveDrag(event) {
+    if (!drag || event.pointerId !== drag.id) return;
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    if (!drag.started) {
+      const threshold = event.pointerType === "mouse" ? 7 : 12;
+      if (Math.abs(dx) < threshold || Math.abs(dx) < Math.abs(dy) * 1.25) return;
+      drag.started = true;
+      lastTap = null;
+      picture.classList.add("is-scrubbing");
+      dragTime.classList.remove("hidden");
+      try { picture.setPointerCapture(event.pointerId); } catch {}
+    }
+    // A full-width drag seeks up to 60 seconds (or the full duration for short clips).
+    // Use physical clientX, independent of the page's right-to-left direction.
+    drag.target = Math.max(0, Math.min(video.duration, drag.time + dx * drag.scale));
+    if (!dragFrame) dragFrame = requestAnimationFrame(drawDrag);
+  }
+  function stopDrag(event) {
+    if (!drag || event && drag.id !== event.pointerId) return;
+    if (event?.type === "pointerup" && drag.started) moveDrag(event);
+    cancelAnimationFrame(dragFrame);
+    const started = drag.started;
+    if (started) {
+      if (Number.isFinite(video.duration)) drawDrag();
+      suppressPictureClickUntil = performance.now() + 550;
+      picture.classList.remove("is-scrubbing");
+      dragTime.classList.add("hidden");
+      if (!video.seeking && video.currentSrc === drag.src && video.readyState >= 1) { savePlaybackPosition(); persistAutosave(true); }
+    }
+    const touchTap = !started && event?.type === "pointerup" && isTouch(event) && isPictureTarget(event.target) &&
+      Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 12;
+    dragFrame = 0;
+    drag = null;
+    if (touchTap) {
+      // Some touch browsers suppress the synthetic click right after a drag.
+      // Treat the stationary release as the tap, and ignore any duplicate click.
+      suppressPictureClickUntil = performance.now() + 550;
+      activatePicture(event);
+    }
+  }
+  picture.addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    suppressPictureClickUntil = 0;
+    if (!isPictureTarget(event.target) || fullDialog.open || !$("onVideoEditor").classList.contains("hidden") || video.readyState < 1 || !Number.isFinite(video.duration) || video.duration <= 0) return;
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, time: video.currentTime, src: video.currentSrc,
+      scale: Math.min(60, video.duration) / Math.max(1, picture.clientWidth), started: false, target: video.currentTime };
+  });
+  window.addEventListener("pointermove", moveDrag, { passive: true });
+  window.addEventListener("pointerup", stopDrag);
+  window.addEventListener("pointercancel", stopDrag);
+  window.addEventListener("blur", () => stopDrag());
+  picture.addEventListener("lostpointercapture", (event) => { if (event.target === picture) stopDrag(event); });
+  video.addEventListener("emptied", () => stopDrag());
+  for (const type of ["click", "dblclick"]) document.addEventListener(type, (event) => {
+    if (event.detail > 0 && picture.contains(event.target) && performance.now() < suppressPictureClickUntil) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+  function activatePicture(event) {
     if (!$("onVideoEditor").classList.contains("hidden") || fullDialog.open) return;
     const caption = event.target.closest("[data-visible-cue]");
     const canvas = event.target.closest(".JASSUB canvas");
@@ -2924,7 +3026,8 @@ function bindEvents() {
       return;
     }
     $("btnPlayPause").click();
-  });
+  }
+  picture.addEventListener("click", activatePicture);
   $("videoStage").addEventListener("pointermove", (event) => {
     const canvas = event.target.closest(".JASSUB canvas");
     if (!canvas || event.pointerType !== "mouse") return;
@@ -3372,7 +3475,7 @@ function bindEvents() {
   
   // סגנון גלובלי מהיר + עיצוב ASS מתקדם (מודגש/נטוי/קו תחתון, מתאר, צל, יישור ושוליים)
   const syncGlobalStyle = () => {
-    const numOrNull = (id) => { const v = Number($(id)?.value); return Number.isFinite(v) ? v : null; };
+    const numOrNull = (id) => { const v = $(id)?.value; return v && Number.isFinite(Number(v)) ? Number(v) : null; };
     state.globalStyle = {
       fontFamily: state.globalStyle.fontFamily,
       previewFontFamily: $("globalFontSel").value,
@@ -3390,7 +3493,7 @@ function bindEvents() {
       marginR: numOrNull("globalMarginR"),
       marginV: numOrNull("globalMarginV")
     };
-    $("globalFontSizeVal").textContent = `${state.globalStyle.fontSize}px`;
+    updateSubtitleStyleLabels();
     if ($("globalOutlineSizeVal")) $("globalOutlineSizeVal").textContent = String(state.globalStyle.outline ?? "");
     if ($("globalShadowSizeVal")) $("globalShadowSizeVal").textContent = String(state.globalStyle.shadow ?? "");
     syncPlaybackFontStatus();
@@ -3400,8 +3503,10 @@ function bindEvents() {
   ["globalFontSel", "globalFontSize", "globalTextColor", "globalOutlineColor", "globalBgBoxCheck",
     "globalBoldCheck", "globalItalicCheck", "globalUnderlineCheck", "globalAlignSel",
     "globalOutlineSize", "globalShadowSize", "globalMarginL", "globalMarginR", "globalMarginV"].forEach((id) => {
-    $(id)?.addEventListener("input", syncGlobalStyle);
-    $(id)?.addEventListener("change", syncGlobalStyle);
+    if (id !== "globalBgBoxCheck") $(id)?.addEventListener("input", syncGlobalStyle);
+    $(id)?.addEventListener("change", () => {
+      if (id !== "globalBgBoxCheck") syncGlobalStyle();
+    });
   });
   // תיבת רקע משנה את ברירות המתאר/הצל: מצביעי הסליידרים עוברים לערכי ברירת המחדל של המצב החדש
   $("globalBgBoxCheck")?.addEventListener("change", () => {
@@ -3863,6 +3968,14 @@ function bindEvents() {
 
   $("btnOpenExportModal").onclick = () => { renderExportModalState(); $("exportModal").classList.remove("hidden"); };
   $("mkvIncludeOrigEn").onchange = renderExportModalState;
+  $("mkvSubFormatSel").onchange = updateSubtitleStyleLabels;
+  $("btnEditExportStyle").onclick = () => {
+    $("exportModal").classList.add("hidden");
+    $("quickAssTypography").value = "custom";
+    $("quickAssTypography").onchange();
+    $("globalFontSize").focus();
+    $("subtitleStyleControls").scrollIntoView({ block: "nearest" });
+  };
   $("mkvDefaultAudioSel").onchange = (e) => { e.currentTarget.dataset.changed = "yes"; };
 
   const profile = $("expAssTypography"), legacyRtl = $("expAssLegacyRtl");
@@ -3929,10 +4042,23 @@ function bindEvents() {
     legacyRtl.checked = localStorage.getItem(ASS_LEGACY_RTL_KEY) === "true";
   } catch {}
   profile.onchange = () => {
+    $("quickAssTypography").value = selectedAssTypography();
+    updateSubtitleStyleLabels();
     try { localStorage.setItem(ASS_TEMPLATE_KEY, selectedAssTypography()); } catch {}
     syncFontAvailability();
     renderActiveSubtitleOnVideo();
   };
+  $("quickAssTypography").value = selectedAssTypography();
+  $("quickAssTypography").onchange = () => { profile.value = $("quickAssTypography").value; profile.onchange(); };
+  $("btnRecommendedSubtitleStyle").onclick = () => {
+    Object.assign(state.globalStyle, { previewFontFamily: "Heebo", fontSize: 28, color: "#ffffff", outlineColor: "#000000", bgBox: false,
+      bold: false, italic: false, underline: false, align: 2, outline: 2.8, shadow: 1.5, marginL: 60, marginR: 60, marginV: 55 });
+    $("quickAssTypography").value = "custom";
+    applyGlobalStyleToInputs();
+    $("quickAssTypography").onchange();
+    persistAutosave(true);
+  };
+  updateSubtitleStyleLabels();
   syncFontAvailability();
   legacyRtl.onchange = () => {
     try { localStorage.setItem(ASS_LEGACY_RTL_KEY, String(legacyRtl.checked)); } catch {}
@@ -4240,7 +4366,7 @@ function bindEvents() {
       const archives = (await listProjectArchives().catch(() => [])).filter((row) => row?.snapshot && typeof row.id === "string")
         .map((row) => ({ id: row.id, name: row.name || "", cueCount: row.cueCount || 0, updatedAt: row.updatedAt || "", snapshot: projectBackupObject(row.snapshot) }));
       const backup = buildFullBackup({ project: projectBackupObject(buildSessionSnapshot()), settings: { ai, ass: { typography, legacyRtl }, player },
-        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.22" });
+        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.23" });
       const textOut = JSON.stringify(backup);
       assertNoPlainSecrets(textOut, Object.values(keys).flat());
       if (textOut.length > SITE_BACKUP_LIMIT) throw new BackupError("הגיבוי גדול מהמגבלה (192 MB). ייצא את הפרויקט והארכיון בנפרד.");
@@ -4393,12 +4519,28 @@ function bindEvents() {
   });
 }
 
+function updateSubtitleStyleLabels() {
+  const boxed = state.globalStyle.bgBox !== false;
+  const custom = selectedAssTypography() === "custom";
+  $("globalFontSizeVal").textContent = String(state.globalStyle.fontSize || 28);
+  $("globalFontSel").title = custom ? "גופן לדיאלוג בתצוגה, ASS ו-MKV עם מסלול ASS" : "גופן לתצוגה בלבד כשלא בוחרים עיצוב מותאם אישית";
+  $("globalFontSel").setAttribute("aria-label", $("globalFontSel").title);
+  $("globalOutlineLabel").textContent = boxed ? "ריווח רקע" : "עובי מתאר";
+  $("globalOutlineColorLabel").textContent = boxed ? "צבע רקע" : "צבע מתאר";
+  $("subtitleStyleHint").textContent = custom
+    ? "חל על דיאלוג בתצוגה ובהורדת ASS או MKV עם ASS. שורות קריוקי, ציורים ושורות עם אפקטים מורכבים שומרות על עיצוב המקור."
+    : "בחר ״מותאם אישית״ כדי להחיל את העיצוב בתצוגה, בהורדת ASS וב-MKV עם מסלול ASS.";
+  $("mkvStyleNotice").textContent = $("mkvSubFormatSel").value === "ass"
+    ? "העיצוב נשמר במסלול ASS, ללא צריבה בווידאו."
+    : "מסלול SRT לא שומר גופן, גודל, צבע או עובי מתאר. לשמירת העיצוב בחר ASS.";
+}
+
 function applyGlobalStyleToInputs() {
   const gs = state.globalStyle;
   $("globalFontSel").value = selectedPlaybackFont();
   syncPlaybackFontStatus();
   $("globalFontSize").value = gs.fontSize || 28;
-  $("globalFontSizeVal").textContent = `${gs.fontSize || 28}px`;
+  updateSubtitleStyleLabels();
   $("globalTextColor").value = gs.color || "#ffffff";
   $("globalOutlineColor").value = gs.outlineColor || "#000000";
   $("globalBgBoxCheck").checked = gs.bgBox !== false;

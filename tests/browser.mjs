@@ -14,6 +14,7 @@ const routes = {
   '.css': 'text/css',
   '.js': 'text/javascript',
   '.wasm': 'application/wasm',
+  '.webm': 'video/webm',
   '.woff2': 'font/woff2',
   '.json': 'application/json',
   '.svg': 'image/svg+xml',
@@ -21,16 +22,21 @@ const routes = {
 const server = http.createServer(async (req, res) => {
   const name = new URL(req.url, 'http://localhost').pathname;
   try {
+    const core = process.env.FFMPEG_CORE_DIR;
+    const coreFile = core && name.match(/^\/test-ffmpeg\/(ffmpeg-core\.(?:js|wasm))$/)?.[1];
+    if (coreFile) return res.writeHead(200, { 'Content-Type': routes[path.extname(coreFile)] }).end(await fs.readFile(path.join(core, coreFile)));
     const p = path.resolve(root, '.' + (name === '/' ? '/index.html' : name));
     if (!p.startsWith(root + path.sep)) {
       res.writeHead(404).end();
       return;
     }
+    let data = await fs.readFile(p);
+    if (core && name === '/mkv-exporter.js') data = data.toString().replace('https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm', '/test-ffmpeg');
     res
       .writeHead(200, {
         'Content-Type': routes[path.extname(p)] || 'application/octet-stream',
       })
-      .end(await fs.readFile(p));
+      .end(data);
   } catch {
     res.writeHead(404).end();
   }
@@ -948,7 +954,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.22'),
+        k.endsWith(':v1.8.23'),
       ),
     );
     await cc.unrouteAll();
@@ -960,7 +966,7 @@ async function extras() {
         typeof document.querySelector('#btnOpenAiModal').onclick === 'function',
     );
     await click(pp, 'btnOpenAiModal');
-    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.20/);
+    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.23/);
     console.log(
       'PASS ordinary transparent padding miss, Escape close, installed service worker and offline reload',
     );
@@ -2432,7 +2438,169 @@ async function fullBackup() {
   console.log('PASS full backup: encrypted and key-free downloads, no plaintext keys or password, wrong password changes nothing, clean-browser restore of project, archive, settings, fonts and every key per provider, no-password and key-free restore, corrupt file rejected');
 }
 
-const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qacue,qaall,fullbackup,openrouter,orretry').split(
+async function subtitleAppearance() {
+  const [c, p] = await openContext(true);
+  const download = async (id, file, timeout = 5000) => {
+    const waiting = p.waitForEvent('download', { timeout });
+    await click(p, id);
+    const result = await waiting;
+    await result.saveAs(path.join(out, file));
+    if (!file.endsWith('.mkv')) return fs.readFile(path.join(out, file), 'utf8');
+  };
+  const set = (id, value) => p.locator('#' + id).evaluate((node, v) => {
+    node.value = v; node.dispatchEvent(new Event('input', { bubbles: true }));
+  }, String(value));
+  const measure = () => p.locator('.JASSUB canvas').evaluate((canvas) => {
+    const { width, height } = canvas;
+    const pix = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+    let yellow = 0, blue = 0, white = 0, y0 = height, y1 = -1;
+    for (let i = 0; i < pix.length; i += 4) {
+      const [r, g, b, a] = [pix[i], pix[i+1], pix[i+2], pix[i+3]];
+      if (a < 150) continue;
+      if (r > 170 && g > 145 && b < 90) yellow++;
+      if (r < 70 && g < 130 && b > 150) blue++;
+      if (r > 220 && g > 220 && b > 220) white++;
+      const y = Math.floor(i / 4 / width); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+    }
+    return { yellow, blue, white, y0, y1 };
+  });
+  try {
+    await prepare(p, 'srt');
+    await p.locator('#fileInputSubs').setInputFiles({ name: 'style-test.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:01,000 --> 00:00:15,000\nכתוביות לדוגמה בעברית\n') });
+    await check(p, () => +document.querySelector('#cueCountBadge').textContent === 1);
+    await p.locator('#videoPlayer').evaluate((v) => { v.currentTime = 4; });
+    await p.locator('#quickAssTypography').selectOption('custom');
+    await p.locator('#subtitleStyleControls details summary').click();
+    await click(p, 'btnRecommendedSubtitleStyle');
+    await p.locator('#subtitleStyleControls details summary').click();
+    await p.waitForFunction(() => document.querySelector('.JASSUB canvas')?.width > 200, { timeout: 8000 });
+    await p.waitForTimeout(550);
+    const normal = await measure();
+    assert.ok(normal.white > 50, JSON.stringify(normal));
+    await shots(p, 'style-recommended');
+    await p.locator('#globalFontSel').selectOption('Rubik');
+    await set('globalFontSize', 48);
+    await set('globalTextColor', '#ffd631');
+    await set('globalOutlineColor', '#145cff');
+    await set('globalOutlineSize', 2);
+    await p.waitForTimeout(550);
+    const thin = await measure();
+    assert.ok(thin.yellow > normal.white && thin.y1 - thin.y0 > normal.y1 - normal.y0, JSON.stringify({ normal, thin }));
+    await set('globalOutlineSize', 8);
+    await p.waitForTimeout(550);
+    const thick = await measure();
+    assert.ok(thick.blue > thin.blue + 100, JSON.stringify({ thin, thick }));
+    await shots(p, 'style-custom-outline');
+    await click(p, 'btnOpenExportModal');
+    assert.equal(await p.locator('#expAssTypography').inputValue(), 'custom');
+    const ass = await download('btnExportAss', 'style-proof.ass');
+    assert.match(ass, /Style: Default,Rubik,103\.2,&H0031D6FF,[^,]+,&H00FF5C14,[^,]+,0,0,0,0,100,100,0,0,1,8,1\.5,2,60,60,55,177/);
+    const srt = await download('btnExportSrt', 'style-proof.srt');
+    const vtt = await download('btnExportVtt', 'style-proof.vtt');
+    for (const text of [srt, vtt]) {
+      assert.match(text, /כתוביות לדוגמה בעברית/);
+      assert.doesNotMatch(text, /Rubik|31D6FF|::cue|font-size/);
+    }
+    if (process.env.FFMPEG_CORE_DIR) {
+      await p.locator('#mkvIncludeOrigEn').uncheck();
+      await download('btnMuxBrowserMkv', 'style-proof.mkv', 85000);
+    }
+    if (process.env.FFMPEG_CORE_DIR) {
+      const local = [];
+      const capture = async (d) => {
+        local.push(d.suggestedFilename());
+        await d.saveAs(path.join(out, d.suggestedFilename()));
+      };
+      p.on('download', capture);
+      await click(p, 'btnMuxScriptUnix');
+      for (let i = 0; local.length < 2 && i < 30; i++) await p.waitForTimeout(100);
+      p.off('download', capture);
+      const sub = local.find((name) => name.endsWith('_HE.ass'));
+      const script = local.find((name) => name.endsWith('.sh'));
+      assert.ok(sub && script, JSON.stringify(local));
+      assert.equal(await fs.readFile(path.join(out, sub), 'utf8'), ass);
+      assert.match(await fs.readFile(path.join(out, script), 'utf8'), /-c:s:0' 'ass'/);
+    }
+    await p.locator('#mkvSubFormatSel').selectOption('srt');
+    assert.match(await p.locator('#mkvStyleNotice').innerText(), /לא שומר גופן/);
+    if (process.env.FFMPEG_CORE_DIR) await download('btnMuxBrowserMkv', 'srt-proof.mkv', 85000);
+    await click(p, 'btnEditExportStyle');
+    assert.equal(await p.locator('#globalFontSize').evaluate((n) => n === document.activeElement), true);
+    await p.locator('#globalBgBoxCheck').check();
+    assert.match(await p.locator('#globalOutlineLabel').innerText(), /ריווח/);
+    await set('globalOutlineColor', '#302050');
+    await p.waitForTimeout(600);
+    await shots(p, 'style-custom-background');
+    await p.waitForTimeout(350);
+    await p.reload();
+    await check(p, () => document.querySelector('#quickAssTypography').value === 'custom' && document.querySelector('#globalFontSize').value === '48');
+    assert.equal(await p.locator('#globalOutlineColor').inputValue(), '#302050');
+    console.log('PASS subtitle appearance: rendered pixels changed size, fill and outline; background option, synchronized export, local persistence, ASS/SRT/VTT downloads and conditional browser MKV');
+  } finally { await c.close(); }
+}
+
+async function pictureDrag() {
+  const v = (p) => p.locator('#videoPlayer');
+  const at = (p) => v(p).evaluate((el) => el.currentTime);
+  const pausedSeek = (p, t) => v(p).evaluate((el, time) => { el.pause(); el.currentTime = time; }, t);
+  for (const [name, app, mobile] of [['mouse', true, false], ['fullscreen', false, false], ['touch', true, true]]) {
+    const [c, p] = await openContext(app, mobile);
+    try {
+      await prepare(p, name === 'fullscreen' ? 'ass' : 'srt');
+      if (name === 'fullscreen') await full(p);
+      await pausedSeek(p, 13);
+      const r = await v(p).boundingBox();
+      const x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height * .42);
+      const dx = Math.round(r.width * .20);
+      const cdp = mobile && await c.newCDPSession(p);
+      const drag = async (from, to, proof) => {
+        if (cdp) {
+          const touch = (type, x) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: x === null ? [] : [{ x, y }] });
+          await touch('touchStart', from);
+          for (let k = 1; k <= 8; k++) await touch('touchMove', Math.round(from + (to - from) * k / 8));
+          if (proof) { await check(p, () => !document.querySelector('#videoDragTime').classList.contains('hidden')); await shots(p, proof); }
+          await touch('touchEnd', null);
+        } else {
+          await p.mouse.move(from, y); await p.mouse.down();
+          await p.mouse.move(to, y, { steps: 8 });
+          if (proof) { await check(p, () => !document.querySelector('#videoDragTime').classList.contains('hidden')); await shots(p, proof); }
+          await p.mouse.up();
+        }
+        await check(p, () => document.querySelector('#videoDragTime').classList.contains('hidden'));
+      };
+      await drag(x, x - dx);
+      assert.ok(await at(p) < 10, `${name}: left didn't seek back`);
+      await drag(x, x + dx, name === 'mouse' ? 'video-drag-mouse' : name === 'touch' ? 'video-drag-touch' : null);
+      assert.ok(Math.abs((await at(p)) - 13) < 0.3, `${name}: right didn't restore time`);
+      assert.equal(await v(p).evaluate((el) => el.paused), true);
+      assert.equal(await ff(p).evaluate((d) => d.open), false);
+      if (name === 'fullscreen') continue;
+      const clickPicture = mobile ? () => p.touchscreen.tap(x, y) : () => p.mouse.click(x, y);
+      await clickPicture();
+      await check(p, () => !document.querySelector('video').paused);
+      await drag(x, x + dx);
+      assert.ok(await at(p) > 16);
+      assert.equal(await v(p).evaluate((el) => el.paused), false);
+      await clickPicture();
+      await check(p, () => document.querySelector('video').paused);
+      await pausedSeek(p, 4);
+      const caption = p.getByRole('button', { name: /Second ordinary cue/ });
+      if (mobile) { const pt = await caption.boundingBox(); await p.touchscreen.tap(pt.x + pt.width / 2, pt.y + pt.height / 2); }
+      else await caption.click();
+      assert.equal(await activeText(p), 'Second ordinary cue');
+      await click(p, 'btnOveCancel');
+      await pausedSeek(p, 4);
+      await click(p, 'btnSeekFwd');
+      assert.ok(Math.abs((await at(p)) - 7) < 0.2);
+      await pausedSeek(p, 2);
+      await drag(x, x - dx);
+      assert.ok(await at(p) < .15);
+    } finally { await c.close(); }
+  }
+  console.log('PASS direct picture drag: mouse, touch, native fullscreen, both directions, clamp, paused/playing retained, single tap/click, caption and transport still work');
+}
+
+const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qacue,qaall,fullbackup,openrouter,orretry,style,drag').split(
   ',',
 );
 try {
@@ -2451,6 +2619,8 @@ try {
   if (tasksToRun.includes('qafix')) await qaFixes();
   if (tasksToRun.includes('qacue')) await qaCueEditor();
   if (tasksToRun.includes('qaall')) await qaAll();
+  if (tasksToRun.includes('style')) await subtitleAppearance();
+  if (tasksToRun.includes('drag')) await pictureDrag();
   if (tasksToRun.includes('fullbackup')) await fullBackup();
   if (tasksToRun.includes('cursor'))
     for (const mode of ['app', 'native']) await fullscreenCursor(mode);

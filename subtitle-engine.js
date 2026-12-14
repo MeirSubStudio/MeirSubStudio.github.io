@@ -394,6 +394,65 @@ function applyPreviewFont(body, font) {
   return `{${tag}}${restyled}`;
 }
 
+// The controls use a common 1080-line reference, even in existing ASS/SSA files
+// with a different script resolution. No subtitle text or imported cue is mutated.
+export function customSubtitleStyle(raw = {}, height = 1080, width = height * 16 / 9) {
+  const limit = (value, lo, hi, fallback) => value == null || value === "" || !Number.isFinite(Number(value)) ? fallback : Math.max(lo, Math.min(hi, Number(value)));
+  const col = (v, fallback) => /^#[\da-f]{6}$/i.test(v || "") ? v : fallback;
+  const font = ["Heebo", "Narkisim", "David", "FrankRuehl", "Rubik", "Assistant", "Arial"].includes(raw.previewFontFamily) ? raw.previewFontFamily : "Heebo";
+  const scale = (v, n = height) => Number((v * n / 1080).toFixed(2));
+  const boxed = raw.bgBox === true;
+  return {
+    font, size: scale(limit(raw.fontSize, 16, 54, 28) * 2.15), color: col(raw.color, "#ffffff"), outlineColor: col(raw.outlineColor, "#000000"),
+    boxed, outline: scale(limit(raw.outline, 0, 10, boxed ? 8 : 2.8)), shadow: scale(limit(raw.shadow, 0, 10, boxed ? 0 : 1.5)),
+    bold: raw.bold === true, italic: raw.italic === true, underline: raw.underline === true,
+    align: Math.round(limit(raw.align, 1, 9, 2)), marginL: Math.round(scale(limit(raw.marginL, 0, 500, 60), width * 9 / 16)),
+    marginR: Math.round(scale(limit(raw.marginR, 0, 500, 60), width * 9 / 16)), marginV: Math.round(scale(limit(raw.marginV, 0, 500, 55)))
+  };
+}
+
+export function usesCustomSubtitleStyle(cue, scriptHeight, preserved) {
+  if (!cue?.ass) return true;
+  const evidence = assRomajiEvidence(cue, scriptHeight);
+  // Source lyrics, signs and effect art can rely on exact glyph measurements.
+  if (preserved || evidence.song || evidence.karaoke || evidence.fx) return false;
+  const raw = cue.ass.raw || "";
+  return !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(cue.text ?? cue.original ?? "") &&
+    !/\{[^}]*\\(?:p[1-9]|pos\s*\(|move\s*\(|org\s*\(|i?clip\s*\(|t\s*\(|fad(?:e)?\s*\(|(?:alpha|[1-4]a)\s*&H)/i.test(raw);
+}
+
+function insertCustomAssStyle(header, name, custom, legacy) {
+  const defaults = legacy ? SSA_STYLE_COLUMNS : ASS_STYLE_COLUMNS;
+  const color = (v, alpha) => hexToAssColor(v, alpha);
+  const legacyColor = (v) => String(parseInt(v.slice(2), 16) & 0xffffff);
+  const caption = color(custom.color, "00"), outline = color(custom.outlineColor, custom.boxed ? "66" : "00");
+  const values = {
+    name, fontname: custom.font, fontsize: custom.size, primarycolour: legacy ? legacyColor(caption) : caption,
+    secondarycolour: legacy ? legacyColor(caption) : caption, outlinecolour: outline, tertiarycolour: legacyColor(outline),
+    backcolour: legacy ? legacyColor(outline) : "&H80000000", bold: custom.bold ? -1 : 0, italic: custom.italic ? -1 : 0,
+    underline: custom.underline ? -1 : 0, scalex: 100, scaley: 100, borderstyle: custom.boxed ? 3 : 1, outline: custom.outline, shadow: custom.shadow,
+    alignment: legacy ? Object.keys(SSA_ALIGN).find((a) => SSA_ALIGN[a] === custom.align) : custom.align,
+    marginl: custom.marginL, marginr: custom.marginR, marginv: custom.marginV, encoding: 1
+  };
+  const section = /^\[V4\+? Styles\][\s\S]*?(?=^\[|(?![\s\S]))/im;
+  const line = (cols) => `Style: ${cols.map((c) => values[c.trim().toLowerCase()] ?? 0).join(",")}`;
+  if (!section.test(header)) return `${header.trimEnd()}\n\n[V4+ Styles]\nFormat: ${defaults.join(", ")}\n${line(defaults)}\n`;
+  return header.replace(section, (block) => {
+    const format = [...block.matchAll(/^Format:\s*(.+)$/gim)].at(-1)?.[1];
+    return `${block.trimEnd()}\n${line(format ? format.split(",") : defaults)}\n\n`;
+  });
+}
+
+function removeSourceAppearance(body) {
+  return body.replace(/\{([^}]*)\}/g, (_, block) => {
+    const tags = block.replace(/\\(?:fn|r)[^\\{}]*/gi, "")
+      .replace(/\\(?:fs|fscx|fscy|fsp|[xy]?bord|[xy]?shad|b|i|u)\s*[+-]?(?:\d*\.)?\d*/gi,
+        (tag, offset, src) => /[A-Za-z]/.test(src[offset + tag.length] || "") ? tag : "")
+      .replace(/\\(?:[1-4]?c|[1-4]a|alpha)(?:\s*&H[\da-f]+&?)?(?=[\\\s]|$)/gi, "");
+    return tags.includes("\\") ? `{${tags}}` : "";
+  });
+}
+
 export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = false, typography = "source", legacyRtl = false, cleanRomaji = false, previewIds, previewFont } = {}) {
   if (!doc?.header || !Array.isArray(doc.eventCols)) return exportToAss(cues, globalStyle, { fixRtlMarks, typography, legacyRtl, previewIds, previewFont });
   const mode = assTemplateMode(typography);
@@ -433,18 +492,25 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
   const sharedStyles = new Set(cues.filter((cue) => !preserved.has(cue)).map((cue) => assRomajiEvidence(cue, doc.playResY).styleName.toLowerCase()));
   const aliases = new Map();
   header = applyAssTypography(header, mode, legacy ? SSA_STYLE_COLUMNS : ASS_STYLE_COLUMNS, { originalStyles, sharedStyles, aliases });
+  let customName = "SubStudio_Custom";
+  while (header.toLowerCase().includes(customName.toLowerCase())) customName += "_";
+  const custom = mode === "custom" ? customSubtitleStyle(globalStyle, doc.playResY || 288, Math.max(1, Math.min(16384, Number(doc.header.match(/^PlayResX:\s*(\d+)/im)?.[1]) || doc.playResY * 4 / 3 || 384))) : null;
+  if (custom && cues.some((cue) => usesCustomSubtitleStyle(cue, doc.playResY, preserved.has(cue)))) {
+    header = insertCustomAssStyle(header, customName, custom, legacy);
+  }
   const layout = cleanRomaji ? layoutUpperRomaji(doc, preserved, mode) : new Map();
   const events = cues.slice().sort((a, b) => (a.ass?.order ?? 1e9) - (b.ass?.order ?? 1e9) || a.start - b.start).map((cue) => {
     const st = cue.style || {}, base = cue.ass?.style || {};
     const currentText = String(cue.text ?? cue.original ?? "");
     const edited = !cue.ass || currentText !== cue.ass.plain;
+    const customCue = custom && usesCustomSubtitleStyle(cue, doc.playResY, preserved.has(cue));
     const tags = [];
-    if (!cue.ass || st.align !== base.align) tags.push(`\\an${Math.max(1, Math.min(9, Number(st.align) || 2))}`);
+    if (customCue ? st.align !== base.align && Number(st.align) !== 2 : !cue.ass || st.align !== base.align) tags.push(`\\an${Math.max(1, Math.min(9, Number(st.align) || 2))}`);
     for (const [tag, key] of [["b", "bold"], ["i", "italic"], ["u", "underline"]]) {
       if (Boolean(st[key]) !== Boolean(base[key])) tags.push(`\\${tag}${st[key] ? 1 : 0}`);
     }
     const color = /^#[\da-f]{6}$/i.test(st.color || "") ? st.color : globalStyle.color;
-    if ((st.color !== base.color || !cue.ass) && /^#[\da-f]{6}$/i.test(color || "")) tags.push(`\\c${hexToAssColor(color, "")}&`);
+    if ((st.color !== base.color || !cue.ass && !customCue) && /^#[\da-f]{6}$/i.test(color || "")) tags.push(`\\c${hexToAssColor(color, "")}&`);
     if ((Number(st.rotate) || 0) !== (Number(base.rotate) || 0)) tags.push(`\\frz${Number(st.rotate) || 0}`);
     const layoutCue = layout.get(cue);
     let body = layoutCue?.body || cue.ass?.raw || "";
@@ -462,6 +528,7 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
     } else if (fixRtlMarks && !preserved.has(cue)) {
       body = markAssDialogue(body);
     }
+    if (customCue) body = removeSourceAppearance(body);
     if (tags.length) {
       const overrides = `{${tags.join("")}}`;
       const initialTags = body.match(/^(?:\{[^}]*\})+/)?.[0].length || 0;
@@ -472,7 +539,7 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
       if (mode === "april" && isHebrewDialogue(currentText)) body = body.replace(/\{[^}]*\}/g, "");
       if (legacyRtl && (edited || !preserved.has(cue))) body = legacyVisualAssText(body);
     }
-    if (previewIds && previewFont) {
+    if (previewIds && previewFont && mode !== "custom") {
       const e = assRomajiEvidence(cue, doc.playResY);
       const keepFont = !edited && (preserved.has(cue) || e.karaoke || e.fx ||
         /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(currentText) || /\{[^}]*\\p[1-9]\d*[^}]*\}/i.test(body));
@@ -487,12 +554,16 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
     else if (alias) row.style = "Default";
     const prefix = cue.ass?.prefix;
     const matchingCols = cue.ass?.columns?.length === columns.length && cue.ass.columns.every((k, i) => k.toLowerCase() === columns[i].toLowerCase());
-    if (!previewIds && !sourceFx && !alias && preserveStart && preserveEnd && matchingCols && typeof prefix === "string" && /^\s*Dialogue:/i.test(prefix)
+    if (!previewIds && !customCue && !sourceFx && !alias && preserveStart && preserveEnd && matchingCols && typeof prefix === "string" && /^\s*Dialogue:/i.test(prefix)
         && !/[\r\n]/.test(prefix) && prefix.endsWith(",")) {
       const fields = splitAssFields(prefix.trimStart().replace(/^Dialogue:\s*/i, ""), columns.length);
       if (fields && fields.slice(0,-1).every((v,i) => v === cue.ass.fields[i])) return `${layoutCue?.duplicate ? prefix.replace(/Dialogue:/i, "Comment:") : prefix}${body}`;
     }
     if (!cue.ass) Object.assign(row, { layer: "0", marked: "Marked=0", style: appStyle, marginl: "0", marginr: "0", marginv: "0" });
+    if (customCue) {
+      Object.assign(row, { style: customName, marginl: "0", marginr: "0", marginv: "0" });
+      if (legacy && custom.underline) row.text = `{\\u1}${row.text}`;
+    }
     if (previewIds) row.name = row.actor = /\S/u.test(currentText) ? previewIds.get(cue) || 0 : 0;
     return `${layoutCue?.duplicate ? "Comment" : "Dialogue"}: ${columns.map((key) => row[key.toLowerCase()] ?? "").join(",")}`;
   });
@@ -877,24 +948,25 @@ export function exportToVtt(cues, { useOriginal = false, fixRtlMarks = true } = 
 export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRtlMarks = true, typography = "source", legacyRtl = false, previewIds, previewFont } = {}) {
   const mode = useOriginal ? "source" : assTemplateMode(typography);
   if (legacyRtl) fixRtlMarks = false;
-  const font = globalStyle.fontFamily || "Heebo";
-  const fontSize = Math.round((Number(globalStyle.fontSize) || 28) * 2.15);
-  const primaryCol = hexToAssColor(globalStyle.color || "#ffffff", "00");
-  const hasBox = Boolean(globalStyle.bgBox);
+  const custom = mode === "custom" ? customSubtitleStyle(globalStyle) : null;
+  const font = custom?.font || globalStyle.fontFamily || "Heebo";
+  const fontSize = custom?.size ?? Math.round((Number(globalStyle.fontSize) || 28) * 2.15);
+  const primaryCol = hexToAssColor(custom?.color ?? (globalStyle.color || "#ffffff"), "00");
+  const hasBox = custom?.boxed ?? Boolean(globalStyle.bgBox);
   // ב-libass/VLC: ב-BorderStyle=3 (תיבת רקע) צבע התיבה נקבע מ-OutlineColour והריפוד מ-Outline
-  const outlineCol = hasBox ? "&H66000000" : hexToAssColor(globalStyle.outlineColor || "#000000", "00");
+  const outlineCol = custom ? hexToAssColor(custom.outlineColor, hasBox ? "66" : "00") : hasBox ? "&H66000000" : hexToAssColor(globalStyle.outlineColor || "#000000", "00");
   const backCol = "&H80000000";
   const borderStyle = hasBox ? 3 : 1;
   const clampNum = (v, lo, hi, fallback) => Number.isFinite(Number(v)) ? Math.max(lo, Math.min(hi, Number(v))) : fallback;
-  const outlineSize = clampNum(globalStyle.outline, 0, 10, hasBox ? 8 : 2.8);
-  const shadowSize = clampNum(globalStyle.shadow, 0, 10, hasBox ? 0 : 1.5);
+  const outlineSize = custom?.outline ?? clampNum(globalStyle.outline, 0, 10, hasBox ? 8 : 2.8);
+  const shadowSize = custom?.shadow ?? clampNum(globalStyle.shadow, 0, 10, hasBox ? 0 : 1.5);
   const gBold = globalStyle.bold ? 1 : 0;
   const gItalic = globalStyle.italic ? 1 : 0;
   const gUnderline = globalStyle.underline ? 1 : 0;
-  const gAlign = Math.min(9, Math.max(1, Math.round(Number(globalStyle.align) || 2)));
-  const marginL = clampNum(globalStyle.marginL, 0, 500, 60);
-  const marginR = clampNum(globalStyle.marginR, 0, 500, 60);
-  const marginV = clampNum(globalStyle.marginV, 0, 500, 55);
+  const gAlign = custom?.align ?? Math.min(9, Math.max(1, Math.round(Number(globalStyle.align) || 2)));
+  const marginL = custom?.marginL ?? clampNum(globalStyle.marginL, 0, 500, 60);
+  const marginR = custom?.marginR ?? clampNum(globalStyle.marginR, 0, 500, 60);
+  const marginV = custom?.marginV ?? clampNum(globalStyle.marginV, 0, 500, 55);
 
   const header = [
     "[Script Info]",
@@ -938,7 +1010,7 @@ export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRt
       const plain = assPlainText(bidiText, mode === "may");
       const assText = !useOriginal && legacyRtl ? legacyVisualAssText(`${prefix}${plain}`) : `${prefix}${plain}`;
       const name = previewIds ? (/\S/u.test(raw || "") ? previewIds.get(cue) || 0 : 0) : "";
-      const body = previewIds && previewFont && !isPreservedRomaji(cue) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(raw || "") ? applyPreviewFont(assText, previewFont) : assText;
+      const body = previewIds && previewFont && !custom && !isPreservedRomaji(cue) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(raw || "") ? applyPreviewFont(assText, previewFont) : assText;
       return `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},Default,${name},0,0,0,,${body}`;
     });
 

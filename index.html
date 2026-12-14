@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.22" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.23" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -74,7 +74,8 @@
         </div>
 
         <!-- אלמנט הווידאו -->
-        <video id="videoPlayer" class="video-el hidden" disablepictureinpicture disableremoteplayback playsinline preload="metadata"></video>
+        <video id="videoPlayer" class="video-el hidden" disablepictureinpicture disableremoteplayback playsinline preload="metadata" draggable="false"></video>
+        <div id="videoDragTime" class="video-drag-time hidden" dir="ltr" aria-hidden="true"></div>
         <audio id="previewAudio" preload="auto" hidden></audio>
 
         <!-- שכבת הכתובית החיה על הווידאו (ניתנת ללחיצה ועריכה ישירה!) -->
@@ -197,7 +198,7 @@
 
       <!-- סרגל שליטה מקצועי לנגן הווידאו -->
       <section class="player-controls glass">
-        <div class="timeline-row" dir="ltr">
+        <div class="timeline-row" dir="ltr" title="אפשר גם לגרור על הווידאו: שמאלה אחורה, ימינה קדימה">
           <span id="curTimeLbl" class="time-mono" dir="ltr">00:00:00</span>
           <div class="scrubber-wrap">
             <input type="range" id="videoScrubber" class="scrubber" dir="ltr" aria-label="מיקום בווידאו" min="0" max="1000" value="0" step="1" />
@@ -262,7 +263,14 @@
         <!-- סרגל סגנון גלובלי מהיר + מידע על רצועות הווידאו -->
         <div class="quick-style-strip" id="subtitleStyleControls">
           <div class="qs-group">
-            <span class="qs-label">גופן:</span>
+            <label class="qs-label" for="quickAssTypography">עיצוב כתוביות:</label>
+            <select id="quickAssTypography" class="compact-select">
+              <option value="custom">מותאם אישית</option>
+              <option value="source">עיצוב המקור</option>
+              <option value="may" selected>תבנית מאי</option>
+              <option value="april">תבנית אפריל</option>
+            </select>
+            <label class="qs-label" for="globalFontSel">גופן:</label>
             <select id="globalFontSel" class="compact-select" title="גופן דיאלוג בתצוגה בלבד, ללא שינוי בקריוקי ובייצוא" aria-label="גופן דיאלוג בתצוגה בלבד">
               <option value="" selected>לפי הכתובית או התבנית</option>
               <option value="Heebo">Heebo</option>
@@ -276,27 +284,28 @@
             <span id="playbackFontStatus" class="muted" role="status" hidden></span>
             <label class="qs-label" for="globalFontSize">גודל כתובית:</label>
             <input type="range" id="globalFontSize" min="16" max="54" value="28" class="mini-range" />
-            <span id="globalFontSizeVal" class="mono-mini">28px</span>
+            <output id="globalFontSizeVal" class="mono-mini" for="globalFontSize">28</output>
+            <label class="style-inline-ctrl" title="עובי הקו מסביב לאותיות או ריווח הרקע">
+              <span id="globalOutlineLabel">ריווח רקע</span>
+              <input type="range" id="globalOutlineSize" min="0" max="10" step="0.1" value="8" class="mini-range" aria-labelledby="globalOutlineLabel" />
+              <output id="globalOutlineSizeVal" class="mono-mini" for="globalOutlineSize">8</output>
+            </label>
             <label class="qs-color" title="צבע כתובית ראשי">
               צבע <input type="color" id="globalTextColor" value="#ffffff" />
             </label>
             <label class="qs-color" title="צבע קו מתאר">
-              מתאר <input type="color" id="globalOutlineColor" value="#000000" />
+              <span id="globalOutlineColorLabel">צבע רקע</span> <input type="color" id="globalOutlineColor" value="#000000" aria-labelledby="globalOutlineColorLabel" />
             </label>
-            <label class="qs-check" title="תיבת רקע כהה מאחורי הכתובית">
-              <input type="checkbox" id="globalBgBoxCheck" checked /> רקע כהה
+            <label class="qs-check" title="תיבת רקע מאחורי הכתובית">
+              <input type="checkbox" id="globalBgBoxCheck" checked /> תיבת רקע
             </label>
             <details class="subtitle-advanced-settings">
-              <summary>⚙️ עיצוב מתקדם (ASS)</summary>
+              <summary>⚙️ עיצוב מתקדם</summary>
               <div class="subtitle-advanced-grid">
                 <label class="qs-check" title="Bold — מודגש"><input type="checkbox" id="globalBoldCheck" /> מודגש</label>
                 <label class="qs-check" title="Italic — נטוי"><input type="checkbox" id="globalItalicCheck" /> נטוי</label>
                 <label class="qs-check" title="Underline — קו תחתון"><input type="checkbox" id="globalUnderlineCheck" /> קו תחתון</label>
-                <label class="style-inline-ctrl" title="עובי המתאר בייצוא ASS; עם רקע כהה זה הריפוד של התיבה">
-                  מתאר <input type="range" id="globalOutlineSize" min="0" max="10" step="0.1" value="8" class="mini-range" />
-                  <span id="globalOutlineSizeVal" class="mono-mini">8</span>
-                </label>
-                <label class="style-inline-ctrl" title="צל בייצוא ASS">
+                <label class="style-inline-ctrl" title="עומק הצל בכתוביות">
                   צל <input type="range" id="globalShadowSize" min="0" max="10" step="0.5" value="0" class="mini-range" />
                   <span id="globalShadowSizeVal" class="mono-mini">0</span>
                 </label>
@@ -314,12 +323,13 @@
                     <option value="9">עליון ימין</option>
                   </select>
                 </label>
-                <label class="style-inline-ctrl" title="שוליים שמאל בייצוא ASS (0-500)">שול שמאל <input type="number" id="globalMarginL" min="0" max="500" step="1" value="60" class="mini-num" /></label>
-                <label class="style-inline-ctrl" title="שוליים ימין בייצוא ASS (0-500)">שול ימין <input type="number" id="globalMarginR" min="0" max="500" step="1" value="60" class="mini-num" /></label>
-                <label class="style-inline-ctrl" title="שוליים אנכיים בייצוא ASS (0-500)">שול אנכי <input type="number" id="globalMarginV" min="0" max="500" step="1" value="55" class="mini-num" /></label>
+                <label class="style-inline-ctrl" title="שוליים שמאל (0–500)">שול שמאל <input type="number" id="globalMarginL" min="0" max="500" step="1" value="60" class="mini-num" /></label>
+                <label class="style-inline-ctrl" title="שוליים ימין (0–500)">שול ימין <input type="number" id="globalMarginR" min="0" max="500" step="1" value="60" class="mini-num" /></label>
+                <label class="style-inline-ctrl" title="שוליים אנכיים (0–500)">שול אנכי <input type="number" id="globalMarginV" min="0" max="500" step="1" value="55" class="mini-num" /></label>
               </div>
-              <p class="muted small-note">המתאר, הצל והשוליים נכתבים לסגנון ברירת המחדל בקובץ ASS המיוצא. גופנים כמו Narkisim מוצגים בתצוגה רק אם הם מותקנים במחשב; אחרת מוצג גופן חלופי, ובנגן שבו הגופן מותקן הוא יוצג כראוי. שורות שיובאו מקובץ ASS שומרות את העיצוב המקורי שלהן.</p>
+              <button type="button" class="btn btn-xs btn-glass" id="btnRecommendedSubtitleStyle">אפס לעיצוב מומלץ</button>
             </details>
+            <p class="small-note muted subtitle-style-hint" id="subtitleStyleHint">בחר ״מותאם אישית״ כדי להחיל את השינויים בתצוגה, בהורדת ASS וב-MKV עם מסלול ASS.</p>
           </div>
           <div id="videoTrackSummary" class="qs-meta muted">אין קובץ וידאו טעון</div>
         </div>
@@ -400,7 +410,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.22</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.23</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -728,6 +738,7 @@
             <div class="form-group">
               <label for="expAssTypography">עיצוב כתוביות ASS</label>
               <select id="expAssTypography" class="input-glass">
+                <option value="custom">עיצוב מותאם אישית מסרגל הנגן</option>
                 <option value="source">שמור עיצוב מקור</option>
                 <option value="may" selected>תבנית מאי: Narkisim, רגיל 66 / מיוחד 75</option>
                 <option value="april">תבנית אפריל: Narkisim, מודגש וקו מתאר 3</option>
@@ -736,7 +747,8 @@
             <label class="toggle-card compact-toggle"><input type="checkbox" id="expAssLegacyRtl" /><span>RTL חזותי ל-ASS בנגן ישן בלבד (לא לנגנים מודרניים)</span></label>
           </div>
           <label class="toggle-card compact-toggle"><input type="checkbox" id="expCleanRomaji" checked /><span>הפרד שורות רומאג'י עליונות שחופפות והסתר כפילויות זהות (ASS)</span></label>
-          <p class="small-note muted">העיצוב חל בתצוגת ASS, בהורדת ASS ובמסלול ASS בתוך MKV. ‏SRT ו-VTT לא מקבלים כאן גופן וגודל. Narkisim לא מצורף: נגן שאין בו את הגופן עשוי להציג גופן חלופי.</p>
+          <p class="small-note muted" id="exportStyleHint">להורדה עם עיצוב בחר ASS, או ASS כרצועת הכתוביות ב-MKV. העיצוב לא נכתב ל-SRT או VTT. בנגן חיצוני הגופן צריך להיות זמין והנגן צריך לתמוך בעיצוב ASS.</p>
+          <button type="button" id="btnEditExportStyle" class="btn btn-xs btn-glass">ערוך עיצוב בנגן</button>
           <div class="form-group">
             <label for="fileAssPreviewFonts">גופנים לתצוגה בלבד (למשל Narkisim וגופני הקריוקי המקוריים)</label>
             <input id="fileAssPreviewFonts" class="input-glass" type="file" multiple accept=".ttf,.otf,.ttc,.woff,.woff2" />
@@ -757,7 +769,7 @@
         <!-- חלק 2: יצירת MKV עם כתוביות צמודות ובחירת שפות ברירת מחדל -->
         <div class="panel-section">
           <h4>🎞️ 2. הורדת וידאו MKV עם כתוביות צמודות (Soft Subtitles — ללא צריבה)</h4>
-          <p class="muted small-note">איחוד ללא קידוד מחדש (Lossless Copy) — איכות התמונה והשמע נשמרת ב-100%, והכתוביות ניתנות להדלקה/כיבוי והחלפת שפה בכל נגן.</p>
+          <p class="muted small-note">איחוד ללא קידוד מחדש (Lossless Copy) — איכות התמונה והשמע נשמרת ב-100%, והכתוביות ניתנות להדלקה/כיבוי והחלפת שפה בנגנים תומכים.</p>
 
           <div id="mkvTracksContainer" class="tracks-box"></div>
 
@@ -765,9 +777,10 @@
             <div class="form-group">
               <label for="mkvSubFormatSel">פורמט הכתובית העברית בתוך ה-MKV</label>
               <select id="mkvSubFormatSel" class="input-glass">
-                <option value="ass" selected>ASS — שומר צבעים, הטיה/זווית, נטוי ומיקום (מומלץ)</option>
-                <option value="srt">SRT — תאימות מקסימלית לטלוויזיות ישנות</option>
+                <option value="ass" selected>ASS – שומר גופן, גודל, מתאר, צבעים ומיקום (מומלץ)</option>
+                <option value="srt">SRT – תאימות רחבה, בלי הגדרות עיצוב</option>
               </select>
+              <p id="mkvStyleNotice" class="small-note muted">העיצוב נשמר במסלול ASS, ללא צריבה בווידאו.</p>
             </div>
             <div class="form-group">
               <label for="mkvDefaultSubSel">שפת כתובית ברירת מחדל בקובץ ה-MKV</label>
@@ -928,6 +941,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.22"></script>
+  <script type="module" src="./app.js?v=1.8.23"></script>
 </body>
 </html>

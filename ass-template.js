@@ -3,9 +3,9 @@ const STANDARD = /^(?:default|main|dialogue|speech|spoken|normal|standard|italic
 export const isSpokenAssStyle = (value = '') => !String(value).trim() || STANDARD.test(String(value).trim());
 const DEFAULT_ASS = ['Default','Narkisim','66','&H00FFFFFF','&H000000FF','&H00000000','&H00000000','-1','0','0','0','100','100','0','0','1','3','0','2','60','60','69','1'];
 const APRIL_KEYS = 'name,fontname,fontsize,primarycolour,secondarycolour,outlinecolour,backcolour,bold,italic,underline,strikeout,scalex,scaley,spacing,angle,borderstyle,outline,shadow,alignment,marginl,marginr,marginv,encoding'.split(',');
-export const assTemplateMode = (mode) => ['april','may','source'].includes(mode) ? mode : 'source';
+export const assTemplateMode = (mode) => ['april','may','source','custom'].includes(mode) ? mode : 'source';
 export function applyAssTypography(header, mode, defaultColumns, { originalStyles = new Set(), sharedStyles = new Set(), aliases = new Map() } = {}) {
-  if (mode === 'source') return header;
+  if (mode === 'source' || mode === 'custom') return header;
   return header.replace(/^\[V4\+? Styles\][\s\S]*?(?=^\[|(?![\s\S]))/gim, (block) => {
     let columns = defaultColumns.map(k => k.toLowerCase());
     const names = new Set();
