@@ -684,3 +684,8 @@ body.player-expanded > .toast-container .toast { pointer-events: none; }
 .ass-recovery-row > span { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
 .ass-recovery-row small { color: #b9c6da; }
 .ass-recovery-row b { font-weight: 600; font-size: .82rem; }
+
+.export-qa-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.qa-row { flex-wrap: wrap; }
+.qa-copy { flex: 1 1 190px; }
+.qa-row > .badge { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }

@@ -1,3 +1,4 @@
+import { glossaryNameMap } from "./glossary.js";
 import { applyAssTypography, assTemplateMode, isSpokenAssStyle, legacyVisualAssText } from "./ass-template.js";
 
 // =========================================================================
@@ -906,12 +907,55 @@ export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRt
   return "\uFEFF" + [applyAssTypography(header.join("\n"), mode, ASS_STYLE_COLUMNS), ...lines].join("\n").replace(/\n/g, "\r\n") + "\r\n";
 }
 
+// Inspect visible text, never mutate the subtitle or its ASS/HTML styling.
+const qaVisible = (text) => String(text || "").normalize("NFKC")
+  .replace(/\{\\[^}]*\}|<\/?(?:b|i|u|s|font|c|ruby|rt|v|lang)(?:[.\s][^>]*)?>/gi, "")
+  .replace(/\\[Nnh]|&(?:nbsp|amp|lt|gt|quot|apos|lrm|rlm);|&#(?:\d+|x[\da-f]+);/gi, " ")
+  .replace(RTL_FORMATTING, "").replace(/[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]/g, "");
+const qaWordBoundary = "[\\p{L}\\p{M}\\p{N}_]";
+const qaEscape = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const qaSpelling = (str) => qaVisible(str).trim().replace(/[‘’׳`]/g, "'").replace(/[“”״]/g, '"')
+  .replace(/[\s\-־–]+/g, " ");
+
+function compileQaGlossary(glossary) {
+  return [...glossaryNameMap(glossary)].map(([source, entry]) => ({
+    source, spellings: entry.spellings,
+    // Match complete terms, not substrings of a longer word or technical identifier.
+    original: new RegExp(`(?<!${qaWordBoundary})${qaEscape(source).replace(/ +/g, "\\s+")}(?!${qaWordBoundary})`, "iu"),
+    // Allow common Hebrew attached particles and an honorific separated by a hyphen.
+    expected: entry.spellings.map((value) => new RegExp(`(?<!${qaWordBoundary})(?:ו?[בכלמשה]?ה?)${qaEscape(qaSpelling(value))}(?!${qaWordBoundary})`, "u"))
+  }));
+}
+
+// Intentionally narrow exclusions: clear literals, not all uppercase text
+// or everything in quotes (which would hide common translation leftovers).
+function qaWithoutLiterals(value, keepAcronyms = false) {
+  const text = value
+    .replace(/(?:https?:\/\/|www\.)[^\s<>"“”]+|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|\b(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|io|co\.il|il)\b(?:\/[^\s<>"“”]*)?/gi, " ")
+    .replace(/(?<![\p{L}\p{N}_])(?:[@#][a-z][a-z0-9_]*|[a-z0-9]+(?:_[a-z0-9]+)+|(?:[a-z]{1,8}[-_]?)\d+(?:[.-][a-z0-9]+)*)(?![\p{L}\p{N}_])/giu, " ");
+  return keepAcronyms ? text : text.replace(/(?<![\p{L}\p{N}_])(?:FBI|CIA|NASA|NATO|UNESCO|NBA|NFL|GPS|USB|Wi-Fi|HDMI|DVD|TV|BBC|CNN|USA|UK|PDF|MKV|SRT|VTT|ASS|API|PC|CPU|GPU)(?![\p{L}\p{N}_])/gu, " ");
+}
+
+function qaMixedLatin(visible, withoutLiterals) {
+  if (!isHebrewLetter(visible)) return [];
+  const words = withoutLiterals.match(/[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*/gu) || [];
+  const found = new Map();
+  for (const word of words) {
+    const latin = word.match(/\p{Script=Latin}/gu);
+    if (latin && (latin.length >= 2 || isHebrewLetter(word))) found.set(word.toLowerCase(), word);
+  }
+  return [...found.values()];
+}
+
 // ניתוח בקרת איכות (מבקר כתוביות)
-export function analyzeSubtitlesQa(cues, { genre = "natural", scriptHeight } = {}) {
+export function analyzeSubtitlesQa(cues, { genre = "natural", scriptHeight, glossary = "" } = {}) {
   const issues = [];
   let maxCps = 0;
   let untranslated = 0;
   let overlaps = 0;
+  let mixedLanguage = 0;
+  let glossaryMismatch = 0;
+  const terms = compileQaGlossary(glossary);
 
   const sorted = (Array.isArray(cues) ? cues : []).slice().sort((a, b) => a.start - b.start);
 
@@ -923,14 +967,34 @@ export function analyzeSubtitlesQa(cues, { genre = "natural", scriptHeight } = {
     const keptRomaji = !isHebrewDialogue(txt) && preservedRomaji.has(cue);
     if (!keptRomaji && cps > maxCps) maxCps = cps;
 
+    const visible = qaVisible(txt);
+    const dialogue = qaWithoutLiterals(visible);
     const cueIssues = [];
     if (!txt) cueIssues.push("שורה ריקה");
-    else if (!keptRomaji && isUnchangedTranslation(cue)) {
+    else if (!keptRomaji && !isHebrewLetter(visible) && looksUntranslatedEnglish(dialogue) && isUnchangedTranslation(cue)) {
       untranslated++;
       cueIssues.push("הטקסט עדיין זהה למקור האנגלי");
-    } else if (!keptRomaji && looksUntranslatedEnglish(txt)) {
+    } else if (!keptRomaji && !isHebrewLetter(visible) && looksUntranslatedEnglish(dialogue)) {
       untranslated++;
       cueIssues.push("טרם תורגמה לעברית");
+    }
+    if (!preservedRomaji.has(cue) && !/\{[^}]*\\p[1-9]\d*[^}]*\}/i.test(cue.ass?.raw || txt)) {
+      const residual = qaMixedLatin(visible, dialogue);
+      if (residual.length) {
+        mixedLanguage++;
+        const examples = residual.slice(0, 4).map((word) => `\u2068${word.slice(0, 32)}\u2069`);
+        cueIssues.push(`אותיות לטיניות לצד עברית: ${examples.join(", ")}${residual.length > 4 ? " ועוד" : ""}`);
+      }
+      if (terms.length && isHebrewLetter(visible) && cue.original && cue.original.trim() !== txt) {
+        const source = qaWithoutLiterals(qaVisible(cue.original), true);
+        const saved = qaSpelling(visible);
+        const absent = terms.filter((term) => term.original.test(source) && !term.expected.some((re) => re.test(saved)));
+        if (absent.length) {
+          glossaryMismatch++;
+          const examples = absent.slice(0, 3).map(({source, spellings}) => `\u2068${source}\u2069: ${spellings.slice(0, 3).map((value) => `\u2068${value.slice(0, 48)}\u2069`).join(" / ")}`);
+          cueIssues.push(`לפי המילון כדאי לבדוק: ${examples.join("; ")}${absent.length > 3 ? " ועוד" : ""}`);
+        }
+      }
     }
     if (!keptRomaji && cps > readingLimit) cueIssues.push(`קריאה מהירה (${cps.toFixed(1)} תווים לשנייה; יעד ${readingLimit})`);
     if (!keptRomaji && dur < 0.7) cueIssues.push(`משך קצר מדי (${dur.toFixed(2)} שנ׳)`);
@@ -963,6 +1027,8 @@ export function analyzeSubtitlesQa(cues, { genre = "natural", scriptHeight } = {
     total: sorted.length,
     untranslated,
     overlaps,
+    mixedLanguage,
+    glossaryMismatch,
     maxCps: Number(maxCps.toFixed(1)),
     issueCount: issues.length,
     issues

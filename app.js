@@ -6,7 +6,7 @@ import {
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, planOverlapFixes
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.14";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.15";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -818,7 +818,7 @@ function openOnVideoEditor(cueId = null) {
 }
 
 function getQaOptions() {
-  return { genre: $("aiContextGenre")?.value || "natural", scriptHeight: state.assDoc?.playResY };
+  return { genre: $("aiContextGenre")?.value || "natural", scriptHeight: state.assDoc?.playResY, glossary: $("aiGlossaryInput")?.value || "" };
 }
 function readingForCue(cue) {
   const qa = getQaOptions();
@@ -905,7 +905,7 @@ function renderDrawerList() {
   const filter = $("drawerFilterSel")?.value || "all";
   const qa = getQaOptions();
   const translationOpts = filter === "untranslated" ? { ...qa, onlyUntranslated: true, preservedRomaji: findPreservedRomaji(state.cues, qa) } : null;
-  const flagged = filter === "qa" ? new Set(analyzeSubtitlesQa(state.cues, qa).issues.map((issue) => issue.cueId)) : null;
+  const flagged = filter === "qa" ? new Set(analyzeSubtitlesQa(committedCues(), qa).issues.map((issue) => issue.cueId)) : null;
 
   const filtered = state.cues
     .map((c, idx) => ({ c, idx }))
@@ -2040,21 +2040,27 @@ async function runBatchAiTranslation({ resume = false } = {}) {
 // =========================================================================
 function openQaModal() {
   const qa = getQaOptions();
-  const report = analyzeSubtitlesQa(state.cues, qa);
-  $("qaTarget").textContent = `יעדי קריאה: עד ${subtitleReadingLimit(qa.genre)} תווים לשנייה, 42 תווים בשורה, שתי שורות לכתובית. הבדיקה אינה מאשרת דיוק של תרגום.`;
+  const report = analyzeSubtitlesQa(committedCues(), qa);
+  $("qaTarget").textContent = `יעדי קריאה: עד ${subtitleReadingLimit(qa.genre)} תווים לשנייה, 42 תווים בשורה, שתי שורות לכתובית. הערות על תרגום שמור הן המלצה לבדיקה ידנית, לא אישור של דיוק.`;
   $("qaStatsBar").innerHTML = `
     <div class="qa-stat"><strong>${report.total}</strong><span>סה״כ שורות</span></div>
     <div class="qa-stat"><strong>${report.untranslated}</strong><span>טרם תורגמו</span></div>
     <div class="qa-stat"><strong>${report.overlaps}</strong><span>חפיפות זמנים</span></div>
     <div class="qa-stat"><strong>${report.maxCps}</strong><span>מקסימום CPS</span></div>
-    <div class="qa-stat"><strong>${report.issueCount}</strong><span>הערות QA</span></div>
+    <div class="qa-stat"><strong>${report.issueCount}</strong><span>שורות עם הערות</span></div>
+    <div class="qa-stat"><strong>${report.mixedLanguage}</strong><span>לטינית לצד עברית</span></div>
+    <div class="qa-stat"><strong>${report.glossaryMismatch}</strong><span>לבדיקה מול המילון</span></div>
   `;
 
   const list = $("qaIssueList");
+  const limit = 120;
+  const limitNote = $("qaResultsLimit");
+  limitNote.hidden = report.issues.length <= limit;
+  limitNote.textContent = `מוצגות ${limit} מתוך ${report.issueCount} שורות עם הערות. את כל השורות אפשר למצוא בסינון ״בעיות QA״ ברשימת הכתוביות.`;
   if (!report.issues.length) {
     list.innerHTML = `<div class="info-callout">✅ לא נמצאו הערות בבדיקות המקומיות. עדיין מומלץ לצפות ולבדוק משמעות, מגדר וסגנון מול המקור.</div>`;
   } else {
-    list.innerHTML = report.issues.slice(0, 120).map((iss) => `
+    list.innerHTML = report.issues.slice(0, limit).map((iss) => `
       <button type="button" class="qa-row" data-qa-jump="${escapeHtml(iss.cueId)}">
         <span class="qa-copy">
           <strong>#${iss.index + 1} (${formatSrtTime(iss.start)})</strong>
@@ -3007,6 +3013,7 @@ function bindEvents() {
     showToast(`↩️ שוחזרו ${restorable.length} שורות רומאג'י למקור. אפשר לבטל את השחזור.`, "success");
   });
   $("aiContextGenre")?.addEventListener("change", renderDrawerList);
+  $("aiGlossaryInput")?.addEventListener("change", renderDrawerList);
   $("btnQuickAiTest").onclick = runAiTest;
 
   // Repair a project from its original source without replacing existing translations or editing them in place.
@@ -3164,7 +3171,20 @@ function bindEvents() {
   $("btnAiResumeRun").onclick = () => runBatchAiTranslation({ resume: true });
   $("btnAiCancelRun").onclick = () => { state.aiAbortCtrl?.abort(); showToast("⏹ התרגום נעצר", "info"); };
 
-  $("btnOpenQaModal").onclick = openQaModal;
+  const launchQa = (fromExport) => {
+    $("btnQaBackToExport").hidden = !fromExport;
+    $("qaFixPreview").classList.add("hidden");
+    if (fromExport) $("exportModal").classList.add("hidden");
+    openQaModal();
+    $("qaModal").querySelector("[data-close-modal]").focus({ preventScroll: true });
+  };
+  $("btnOpenQaModal").onclick = () => launchQa(false);
+  $("btnQaFromExport").onclick = () => launchQa(true);
+  $("btnQaBackToExport").onclick = () => {
+    $("qaModal").classList.add("hidden");
+    $("btnOpenExportModal").click();
+    $("btnQaFromExport").focus();
+  };
   // תיקון חפיפות קצרות בלבד (עד 0.12 שנ׳) ורק אחרי תצוגה מקדימה ואישור מפורש.
   // הסריקה בודקת את כל הזוגות, מתחשבת במיקום על המסך ומשאירה חפיפות ארוכות לבדיקה ידנית.
   $("btnQaFixOverlaps").onclick = () => {

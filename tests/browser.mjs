@@ -794,7 +794,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.14'),
+        k.endsWith(':v1.8.15'),
       ),
     );
     await cc.unrouteAll();
@@ -806,7 +806,7 @@ async function extras() {
         typeof document.querySelector('#btnOpenAiModal').onclick === 'function',
     );
     await click(pp, 'btnOpenAiModal');
-    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.14/);
+    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.15/);
     console.log(
       'PASS ordinary transparent padding miss, Escape close, installed service worker and offline reload',
     );
@@ -1720,7 +1720,60 @@ async function fullscreenCursor(mode) {
     console.log('PASS', mode, 'fullscreen cursor timeout, reset, instant reveal, hidden caption click, editor controls, windowed cursor');
   } finally { await c.close(); }
 }
-const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor').split(
+async function savedQa() {
+  const [c,p] = await openContext();
+  try {
+    await p.locator('#fileInputVideo').setInputFiles(path.join(fixtures, 'test-wide.webm'));
+    await check(p, () => document.querySelector('video').readyState >= 2);
+    const buffer = Buffer.from('1\n00:00:02,000 --> 00:00:05,000\nTakeru-sama, wait here!\n\n2\n00:00:07,000 --> 00:00:10,000\nזה ממש awkward.\n\n3\n00:00:12,000 --> 00:00:15,000\nחבר USB עכשיו.\n\n4\n00:00:17,000 --> 00:00:20,000\nStay with me.\n');
+    await p.locator('#fileInputSubs').setInputFiles({ name: 'qa-sample.srt', mimeType: 'text/plain', buffer });
+    await check(p, () => document.querySelector('#cueCountBadge').textContent === '4');
+    await click(p,'btnOpenQaModal');
+    await p.locator('#qaIssueList button').filter({hasText:'Takeru-sama'}).click();
+    await p.locator('#oveTextInput').fill('מאסאטו, חכה כאן!');
+    await click(p,'btnOveSaveResume');
+    await p.locator('video').evaluate((v) => v.pause());
+    await click(p,'btnOpenAiModal');
+    // Fill the real project glossary (there are no model calls).
+    await p.locator('#aiGlossaryInput').evaluate((input) => {
+      input.value = 'Takeru = טאקרו';
+      input.dispatchEvent(new Event('change', {bubbles:true}));
+    });
+    await p.locator('[data-close-modal="aiTranslateModal"]').click();
+    await click(p,'btnOpenExportModal');
+    await p.locator('#expBaseName').fill('qa-sample-out');
+    const download = async () => {
+      const pending = p.waitForEvent('download');
+      await click(p,'btnExportSrt');
+      const file = await pending;
+      assert.equal(file.suggestedFilename(),'qa-sample-out.srt');
+      return fs.readFile(await file.path(), 'utf8');
+    };
+    await shots(p,'qa-export-entry');
+    const before = await download(); // Export never requires QA.
+    await click(p,'btnQaFromExport');
+    assert.equal(await p.locator('#exportModal').isVisible(),false);
+    const rows = p.locator('#qaIssueList .qa-row');
+    assert.equal(await rows.count(),3);
+    assert.match(await rows.nth(0).textContent(), /לפי המילון כדאי לבדוק:.*takeru.*טאקרו/is);
+    assert.match(await rows.nth(1).textContent(), /אותיות לטיניות לצד עברית:.*awkward/s);
+    assert.match(await rows.nth(2).textContent(), /הטקסט עדיין זהה למקור האנגלי/);
+    await shots(p,'qa-saved-results');
+    await click(p,'btnQaBackToExport');
+    assert.equal(await p.locator('#qaModal').isVisible(),false);
+    assert.equal(await download(),before);
+    assert.match(before,/מאסאטו, חכה כאן!/);
+    assert.match(before,/זה ממש awkward\./);
+    await click(p,'btnQaFromExport');
+    await rows.nth(1).click();
+    await check(p,() => Math.abs(document.querySelector('video').currentTime - 7.02) < 0.02);
+    assert.equal(await p.locator('#onVideoEditor').isVisible(),true);
+    assert.equal(await activeText(p),'זה ממש awkward.');
+    await shots(p,'qa-cue-jump');
+    console.log('PASS saved QA warnings, optional export navigation, byte-identical SRT before/after QA, real cue seek and editor');
+  } finally { await c.close(); }
+}
+const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa').split(
   ',',
 );
 try {
@@ -1735,6 +1788,7 @@ try {
         await c.close();
       }
     }
+  if (tasksToRun.includes('qa')) await savedQa();
   if (tasksToRun.includes('cursor'))
     for (const mode of ['app', 'native']) await fullscreenCursor(mode);
   if (tasksToRun.includes('extras')) await extras();

@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.14" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.15" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -374,7 +374,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.14</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.15</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -606,8 +606,8 @@
   <div id="qaModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="בקרת איכות כתוביות">
     <div class="modal-box glass modal-lg">
       <div class="modal-header">
-        <h3>🔍 דו״ח מבקר כתוביות (QA — CPS, חפיפות, אורך שורה ופיסוק RTL)</h3>
-        <button type="button" class="icon-btn" data-close-modal="qaModal">✕</button>
+        <h3>🔍 בקרת איכות כתוביות</h3>
+        <button type="button" class="icon-btn" aria-label="סגור בקרת איכות" data-close-modal="qaModal">✕</button>
       </div>
       <div class="modal-body">
         <p id="qaTarget" class="small-note muted"></p>
@@ -626,9 +626,11 @@
             <button type="button" id="btnQaCancelFixes" class="btn btn-sm btn-glass">בטל</button>
           </div>
         </div>
+        <p id="qaResultsLimit" class="small-note muted" hidden></p>
         <div id="qaIssueList" class="qa-list"></div>
       </div>
       <div class="modal-footer">
+        <button type="button" id="btnQaBackToExport" class="btn btn-sm btn-glass" hidden>חזרה לייצוא</button>
         <button type="button" class="btn btn-sm btn-glass" data-close-modal="qaModal">סגור</button>
       </div>
     </div>
@@ -642,6 +644,10 @@
         <button type="button" class="icon-btn" data-close-modal="exportModal">✕</button>
       </div>
       <div class="modal-body">
+        <div class="info-callout export-qa-note">
+          <button type="button" id="btnQaFromExport" class="btn btn-sm btn-glass">🔍 בקרת איכות לפני ייצוא</button>
+          <span class="small-note">בדיקה במכשיר בלבד. אפשר לייצא גם בלי לבדוק או לתקן.</span>
+        </div>
         <!-- חלק 1: הורדת קובץ הכתוביות בלבד -->
         <div class="panel-section">
           <h4>📄 1. הורדת קובץ כתוביות מתוקן</h4>
@@ -845,6 +851,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.14"></script>
+  <script type="module" src="./app.js?v=1.8.15"></script>
 </body>
 </html>

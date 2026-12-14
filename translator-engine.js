@@ -3,6 +3,9 @@
 // =========================================================================
 import { fixHebrewTypography, subtitleReadingLimit, subtitlePositionGroup, isHebrewDialogue, findPreservedRomaji } from "./subtitle-engine.js";
 
+import { glossaryNameMap } from "./glossary.js";
+export { glossaryNameMap } from "./glossary.js";
+
 const SETTINGS_KEY = "meir_substudio_settings_free_v1";
 const LEGACY_SETTINGS_KEY = "meir_substudio_settings_v1";
 const MODELSCOPE_BASE = "https://api-inference.modelscope.cn/v1";
@@ -768,33 +771,6 @@ export function skeletonSimilarity(a, b) {
   const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
   for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) dp[i][j] = a[i - 1] === b[j - 1] ? dp[i - 1][j - 1] + 1 : Math.max(dp[i - 1][j], dp[i][j - 1]);
   return dp[m][n] / Math.max(m, n);
-}
-
-// Explicit "Source = עברית" mappings from the project glossary and instructions.
-export function glossaryNameMap(...texts) {
-  const map = new Map();
-  const headRe = /([A-Za-z][A-Za-z0-9' .&/-]{0,60}?)\s*=/g;
-  for (const text of texts) {
-    const src = String(text || "");
-    const heads = [...src.matchAll(headRe)];
-    for (let k = 0; k < heads.length; k++) {
-      const lhs = heads[k][1].replace(/^(?:(?:and|or|also|never|always)\s+)+/i, ""), from = heads[k].index + heads[k][0].length;
-      const lineEnd = src.indexOf("\n", from);
-      const to = Math.min(heads[k + 1]?.index ?? Infinity, lineEnd === -1 ? src.length : lineEnd);
-      const spellings = src.slice(from, to)
-        .replace(/\([^)]*\)|（[^）]*）/g, " ")
-        .split(/\s+(?:or|and|או)\s+|\s*\/\s*|[,;]/i)
-        .map((s) => s.trim().replace(/^[.\s]+|[.\s]+$/g, ""))
-        .filter((s) => /[א-ת]{2}/.test(s) && !/[A-Za-z]/.test(s));
-      if (!spellings.length) continue;
-      const alts = lhs.split("/").map((s) => s.trim().toLowerCase()).filter((s) => /^[a-z][a-z0-9' .&-]{1,60}$/.test(s));
-      for (const alt of alts) {
-        const cur = map.get(alt);
-        map.set(alt, { display: alt, spellings: [...new Set([...(cur?.spellings || []), ...spellings])] });
-      }
-    }
-  }
-  return map;
 }
 
 const sourceMentions = (enLower, alt) => {
