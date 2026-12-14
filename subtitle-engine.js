@@ -524,7 +524,10 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
         stable = stable.replace(/\\fn[^\\{}(),]*|\\fs[+-]?\d+(?:\.\d+)?(?=[\\{}),]|\s|$)/gi, "");
       }
       stable = stable.replace(/\{\s*\}/g, "");
-      body = (mode === "april" ? "" : stable) + assPlainText(fixRtlMarks ? applyRtlBidiMarks(currentText) : currentText, mode === "may");
+      // Keep trailing static emphasis resets on a word-for-word reflow.
+      const wrappedOnly = cue.ass && currentText.replace(/\n/g, ' ') === cue.ass.plain.replace(/\n/g, ' ');
+      const tail = wrappedOnly ? body.match(/(?:\{(?:\\[bius]0)+\})+\s*$/i)?.[0] || '' : '';
+      body = (mode === "april" ? "" : stable) + assPlainText(fixRtlMarks ? applyRtlBidiMarks(currentText) : currentText, mode === "may") + (mode === "april" ? '' : tail);
     } else if (fixRtlMarks && !preserved.has(cue)) {
       body = markAssDialogue(body);
     }
@@ -1062,32 +1065,70 @@ function qaMixedLatin(visible, withoutLiterals) {
 export function qaLineWrap(text) {
   if (/[\r\n\t]|(?:^|\s)[-–—](?:\s|$)/u.test(text) || /^[-–—]/u.test(text)
       || text.trim() !== text || countSubtitleChars(text) <= QA_LINE_LIMIT) return text;
-  let best = text, gap = Infinity;
+  let best = text, score = Infinity;
   for (const match of text.matchAll(/(?<=\S) (?=\S)/gu)) {
     const left = text.slice(0, match.index), right = text.slice(match.index + 1);
     const a = countSubtitleChars(left), b = countSubtitleChars(right);
     // Keep common opening/closing punctuation attached to the adjacent word.
     if (a > QA_LINE_LIMIT || b > QA_LINE_LIMIT || /[(\[{«“]$/u.test(left) || /^[.,!?;:)\]»”]/u.test(right)) continue;
-    if (Math.abs(a - b) < gap) { best = `${left}\n${right}`; gap = Math.abs(a - b); }
+    // Prefer punctuation boundaries, then balance the two lines. Avoid
+    // dangling short words and splitting a phrase at an internal dash.
+    const natural = /[.!?…,:;]$/u.test(left) ? 8 : 0;
+    const dangling = /(?:^| )(?:את|של|עם|על|אל|לא|אם|כי|בלי)$/u.test(left) ? 5 : 0;
+    const value = Math.abs(a - b) + dangling + (Math.min(a, b) < 12 ? 9 : 0) - natural;
+    if (value < score) { best = `${left}\n${right}`; score = value; }
   }
   return best;
 }
 
-function qaTextProposals(cue, index, visible, glyphs, keptRomaji) {
+function qaWidthReason(cue, visible, keptRomaji, scriptHeight) {
   const text = String(cue.text || '');
-  if (keptRomaji || qaProtected(cue) || !isHebrewDialogue(visible)) return [];
+  if (keptRomaji) return 'זו שורת שיר או קריוקי. פיצול עלול לשנות את התצוגה המתוזמנת.';
+  if (!isHebrewDialogue(visible)) return 'הפיצול המוצע מיועד לדיאלוג בעברית. השווה למקור וערוך ידנית במידת הצורך.';
+  if (/[{}<>]|\\[Nnh]/u.test(text)) return 'הטקסט כולל תגי עיצוב או מעברי שורה מפורשים. פצל ידנית כדי לשמור עליהם.';
+  if (cue.ass) {
+    const { karaoke, fx, song, explicit, labelledLane, motion, styleName } = assRomajiEvidence(cue, scriptHeight);
+    const raw = cue.ass.raw || '';
+    const effect = cue.ass.columns?.findIndex((name) => String(name).trim().toLowerCase() === 'effect') ?? -1;
+    const style = styleName.replace(/([a-z])([A-Z])/g, '$1 $2');
+    if (karaoke || fx || song || explicit || labelledLane) return 'זהו עיצוב של שיר או קריוקי. פיצול עלול לשנות את התצוגה המתוזמנת.';
+    if (motion || /\\(?:pos|move|org)\s*\(/i.test(raw) || /(?:^|[^a-z])(?:signs?|title|logo|drawing|overlay|art)(?:$|[^a-z])/i.test(style) ||
+      String(cue.ass.fields?.[effect] || '').trim() || Number(cue.style?.align || 2) > 3 || Number(cue.style?.rotate || 0)) {
+      return 'לכתובית יש מיקום, סיבוב, כותרת או אפקט של ASS. פיצול אוטומטי עלול לשבש את העיצוב.';
+    }
+    const lead = raw.match(/^(?:\{[^}]*\})+/)?.[0] || '';
+    // A named style or a static leading emphasis tag applies to the whole
+    // dialogue and survives ASS regeneration; all other overrides stay locked.
+    const rest = raw.slice(lead.length);
+    const tail = rest.match(/(?:\{(?:\\[bius]0)+\})+\s*$/i)?.[0] || '';
+    const simpleLead = lead.replace(/[{}\s]|\\(?:[bius][01]|fe-1)(?=\\|[}\s]|$)/gi, '');
+    if (simpleLead || /[{}]|\\[nNh]/u.test(rest.slice(0, rest.length - tail.length))) {
+      return 'בשורה המקורית יש עיצוב בתוך הטקסט או מעבר שורה. פצל ידנית כדי לא לשנות אותם.';
+    }
+  }
+  if (/[\r\n\t]|(?:^|\s)[-–—](?:\s|$)/u.test(text) || /^[-–—]/u.test(text)) {
+    return 'יש כבר חלוקה לשורות או לדוברים. פצל ידנית כדי לשמור על המבנה הקיים.';
+  }
+  return '';
+}
+
+function qaTextProposals(cue, index, visible, glyphs, keptRomaji, scriptHeight) {
+  const text = String(cue.text || '');
   const possible = [];
-  // Plain Hebrew only for punctuation; leave links, identifiers, Latin and
-  // formatted text to the editor. Reflow never changes words or punctuation.
-  if (!/[\p{Script=Latin}\p{N}]/u.test(visible)) {
+  if (!keptRomaji && !qaProtected(cue) && isHebrewDialogue(visible) && !/[\p{Script=Latin}\p{N}]/u.test(visible)) {
     const proposed = fixHebrewTypography(text);
     if (proposed !== text && proposed.trim()) possible.push({ kind: 'punctuation', proposed });
   }
+  let widthReason = '';
   if (glyphs.maxLine > QA_LINE_LIMIT) {
-    const proposed = qaLineWrap(text);
-    if (proposed !== text) possible.push({ kind: 'width', proposed });
+    widthReason = qaWidthReason(cue, visible, keptRomaji, scriptHeight);
+    if (!widthReason) {
+      const proposed = qaLineWrap(text);
+      if (proposed !== text) possible.push({ kind: 'width', proposed });
+      else widthReason = `לא נמצא רווח שאפשר לפצל בו לשתי שורות של עד ${QA_LINE_LIMIT} תווים בלי לשנות מילים.`;
+    }
   }
-  return possible.map((p) => ({ ...p, text, cueId: cue.id, index, start: cue.start, oldEnd: cue.end }));
+  return { widthReason, proposals: possible.map((p) => ({ ...p, text, cueId: cue.id, index, start: cue.start, oldEnd: cue.end })) };
 }
 
 export function analyzeSubtitlesQa(cues, { genre = 'natural', scriptHeight, glossary = '' } = {}) {
@@ -1137,7 +1178,8 @@ export function analyzeSubtitlesQa(cues, { genre = 'natural', scriptHeight, glos
     if (!keptRomaji && dur < QA_MIN_DURATION - 1e-9) add('short', `משך קצר מדי (${dur.toFixed(2)} שנ׳)`);
     if (!keptRomaji && dur > QA_MAX_DURATION + 1e-9) add('long', `משך ארוך מדי (${dur.toFixed(1)} שנ׳)`);
     if (!keptRomaji && lines > QA_LINE_COUNT) add('lines', `יותר מ-${QA_LINE_COUNT} שורות (${lines})`);
-    if (!keptRomaji && maxLine > QA_LINE_LIMIT) add('width', `שורה ארוכה מ-${QA_LINE_LIMIT} תווים (${maxLine})`);
+    const textPlan = qaTextProposals(cue, i, visible, glyphs, preservedRomaji.has(cue), scriptHeight);
+    if (!keptRomaji && maxLine > QA_LINE_LIMIT) add('width', `שורה ארוכה מ-${QA_LINE_LIMIT} תווים (${maxLine})`, { manualReason: textPlan.widthReason });
     if (!preservedRomaji.has(cue) && isHebrewDialogue(txt) && fixHebrewTypography(cue.text) !== cue.text) add('punctuation', 'כדאי לבדוק רווחים או מיקום פיסוק');
     if (incoming[i].length) overlaps++;
     for (const { earlier, seconds } of incoming[i]) {
@@ -1145,7 +1187,7 @@ export function analyzeSubtitlesQa(cues, { genre = 'natural', scriptHeight, glos
         withId: sorted[earlier].id, withIndex: earlier, withEnd: sorted[earlier].end, seconds
       });
     }
-    proposals.push(...qaTextProposals(cue, i, visible, glyphs, preservedRomaji.has(cue)));
+    proposals.push(...textPlan.proposals);
     if (findings.length) issues.push({ index: i, cueId: cue.id, start: cue.start, end: cue.end,
       duration: dur, text: txt, original: cue.original || '', cps: Number(cps.toFixed(1)), findings, reasons: findings.map((f) => f.label) });
   });

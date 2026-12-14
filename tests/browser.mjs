@@ -954,7 +954,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.23'),
+        k.endsWith(':v1.8.24'),
       ),
     );
     await cc.unrouteAll();
@@ -966,7 +966,7 @@ async function extras() {
         typeof document.querySelector('#btnOpenAiModal').onclick === 'function',
     );
     await click(pp, 'btnOpenAiModal');
-    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.23/);
+    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.24/);
     console.log(
       'PASS ordinary transparent padding miss, Escape close, installed service worker and offline reload',
     );
@@ -2089,7 +2089,7 @@ async function qaCueEditor() {
       await seek(t);
       await p.locator('#activeSubDisplay [data-visible-cue]').filter({hasText:text}).click();
       assert.equal(await cueText.inputValue(),text);
-      await click(p,'oveQaSummary');
+      if (!(await p.locator('#oveQa').evaluate((n) => n.open))) await click(p,'oveQaSummary');
     };
     const choose = (kind) => p.locator(`[data-ove-qa-kind="${kind}"]`).click();
     const before = p.locator('#oveQaPreview .qa-compare > div').first();
@@ -2111,9 +2111,8 @@ async function qaCueEditor() {
     assert.equal(await cueText.inputValue(),'שלום , מה נשמע ?');
     await click(p,'btnOveCancel');
     await openActual(5.2,long);
-    await choose('width');
-    assert.match(await after.innerText(), /שתי שורות/);
-    await click(p,'btnOveQaApply');
+    assert.match(await p.locator('#oveQaWidth').innerText(), /אחרי.*\d+ \+ \d+/);
+    await click(p,'btnOveQaApplyWidth');
     assert.equal((await cueText.inputValue()).split('\n').length,2);
     await click(p,'btnOveQaUndo');
     assert.equal(await cueText.inputValue(),long);
@@ -2438,6 +2437,80 @@ async function fullBackup() {
   console.log('PASS full backup: encrypted and key-free downloads, no plaintext keys or password, wrong password changes nothing, clean-browser restore of project, archive, settings, fonts and every key per provider, no-password and key-free restore, corrupt file rejected');
 }
 
+async function qaImportedWidths() {
+  const [c,p] = await openContext(true);
+  const short = 'אני נשיאת המועדון, וליאורה גם חברה קבועה בו.';
+  const italic = 'נעמי היא נשיאת המועדון, והיא חברה קבועה אצלנו.';
+  const protectedLine = 'הקרנת הבכורה של הסרט תתקיים מחר אחרי הצהריים.';
+  const fixture = await fs.readFile(path.join(fixtures, 'hits.ass'), 'utf8');
+  const template = fixture.split('[Events]')[0];
+  const input = template + template.match(/^Style: Default,.*$/m)[0].replace('Default', 'English Dialog Legacy') + `
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:04.20,English Dialog Legacy,,0,0,0,,${short}
+Dialogue: 0,0:00:05.00,0:00:08.90,English Dialog Legacy,,0,0,0,,{\\i1}${italic}{\\i0}
+Dialogue: 0,0:00:09.00,0:00:13.00,English Dialog Legacy,,0,0,0,,{\\pos(480,190)}${protectedLine}
+`;
+  const row = (n) => p.locator(`.qa-row[data-qa-start="${n}"]`);
+  const closeQa = () => p.locator('#qaModal [data-close-modal]').first().click();
+  const compare = (host, val) => host.locator('.qa-compare .qa-text').nth(val).textContent();
+  try {
+    await p.locator('#fileInputVideo').setInputFiles(path.join(fixtures, 'test-wide.webm'));
+    await check(p, () => document.querySelector('video').readyState >= 2);
+    await p.locator('#fileInputSubs').setInputFiles({name:'qa-dialogue.ass', mimeType:'text/plain', buffer:Buffer.from(input)});
+    await check(p, () => +document.querySelector('#cueCountBadge').textContent === 3);
+    await p.locator('#quickAssTypography').selectOption('source');
+    await click(p, 'btnOpenQaModal');
+    await p.locator('#qaIssueFilter').selectOption('width');
+    await row(1).locator('summary').click();
+    await row(5).locator('summary').click();
+    await row(9).locator('summary').click();
+    const split = await compare(row(1), 1), splitItalic = await compare(row(5), 1);
+    assert.equal(await compare(row(1), 0), short);
+    assert.equal(split.replace('\n',' '), short);
+    assert.equal(splitItalic.replace('\n',' '), italic);
+    assert.equal(await row(9).locator('[data-qa-apply-width]').count(), 0);
+    assert.match(await row(9).locator('.qa-manual-reason').innerText(), /מיקום/);
+    await row(1).scrollIntoViewIfNeeded();
+    await p.locator('#toastContainer .toast').first().waitFor({state:'hidden', timeout:5500});
+    await shots(p, 'qa-imported-report-before-after');
+    await row(1).locator('[data-qa-apply-width]').click();
+    assert.ok(await row(1).evaluate((n) => n.classList.contains('qa-row-fixed')));
+    await click(p,'btnQaUndoFix');
+    assert.equal(await compare(row(1), 0), short);
+    await row(5).locator('[data-qa-jump]').click();
+    const editor = p.locator('#oveTextInput');
+    const inline = p.locator('#oveQaWidth');
+    assert.equal(await editor.inputValue(), italic);
+    assert.equal(await compare(inline, 1), splitItalic);
+    assert.equal(await p.locator('#oveQa').evaluate((n) => n.open), true);
+    await inline.scrollIntoViewIfNeeded();
+    await shots(p, 'qa-imported-editor-before-after');
+    const beforeTime = await p.locator('#oveTimeRange').textContent();
+    await click(p,'btnOveQaApplyWidth');
+    assert.equal(await editor.inputValue(), splitItalic);
+    assert.equal(await p.locator('#oveTimeRange').textContent(), beforeTime);
+    await click(p,'btnOveQaUndo');
+    assert.equal(await editor.inputValue(), italic);
+    await click(p,'btnOveQaApplyWidth');
+    await click(p, 'btnOveQaReturn');
+    assert.match(await p.locator('#qaResultsLimit').innerText(), /2/);
+    await closeQa();
+    await click(p, 'btnOpenExportModal');
+    await p.locator('#expFixRtlMarks').uncheck();
+    const pending = p.waitForEvent('download');
+    await click(p,'btnExportAss');
+    const exported = await fs.readFile(await (await pending).path(), 'utf8');
+    const event = exported.split(/\r?\n/).find((v) => v.includes('0:00:05.00,0:00:08.90'));
+    assert.ok(event.includes('English Dialog Legacy,,0,0,0,,{\\i1}'), event);
+    assert.ok(event.includes('\\N'), event);
+    assert.ok(event.endsWith('{\\i0}'), event);
+    assert.ok(exported.includes(`{\\pos(480,190)}${protectedLine}`));
+    console.log('PASS inline report/editor QA for ordinary legacy ASS dialogue with a leading italic tag; protected positioned line explains no suggestion; one-click apply, undo and ASS export preserve wording, style and timestamps');
+  } finally { await c.close(); }
+}
+
 async function subtitleAppearance() {
   const [c, p] = await openContext(true);
   const download = async (id, file, timeout = 5000) => {
@@ -2600,7 +2673,7 @@ async function pictureDrag() {
   console.log('PASS direct picture drag: mouse, touch, native fullscreen, both directions, clamp, paused/playing retained, single tap/click, caption and transport still work');
 }
 
-const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qacue,qaall,fullbackup,openrouter,orretry,style,drag').split(
+const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qacue,qaall,fullbackup,openrouter,orretry,style,drag,qawidth').split(
   ',',
 );
 try {
@@ -2618,6 +2691,7 @@ try {
   if (tasksToRun.includes('qa')) await savedQa();
   if (tasksToRun.includes('qafix')) await qaFixes();
   if (tasksToRun.includes('qacue')) await qaCueEditor();
+  if (tasksToRun.includes('qawidth')) await qaImportedWidths();
   if (tasksToRun.includes('qaall')) await qaAll();
   if (tasksToRun.includes('style')) await subtitleAppearance();
   if (tasksToRun.includes('drag')) await pictureDrag();

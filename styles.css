@@ -806,3 +806,9 @@ button.qa-stat:hover { background: rgba(99,102,241,.30); }
 }
 .subtitle-style-hint { flex-basis: 100%; margin: 0; }
 #quickAssTypography { max-width: 100%; }
+
+#oveQaWidth:empty { display: none; }
+.qa-inline-fix { border-color: rgba(129,140,248,.58); background: rgba(99,102,241,.08); }
+.qa-inline-fix > strong { color: #e0e7ff; }
+.qa-inline-fix > p { margin: 0; }
+.qa-findings .qa-manual-reason { color: #fbd3a2; }

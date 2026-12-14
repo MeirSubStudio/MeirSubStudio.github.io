@@ -44,3 +44,25 @@ const assReport = analyzeSubtitlesQa(ass.cues, { scriptHeight: 1080 });
 assert.equal(assReport.overlaps, 1);
 assert.equal(assReport.proposals.length, 0, 'styled/cued ASS and karaoke are not altered');
 console.log('PASS QA detail data, grouping, conservative before/after proposals, content/style/romaji preservation and reading constraints');
+
+const longNamed = 'בבית הספר אני נשיאה, וגם ליאורה חברה קבועה במועדון.';
+const synthetic = parseAssDocument(`[Script Info]\nPlayResY: 1080\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:04.00,English Dialogue Legacy,,0,0,0,,${longNamed}
+Dialogue: 0,0:00:05.00,0:00:09.00,English Dialogue Legacy,,0,0,0,,{\\i1}${longNamed}{\\i0}
+Dialogue: 0,0:00:10.00,0:00:14.00,English Dialogue Legacy,,0,0,0,,{\\pos(480,190)}${longNamed}
+Dialogue: 0,0:00:15.00,0:00:19.00,English Dialogue Legacy,,0,0,0,,בבית הספר {\\i1}אני נשיאה, וגם ליאורה חברה קבועה במועדון.
+Dialogue: 0,0:00:20.00,0:00:24.00,OP Song,,0,0,0,,${longNamed}
+Dialogue: 0,0:00:25.00,0:00:29.00,English Dialogue Legacy,,0,0,0,,{\\k20}${longNamed}
+Dialogue: 0,0:00:30.00,0:00:34.00,English Dialogue Legacy,,0,0,0,Scroll up,${longNamed}
+Dialogue: 0,0:00:35.00,0:00:39.00,English Dialogue Legacy,,0,0,0,,${longNamed}\\Nשורה שנייה
+Dialogue: 0,0:00:40.00,0:00:44.00,English Dialogue Legacy,,0,0,0,,${longNamed} ${longNamed}
+`);
+const inspected = analyzeSubtitlesQa(synthetic.cues, { scriptHeight: 1080 });
+assert.deepEqual(inspected.proposals.map((p) => p.index), [0,1]);
+assert.equal(inspected.proposals[0].proposed, 'בבית הספר אני נשיאה,\nוגם ליאורה חברה קבועה במועדון.');
+for (const p of inspected.proposals) {
+  assert.equal(p.proposed.replace('\n',' '), p.text);
+  assert.ok(p.proposed.split('\n').every((part) => countSubtitleChars(part) <= 42));
+}
+assert.equal(inspected.issues.slice(2).filter((iss) => iss.findings.some((f) => f.kind === 'width' && f.manualReason)).length, 7);
+console.log('PASS named ASS dialogue and whole-line italic wrapping; direct reasons for positioned, inline, lyric, karaoke, effect, already wrapped and too-long cues');

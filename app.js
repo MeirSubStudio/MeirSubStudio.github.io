@@ -3,10 +3,10 @@ import {
   readSubtitleFileSmart, parseSubtitleText, createEmptyCue,
   fixHebrewTypography, smartWrapHebrew,
   exportToSrt, exportToAss, exportToVtt, customSubtitleStyle, usesCustomSubtitleStyle,
-  analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit,
+  analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit, countSubtitleChars,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, QA_LINE_LIMIT, QA_MIN_DURATION, QA_MAX_DURATION, QA_MAX_AUTO_OVERLAP, qaLineWrap
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.23";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.24";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -848,7 +848,7 @@ function openOnVideoEditor(cueId = null) {
   $('oveQa').open = qaEditorReturn !== null;
   $('oveQaTimes').open = false;
   $('btnOveQaReturn').hidden = qaEditorReturn === null;
-  renderOveQa({ resetTimes: true });
+  renderOveQa({ resetTimes: true, openForWidth: true });
   fillOveOnceModels();
   $("onVideoEditor").classList.remove("hidden");
   $("onVideoEditor").scrollTop = 0;
@@ -2182,6 +2182,14 @@ function restoreQaPosition() {
 function qaReadingAdvice(f) {
   return f.kind === 'speed' ? ` לפי אורך הטקסט הנוכחי, יעד הקריאה דורש כ-${f.suggestedDuration} שניות. זה אומדן בלבד, לא הצעת תזמון אוטומטית.` : '';
 }
+function qaWidthComparison(p) {
+  const count = (text) => text.split('\n').map(countSubtitleChars).join(' + ');
+  return `<p class="small-note muted">מחליף רווח אחד במעבר שורה. כל המילים, סימני הפיסוק והזמנים נשארים ללא שינוי.</p>
+    <div class="qa-compare">
+      <div><strong>לפני · <bdi dir="ltr">${count(p.text)}</bdi> תווים</strong>${qaTextBlock(p.text)}</div>
+      <div><strong>אחרי · <bdi dir="ltr">${count(p.proposed)}</bdi> תווים</strong>${qaTextBlock(p.proposed)}</div>
+    </div>`;
+}
 function qaProposalComparison(p) {
   const timing = (end) => `<bdi class="qa-clock">${formatSrtTime(p.start)} → ${formatSrtTime(end)}</bdi>`;
   const change = (text) => qaTextBlock(text) + (p.kind === 'width' ? `<div class="qa-line-count small-note">${text.split('\n').length === 1 ? 'שורה אחת' : 'שתי שורות'}</div>` : '');
@@ -2263,7 +2271,7 @@ function queueOveQa() {
   clearTimeout(oveQaTimer);
   oveQaTimer = setTimeout(() => renderOveQa(), 140);
 }
-function renderOveQa({ resetTimes = false } = {}) {
+function renderOveQa({ resetTimes = false, openForWidth = false } = {}) {
   clearTimeout(oveQaTimer);
   const cue = state.cues.find((c) => c.id === state.editingCueId);
   if (!cue) return;
@@ -2275,11 +2283,17 @@ function renderOveQa({ resetTimes = false } = {}) {
       withIndex: issue.index, label: `חפיפת זמן באותו אזור עם שורה #${issue.index + 1} (${f.seconds.toFixed(2)} שנ׳)` });
   }
   const owned = proposals.filter((p) => p.cueId === cue.id);
+  const width = owned.find((p) => p.kind === 'width');
+  if (width && openForWidth) $('oveQa').open = true;
   const hasUndo = oveQaUndo.length && qaSameFields(qaFieldSnapshot(cue, oveQaUndo.at(-1).fields), oveQaUndo.at(-1).after);
   $('oveQaSummary').textContent = `בקרת איכות לכתובית · ${findings.length ? `${findings.length} ${findings.length === 1 ? 'הערה' : 'הערות'}` : 'אין הערות'}`;
-  $('oveQaFindings').innerHTML = findings.map((f) => `<li><strong>${escapeHtml(f.label)}</strong><p>${qaKinds[f.kind][1]}${qaReadingAdvice(f)}</p>${f.kind === 'overlap' ? `<button type="button" class="btn btn-xs btn-glass" data-ove-qa-related="${qaAttrs(f.withId)}">עבור לכתובית #${f.withIndex + 1} (העריכה כאן תישאר בטיוטה)</button>` : ''}</li>`).join('');
+  $('oveQaFindings').innerHTML = findings.map((f) => `<li><strong>${escapeHtml(f.label)}</strong><p>${qaKinds[f.kind][1]}${qaReadingAdvice(f)}</p>${f.manualReason ? `<p class="qa-manual-reason">למה אין הצעה: ${escapeHtml(f.manualReason)}</p>` : ''}${f.kind === 'overlap' ? `<button type="button" class="btn btn-xs btn-glass" data-ove-qa-related="${qaAttrs(f.withId)}">עבור לכתובית #${f.withIndex + 1} (העריכה כאן תישאר בטיוטה)</button>` : ''}</li>`).join('');
   $('oveQaManual').hidden = !findings.length || findings.every((f) => owned.some((p) => p.kind === f.kind));
-  $('oveQaActions').innerHTML = owned.map((p) => `<button type="button" class="btn btn-xs btn-primary" data-ove-qa-kind="${p.kind}">תצוגה מקדימה: ${qaSpecs[p.kind][0]}</button>`).join('');
+  $('oveQaWidth').innerHTML = width ? `<div class="qa-fix-row qa-inline-fix"><strong>תיקון מוצע: שבירת שורה</strong>${qaWidthComparison(width)}
+    <div class="btn-row"><button type="button" class="btn btn-xs btn-primary" id="btnOveQaApplyWidth">החל פיצול בטיוטה</button></div>
+    <p class="small-note muted">השינוי יישמר רק כשתשמור את הכתובית. אפשר לבטל או להמשיך לערוך.</p></div>` : '';
+  if (width) $('btnOveQaApplyWidth').onclick = () => applyOveQaProposal(width);
+  $('oveQaActions').innerHTML = owned.filter((p) => p.kind !== 'width').map((p) => `<button type="button" class="btn btn-xs btn-primary" data-ove-qa-kind="${p.kind}">תצוגה מקדימה: ${qaSpecs[p.kind][0]}</button>`).join('');
   $('btnOveQaUndo').hidden = !hasUndo;
   const rs = qaRestoreStatus(cue);
   $('oveQaRestore').hidden = !rs.ok.length && !rs.stale.length;
@@ -2311,6 +2325,15 @@ function previewOveQa(kind) {
     <div class="btn-row"><button id="btnOveQaApply" type="button" class="btn btn-xs btn-primary">החל בטיוטה</button><button id="btnOveQaCancel" type="button" class="btn btn-xs btn-glass">סגור תצוגה בלי שינוי</button></div></div>`;
   host.hidden = false;
   $('btnOveQaApply').focus();
+}
+function applyOveQaProposal(proposal) {
+  const cue = state.cues.find((c) => c.id === state.editingCueId);
+  if (!cue || !oveQaReport().proposals.some((p) => qaFixSignature(p) === qaFixSignature(proposal))) {
+    renderOveQa();
+    return oveQaNotice('הכתובית השתנתה. בדוק שוב את ההצעה לפני ההחלה.', 'info');
+  }
+  if (proposal.kind === 'overlap') changeOveQa(cue, qaTimeFields, () => { const b = qaGroupValues(cue, 'time'); cue.end = proposal.newEnd; recordQaRestore(cue, 'time', b, 'overlap'); });
+  else changeOveQa(cue, qaTextFields, () => { const b = qaGroupValues(cue, 'text'); setManualCueText(cue, proposal.proposed); recordQaRestore(cue, 'text', b, proposal.kind); });
 }
 function changeOveQa(cue, fields, change) {
   if (state.aiAbortCtrl || state.singleAiController) return oveQaNotice('המתן לסיום התרגום או עצור אותו לפני החלת התיקון.', 'info');
@@ -2486,6 +2509,7 @@ function renderQaResults() {
   }
   const issueRowHtml = (iss) => {
     const sid = qaAttrs(iss.cueId), relevant = proposals.get(iss.cueId) || [];
+    const width = relevant.find((p) => p.kind === "width");
     const needsTiming = relevant.some((p) => p.kind === 'overlap') || iss.findings.some((f) => ['overlap','speed','short','long'].includes(f.kind));
     return `<details class="qa-row" data-qa-key="${sid}" data-qa-start="${iss.start}"${qaState.expanded.has(iss.cueId) ? ' open' : ''}>
       <summary><span class="qa-copy"><strong>#${iss.index + 1} <bdi>${formatSrtTime(iss.start)}</bdi></strong>
@@ -2498,10 +2522,12 @@ function renderQaResults() {
         <ul class="qa-findings">${iss.findings.map((f) => {
           const extra = qaReadingAdvice(f);
           const related = f.kind === 'overlap' ? ` <button type="button" class="btn btn-xs btn-glass" data-qa-time="${qaAttrs(f.withId)}">פתח זמנים של #${f.withIndex + 1}</button>` : '';
-          return `<li><strong>${escapeHtml(f.label)}</strong><p>${qaKinds[f.kind][1]}${extra}</p>${related}</li>`;
+          return `<li><strong>${escapeHtml(f.label)}</strong><p>${qaKinds[f.kind][1]}${extra}</p>${f.manualReason ? `<p class="qa-manual-reason">למה אין הצעה: ${escapeHtml(f.manualReason)}</p>` : ''}${related}</li>`;
         }).join('')}</ul>
+        ${width ? `<div class="qa-fix-row qa-inline-fix"><strong>תיקון מוצע: שבירת שורה</strong>${qaWidthComparison(width)}
+          <div class="btn-row"><button type="button" class="btn btn-xs btn-primary" data-qa-apply-width="${sid}">החל פיצול בכתובית #${width.index + 1}</button></div></div>` : ''}
         <div class="btn-row">
-          ${relevant.map((p) => `<button type="button" class="btn btn-xs btn-primary" data-qa-proposal="${p.kind}" data-qa-proposal-index="${p.index}">תצוגה מקדימה: ${qaSpecs[p.kind][0]}${p.kind === 'overlap' ? ` של #${p.index + 1}` : ''}</button>`).join('')}
+          ${relevant.filter((p) => p.kind !== 'width').map((p) => `<button type="button" class="btn btn-xs btn-primary" data-qa-proposal="${p.kind}" data-qa-proposal-index="${p.index}">תצוגה מקדימה: ${qaSpecs[p.kind][0]}${p.kind === 'overlap' ? ` של #${p.index + 1}` : ''}</button>`).join('')}
           <button type="button" class="btn btn-xs btn-glass" data-qa-jump="${sid}">פתח בעורך על הווידאו</button>
           ${needsTiming ? `<button type="button" class="btn btn-xs btn-glass" data-qa-time="${sid}">פתח זמנים של #${iss.index + 1}</button>` : ''}
         </div>
@@ -2526,7 +2552,12 @@ function renderQaResults() {
   $('qaIssueList').onclick = (event) => {
     const btn = event.target.closest('button');
     if (!btn) return;
-    if (btn.dataset.qaProposal) showQaPreview(btn.dataset.qaProposal, Number(btn.dataset.qaProposalIndex), btn);
+    if (btn.dataset.qaApplyWidth) {
+      const proposal = qaState.report.proposals.find((p) => p.kind === 'width' && p.cueId === btn.dataset.qaApplyWidth);
+      if (!proposal) return;
+      rememberQaPosition();
+      applyQaChosen([proposal]);
+    } else if (btn.dataset.qaProposal) showQaPreview(btn.dataset.qaProposal, Number(btn.dataset.qaProposalIndex), btn);
     else if (btn.dataset.qaJump) jumpFromQa(btn.dataset.qaJump, false);
     else if (btn.dataset.qaTime) jumpFromQa(btn.dataset.qaTime, true);
     else if (btn.dataset.qaFixedJump) jumpFromQa(btn.dataset.qaFixedJump, true);
@@ -2633,6 +2664,10 @@ function applyQaPreview() {
   if (state.aiAbortCtrl || state.singleAiController) return setQaNotice('המתן לסיום התרגום או עצור אותו לפני החלת התיקון.', 'info');
   const chosen = [...draft.choices].map((i) => draft.proposals[i]);
   if (draft.kind === 'all') return applyQaAll(chosen, draft.proposals.deferred);
+  applyQaChosen(chosen);
+}
+function applyQaChosen(chosen) {
+  if (state.aiAbortCtrl || state.singleAiController) return setQaNotice('המתן לסיום התרגום או עצור אותו לפני החלת התיקון.', 'info');
   // Recompute against committed cues. If anything selected changed, require a fresh preview, not a partial apply.
   const now = new Set(analyzeSubtitlesQa(committedCues(), getQaOptions()).proposals.map(qaFixSignature));
   if (chosen.some((p) => !now.has(qaFixSignature(p)) || state.editingCueId === p.cueId || state.editorDrafts.has(p.cueId))) {
@@ -3252,10 +3287,7 @@ function bindEvents() {
       $('oveQaActions').querySelector(`[data-ove-qa-kind="${kind}"]`)?.focus({ preventScroll: true });
     }
     if (event.target.id !== 'btnOveQaApply' || !oveQaDraft) return;
-    const cue = getEditingCue(), proposal = oveQaDraft;
-    if (!cue || !oveQaReport().proposals.some((p) => qaFixSignature(p) === qaFixSignature(proposal))) return renderOveQa();
-    if (proposal.kind === 'overlap') changeOveQa(cue, qaTimeFields, () => { const b = qaGroupValues(cue, 'time'); cue.end = proposal.newEnd; recordQaRestore(cue, 'time', b, 'overlap'); });
-    else changeOveQa(cue, qaTextFields, () => { const b = qaGroupValues(cue, 'text'); setManualCueText(cue, proposal.proposed); recordQaRestore(cue, 'text', b, proposal.kind); });
+    applyOveQaProposal(oveQaDraft);
   };
   $('btnOveQaRestore').onclick = () => {
     const cue = getEditingCue();
@@ -3382,6 +3414,7 @@ function bindEvents() {
     if (!cue) return;
     cue.style.rotate = Number(e.target.value) || 0;
     $("oveRotateVal").textContent = `${cue.style.rotate}°`;
+    queueOveQa();
     renderActiveSubtitleOnVideo();
   };
 
@@ -3397,6 +3430,7 @@ function bindEvents() {
     if (!cue) return;
     cue.style = { bold: false, italic: false, underline: false, color: "", rotate: 0, align: 2 };
     syncOveStyleControls(cue.style);
+    queueOveQa();
     renderActiveSubtitleOnVideo();
   };
 
@@ -4366,7 +4400,7 @@ function bindEvents() {
       const archives = (await listProjectArchives().catch(() => [])).filter((row) => row?.snapshot && typeof row.id === "string")
         .map((row) => ({ id: row.id, name: row.name || "", cueCount: row.cueCount || 0, updatedAt: row.updatedAt || "", snapshot: projectBackupObject(row.snapshot) }));
       const backup = buildFullBackup({ project: projectBackupObject(buildSessionSnapshot()), settings: { ai, ass: { typography, legacyRtl }, player },
-        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.23" });
+        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.24" });
       const textOut = JSON.stringify(backup);
       assertNoPlainSecrets(textOut, Object.values(keys).flat());
       if (textOut.length > SITE_BACKUP_LIMIT) throw new BackupError("הגיבוי גדול מהמגבלה (192 MB). ייצא את הפרויקט והארכיון בנפרד.");
