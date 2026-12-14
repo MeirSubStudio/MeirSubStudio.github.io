@@ -421,6 +421,95 @@ export function usesCustomSubtitleStyle(cue, scriptHeight, preserved) {
     !/\{[^}]*\\(?:p[1-9]|pos\s*\(|move\s*\(|org\s*\(|i?clip\s*\(|t\s*\(|fad(?:e)?\s*\(|(?:alpha|[1-4]a)\s*&H)/i.test(raw);
 }
 
+// The manual controls support static dialogue and positioned static captions.
+// Motion, karaoke, animated/clip effects and vector drawings stay untouched.
+export function canEditCueAppearance(cue) {
+  const raw = cue?.ass?.raw || '';
+  if (!String(cue?.text ?? cue?.original ?? '').trim()) return false;
+  if (!cue.ass) return true;
+  const effect = cue.ass.fields[cue.ass.columns.findIndex((key) => key.toLowerCase() === 'effect')];
+  const tags = [...raw.matchAll(/\{([^}]*)\}/g)].map((m) => m[1]).join('\\');
+  return !String(effect ?? '').trim() && !isPreservedRomaji(cue) &&
+    !/\\(?:k[oft]?\s*\d|p[1-9]|move\s*\(|org\s*\(|i?clip\s*\(|t\s*\(|fad(?:e)?\s*\(|r[^\\]*|(?:alpha|[1-4]a)\s*&H)/i.test(tags);
+}
+export function manualCuePosition(cue) {
+  const p = cue?.position;
+  return p && Number.isFinite(p.x) && Number.isFinite(p.y) && p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1
+    && Number.isInteger(p.align) && p.align >= 1 && p.align <= 9 ? p : null;
+}
+export function originalCuePosition(cue, {width, height}) {
+  const raw = cue?.ass?.raw || '';
+  const first = raw.match(/^\s*(?:\{[^}]*\})+/)?.[0];
+  const pos = first?.match(/\\pos\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)/i);
+  if (!pos) return null;
+  return { x: Number(pos[1]) / width, y: Number(pos[2]) / height, align: cue.style?.align || 2 };
+}
+export function assPositionResolution(doc) {
+  const height = Number(doc?.playResY) || 1080;
+  const width = Number(doc?.header.match(/^PlayResX:\s*(\d+)/im)?.[1]) || (doc ? height * 4 / 3 : 1920);
+  return { width, height };
+}
+function withCuePosition(body, cue, doc, legacy = false) {
+  const p = manualCuePosition(cue);
+  if (!p || !canEditCueAppearance(cue)) return body;
+  const { width, height } = assPositionResolution(doc);
+  const align = legacy ? `\\a${Object.keys(SSA_ALIGN).find((a) => SSA_ALIGN[a] === p.align) || 2}` : `\\an${p.align}`;
+  const clean = body.replace(/\{([^}]*)\}/g, (_, block) => {
+    const tags = block.replace(/\\pos\s*\([^)]*\)|\\(?:an[1-9]|a\d{1,2})(?=[\\\s]|$)/gi, "");
+    return tags.trim() ? `{${tags}}` : "";
+  });
+  return `{${align}\\pos(${Math.round(p.x * width * 100) / 100},${Math.round(p.y * height * 100) / 100})}${clean}`;
+}
+
+export function manualCueBackground(cue) {
+  const bg = cue?.background;
+  return bg && (bg.mode === 'off' || bg.mode === 'box' && /^#[\da-f]{6}$/i.test(bg.color || '')) ? bg : null;
+}
+
+// Duplicate the effective ASS style, rather than recreating font settings or
+// mutating the source style shared by other captions.
+function cueBackgroundStyles(header, legacy) {
+  const defaults = legacy ? SSA_STYLE_COLUMNS : ASS_STYLE_COLUMNS;
+  const section = /^\[V4\+? Styles\][\s\S]*?(?=^\[|(?![\s\S]))/im;
+  const block = header.match(section)?.[0] || '';
+  const formats = [], styles = new Map(), variants = new Map(), extra = [];
+  let cols = defaults;
+  for (const line of block.split(/\r?\n/)) {
+    if (/^Format:/i.test(line)) { cols = line.slice(7).trim().split(',').map((k) => k.trim()); formats.push(cols); }
+    if (!/^Style:/i.test(line)) continue;
+    const values = line.slice(6).trim().split(',');
+    const style = Object.fromEntries(cols.map((k,i) => [k.toLowerCase(), values[i]?.trim()]));
+    if (style.name) styles.set(style.name.toLowerCase(), style);
+  }
+  return {
+    variant(base, cue, body) {
+      const bg = manualCueBackground(cue);
+      if (!bg || !canEditCueAppearance(cue) || !block) return { style: base, body };
+      const style = styles.get(String(base || '').toLowerCase()) || styles.get('default') || styles.values().next().value;
+      if (!style) return { style: base, body };
+      const key = `${style.name}:${bg.mode}:${bg.color || ''}`;
+      if (!variants.has(key)) {
+        let name = `SubStudio_Box_${variants.size + 1}`;
+        while (styles.has(name.toLowerCase())) name += '_';
+        const raw = bg.mode === 'box' ? hexToAssColor(bg.color, '66') : style.outlinecolour || style.tertiarycolour || '&H00000000';
+        const color = legacy && raw.startsWith('&H') ? String(parseInt(raw.slice(-6),16)) : raw;
+        const fixed = { ...style, name, borderstyle: bg.mode === 'box' ? 3 : 1, outline: bg.mode === 'box' ? Math.max(Number(style.outline) || 0, 1.5) : style.outline,
+          outlinecolour: color, tertiarycolour: color };
+        const format = formats.at(-1) || defaults;
+        extra.push(`Style: ${format.map((k) => fixed[k.toLowerCase()] ?? 0).join(',')}`);
+        variants.set(key, name);
+      }
+      // The cue-level box color takes priority over inline outline color.
+      const clean = bg.mode === 'box' ? body.replace(/\{([^}]*)\}/g, (_, b) => {
+        const tags = b.replace(/\\3c(?:\s*&H[\da-f]+&?)?(?=[\\\s]|$)/gi, '');
+        return tags.trim() ? `{${tags}}` : '';
+      }) : body;
+      return { style: variants.get(key), body: clean };
+    },
+    apply: (value) => extra.length ? value.replace(section, (current) => `${current.trimEnd()}\n${extra.join('\n')}\n\n`) : value
+  };
+}
+
 function insertCustomAssStyle(header, name, custom, legacy) {
   const defaults = legacy ? SSA_STYLE_COLUMNS : ASS_STYLE_COLUMNS;
   const color = (v, alpha) => hexToAssColor(v, alpha);
@@ -446,6 +535,7 @@ function insertCustomAssStyle(header, name, custom, legacy) {
 function removeSourceAppearance(body) {
   return body.replace(/\{([^}]*)\}/g, (_, block) => {
     const tags = block.replace(/\\(?:fn|r)[^\\{}]*/gi, "")
+      .replace(/\\(?:an[1-9]|a(?:10|11|[1-9]))(?=[\\\s]|$)/gi, "")
       .replace(/\\(?:fs|fscx|fscy|fsp|[xy]?bord|[xy]?shad|b|i|u)\s*[+-]?(?:\d*\.)?\d*/gi,
         (tag, offset, src) => /[A-Za-z]/.test(src[offset + tag.length] || "") ? tag : "")
       .replace(/\\(?:[1-4]?c|[1-4]a|alpha)(?:\s*&H[\da-f]+&?)?(?=[\\\s]|$)/gi, "");
@@ -499,6 +589,7 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
     header = insertCustomAssStyle(header, customName, custom, legacy);
   }
   const layout = cleanRomaji ? layoutUpperRomaji(doc, preserved, mode) : new Map();
+  const backgrounds = cueBackgroundStyles(header, legacy);
   const events = cues.slice().sort((a, b) => (a.ass?.order ?? 1e9) - (b.ass?.order ?? 1e9) || a.start - b.start).map((cue) => {
     const st = cue.style || {}, base = cue.ass?.style || {};
     const currentText = String(cue.text ?? cue.original ?? "");
@@ -548,6 +639,7 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
         /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(currentText) || /\{[^}]*\\p[1-9]\d*[^}]*\}/i.test(body));
       if (!keepFont) body = applyPreviewFont(body, previewFont);
     }
+    body = withCuePosition(body, cue, doc, legacy);
     const preserveStart = original.start && parseTimeToSec(original.start) === cue.start;
     const preserveEnd = original.end && parseTimeToSec(original.end) === cue.end;
     const row = { ...original, start: preserveStart ? original.start : formatAssTime(cue.start), end: preserveEnd ? original.end : formatAssTime(cue.end), text: body };
@@ -557,7 +649,7 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
     else if (alias) row.style = "Default";
     const prefix = cue.ass?.prefix;
     const matchingCols = cue.ass?.columns?.length === columns.length && cue.ass.columns.every((k, i) => k.toLowerCase() === columns[i].toLowerCase());
-    if (!previewIds && !customCue && !sourceFx && !alias && preserveStart && preserveEnd && matchingCols && typeof prefix === "string" && /^\s*Dialogue:/i.test(prefix)
+    if (!previewIds && !customCue && !manualCueBackground(cue) && !sourceFx && !alias && preserveStart && preserveEnd && matchingCols && typeof prefix === "string" && /^\s*Dialogue:/i.test(prefix)
         && !/[\r\n]/.test(prefix) && prefix.endsWith(",")) {
       const fields = splitAssFields(prefix.trimStart().replace(/^Dialogue:\s*/i, ""), columns.length);
       if (fields && fields.slice(0,-1).every((v,i) => v === cue.ass.fields[i])) return `${layoutCue?.duplicate ? prefix.replace(/Dialogue:/i, "Comment:") : prefix}${body}`;
@@ -567,10 +659,12 @@ export function exportAssDocument(doc, cues, globalStyle = {}, { fixRtlMarks = f
       Object.assign(row, { style: customName, marginl: "0", marginr: "0", marginv: "0" });
       if (legacy && custom.underline) row.text = `{\\u1}${row.text}`;
     }
+    const decorated = backgrounds.variant(row.style, cue, row.text);
+    row.style = decorated.style; row.text = decorated.body;
     if (previewIds) row.name = row.actor = /\S/u.test(currentText) ? previewIds.get(cue) || 0 : 0;
     return `${layoutCue?.duplicate ? "Comment" : "Dialogue"}: ${columns.map((key) => row[key.toLowerCase()] ?? "").join(",")}`;
   });
-  return `${header.trimEnd()}\n\n[Events]\nFormat: ${columns.join(", ")}\n${events.join("\n")}\n`;
+  return `${backgrounds.apply(header).trimEnd()}\n\n[Events]\nFormat: ${columns.join(", ")}\n${events.join("\n")}\n`;
 }
 
 export function isIntentionalOverlap(a, b) {
@@ -582,6 +676,8 @@ export function isIntentionalOverlap(a, b) {
 // קבוצת מיקום ויזואלית לזיהוי חפיפות אמיתיות: תחתון / אמצע / עליון לפי יישור ASS (1-9).
 // כתוביות שמוצגות באזורים שונים של המסך (למשל שורה עליונה מול שורה תחתונה) אינן מתנגשות.
 export function subtitlePositionGroup(cue) {
+  const manual = manualCuePosition(cue);
+  if (manual) return manual.y < .33 ? "top" : manual.y < .67 ? "middle" : "bottom";
   const align = Math.min(9, Math.max(1, Number(cue?.style?.align) || 2));
   return align <= 3 ? "bottom" : align <= 6 ? "middle" : "top";
 }
@@ -988,6 +1084,8 @@ export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRt
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
   ];
 
+  const finalHeader = applyAssTypography(header.join("\n"), mode, ASS_STYLE_COLUMNS);
+  const backgrounds = cueBackgroundStyles(finalHeader, false);
   const lines = cues
     .slice()
     .sort((a, b) => a.start - b.start)
@@ -1014,10 +1112,11 @@ export function exportToAss(cues, globalStyle = {}, { useOriginal = false, fixRt
       const assText = !useOriginal && legacyRtl ? legacyVisualAssText(`${prefix}${plain}`) : `${prefix}${plain}`;
       const name = previewIds ? (/\S/u.test(raw || "") ? previewIds.get(cue) || 0 : 0) : "";
       const body = previewIds && previewFont && !custom && !isPreservedRomaji(cue) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(raw || "") ? applyPreviewFont(assText, previewFont) : assText;
-      return `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},Default,${name},0,0,0,,${body}`;
+      const final = useOriginal ? { style: "Default", body } : backgrounds.variant("Default", cue, withCuePosition(body, cue));
+      return `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},${final.style},${name},0,0,0,,${final.body}`;
     });
 
-  return "\uFEFF" + [applyAssTypography(header.join("\n"), mode, ASS_STYLE_COLUMNS), ...lines].join("\n").replace(/\n/g, "\r\n") + "\r\n";
+  return "\uFEFF" + [backgrounds.apply(finalHeader), ...lines].join("\n").replace(/\n/g, "\r\n") + "\r\n";
 }
 
 // Inspect visible text, never mutate the subtitle or its ASS/HTML styling.
@@ -1227,7 +1326,7 @@ function parseTrackEntries(u8, start, end) {
     const entryEnd = Math.min(end, p + sz.val);
 
     if (id.val === 0xAE) { // TrackEntry
-      const tr = { number: tracks.length + 1, type: 0, lang: "und", name: "", codec: "", isDefault: true };
+      const tr = { number: tracks.length + 1, type: 0, lang: "und", name: "", codec: "", isDefault: true, isForced: false };
       let ep = p;
       while (ep < entryEnd) {
         const cid = readVint(u8, ep, true);
@@ -1246,6 +1345,7 @@ function parseTrackEntries(u8, start, end) {
         if (cid.val === 0xD7) tr.number = readUint();
         else if (cid.val === 0x83) tr.type = readUint(); // 1=video, 2=audio, 17=subtitle
         else if (cid.val === 0x88) tr.isDefault = readUint() !== 0;
+        else if (cid.val === 0x55AA) tr.isForced = readUint() !== 0;
         else if (cid.val === 0x22B59C) tr.lang = dec.decode(u8.subarray(ep, cEnd)).replace(/\0/g, "").trim() || tr.lang;
         else if (cid.val === 0x22B59D) tr.langIetf = dec.decode(u8.subarray(ep, cEnd)).replace(/\0/g, "").trim();
         else if (cid.val === 0x536E) tr.name = dec.decode(u8.subarray(ep, cEnd)).replace(/\0/g, "").trim();

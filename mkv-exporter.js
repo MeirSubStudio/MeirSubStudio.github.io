@@ -100,7 +100,7 @@ export async function probeMediaTracks(file, signal) {
     return (meta.streams || []).filter((s) => kind[s.codec_type]).map((s, i) => ({
       number: i + 1, type: kind[s.codec_type], codec: s.codec_name || "",
       lang: s.tags?.language || "und", name: s.tags?.title || "",
-      isDefault: Boolean(s.disposition?.default)
+      isDefault: Boolean(s.disposition?.default), isForced: Boolean(s.disposition?.forced)
     }));
   }, signal);
 }
@@ -137,8 +137,8 @@ export async function extractEmbeddedSubtitle(file, subIndex, onProgress, signal
     if (!ass && !/^(subrip|mov_text|webvtt|text)$/.test(stream.codec_name)) {
       throw new Error("הרצועה אינה כתובית טקסט נתמכת. כתוביות תמונה, כגון PGS, אינן ניתנות לעריכה כאן.");
     }
-    const ext = ass ? "ass" : "srt";
-    await execChecked(ff, ["-i", input, "-map", `0:s:${subIndex}`, "-c:s", ass ? "copy" : "srt",
+    const ext = ass ? "ass" : stream.codec_name === "webvtt" ? "vtt" : "srt";
+    await execChecked(ff, ["-i", input, "-map", `0:s:${subIndex}`, "-c:s", ass || ext === "vtt" ? "copy" : "srt",
       "-fs", "16000000", `/subtitle.${ext}`], "לא ניתן לחלץ את הכתובית מקובץ הווידאו.");
     const data = await ff.readFile(`/subtitle.${ext}`);
     if (!data.byteLength || data.byteLength >= 15900000) throw new Error("הכתובית ריקה או גדולה מדי לחילוץ בטוח בדפדפן.");
@@ -150,15 +150,18 @@ export async function extractEmbeddedSubtitle(file, subIndex, onProgress, signal
         if (!Number.isSafeInteger(size) || size <= 0 || size > 6_000_000 || totalFontBytes + size > 16_000_000) continue;
         const dest = `/embedded-font-${fonts.length}`;
         const ret = await ff.exec([`-dump_attachment:${track.index}`, dest, "-i", input, "-map", "0:v:0", "-frames:v", "0", "-c", "copy", "-f", "null", "-"], 15000);
+        // Attachment extraction is optional; never lose the subtitle if a font is malformed.
         if (ret === 0) {
-          const font = await ff.readFile(dest);
-          totalFontBytes += font.byteLength;
-          fonts.push(font);
-          await ff.deleteFile(dest);
+          const font = await ff.readFile(dest).catch(() => null);
+          if (font?.byteLength && font.byteLength === size) {
+            totalFontBytes += font.byteLength;
+            fonts.push(font);
+          }
+          await ff.deleteFile(dest).catch(() => {});
         }
       }
     }
-    return { file: new File([data], `${file.name.replace(/\.[^.]+$/, "")} - ${stream.tags?.language || subIndex + 1}.${ext}`, { type: "text/plain" }), fonts };
+    return { file: new File([data], `${file.name.replace(/\.[^.]+$/, "")} - ${subIndex + 1}${/^[a-z0-9-]{2,24}$/i.test(stream.tags?.language || "") ? ` ${stream.tags.language}` : ""}.${ext}`, { type: "text/plain" }), fonts };
   }, signal);
 }
 

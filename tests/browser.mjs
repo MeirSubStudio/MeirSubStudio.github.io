@@ -933,6 +933,8 @@ async function extras() {
   try {
     await prepare(pp, 'srt');
     await pp.locator('#globalBgBoxCheck').uncheck();
+    // Use the DOM fallback for this specific transparent padding test. Style edits now activate ASS.
+    await pp.locator('#quickAssTypography').selectOption('source');
     await full(pp);
     const pt = await pp
       .getByRole('button', { name: /First ordinary cue/ })
@@ -954,7 +956,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.24'),
+        k.endsWith(':v1.8.26'),
       ),
     );
     await cc.unrouteAll();
@@ -966,7 +968,7 @@ async function extras() {
         typeof document.querySelector('#btnOpenAiModal').onclick === 'function',
     );
     await click(pp, 'btnOpenAiModal');
-    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.24/);
+    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.26/);
     console.log(
       'PASS ordinary transparent padding miss, Escape close, installed service worker and offline reload',
     );
@@ -1862,6 +1864,7 @@ async function fullscreenCursor(mode) {
     await p.mouse.up();
     assert.equal(await activeText(p), 'Second ordinary cue');
     await p.locator('#editorPlayback summary').click();
+    await p.locator('#playerVolume').scrollIntoViewIfNeeded();
     const vol = await p.locator('#playerVolume').boundingBox();
     const vx = Math.round(vol.x + vol.width / 2), vy = Math.round(vol.y + vol.height / 2);
     await p.mouse.move(vx, vy);
@@ -2194,7 +2197,8 @@ async function qaCueEditor() {
     await choose('punctuation');
     await click(p,'btnOveQaApply');
     await click(p,'btnOveQaReturn');
-    assert.equal(await rowAt(330).count(),0);
+    assert.equal(await rowAt(330).count(),1);
+    assert.match(await rowAt(330).getAttribute('class'), /qa-row-fixed/);
     await staysNear(333);
     await shots(p,'qa-position-after-editor');
     await click(p,'btnQaUndoFix');
@@ -2208,7 +2212,8 @@ async function qaCueEditor() {
     await click(p,'btnOveSaveResume');
     await p.locator('video').evaluate((v) => v.pause());
     await click(p,'btnOpenQaModal');
-    assert.equal(await rowAt(14).count(),0);
+    assert.equal(await rowAt(14).count(),1);
+    assert.match(await rowAt(14).getAttribute('class'), /qa-row-fixed/);
     await staysNear(333);
     await click(p,'btnQaUndoFix');
     assert.equal(await rowAt(14).count(),1);
@@ -2339,7 +2344,7 @@ async function fullBackup() {
     await pa.waitForTimeout(500);
     await pa.evaluate(async () => {
       const set = (id, v) => { const n = document.getElementById(id); n.value = v; n.dispatchEvent(new Event('input', { bubbles: true })); n.dispatchEvent(new Event('change', { bubbles: true })); };
-      set('aiContextTitle', 'סדרת בדיקה'); set('aiGlossaryInput', 'Takeru = טאקרו'); set('globalFontSize', '41');
+      set('aiContextTitle', 'סדרת בדיקה'); set('aiGlossaryInput', 'Takeru = טאקרו'); set('globalFontSize', '41'); set('expAssTypography', 'april');
       const db = await import('/storage-db.js');
       await db.saveProjectArchive({ id: 'proj_test1', name: 'ארכיון בדיקה', cueCount: 1, snapshot: { subFileName: 'old.srt', globalStyle: {}, cues: [{ id: 'old1', start: 1, end: 2, original: 'Old', text: 'ישן', style: {} }] } });
     });
@@ -2495,7 +2500,8 @@ Dialogue: 0,0:00:09.00,0:00:13.00,English Dialog Legacy,,0,0,0,,{\\pos(480,190)}
     assert.equal(await editor.inputValue(), italic);
     await click(p,'btnOveQaApplyWidth');
     await click(p, 'btnOveQaReturn');
-    assert.match(await p.locator('#qaResultsLimit').innerText(), /2/);
+    assert.match(await p.locator('#qaResultsLimit').innerText(), /3/);
+    assert.match(await row(5).getAttribute('class'), /qa-row-fixed/);
     await closeQa();
     await click(p, 'btnOpenExportModal');
     await p.locator('#expFixRtlMarks').uncheck();
@@ -2508,6 +2514,175 @@ Dialogue: 0,0:00:09.00,0:00:13.00,English Dialog Legacy,,0,0,0,,{\\pos(480,190)}
     assert.ok(event.endsWith('{\\i0}'), event);
     assert.ok(exported.includes(`{\\pos(480,190)}${protectedLine}`));
     console.log('PASS inline report/editor QA for ordinary legacy ASS dialogue with a leading italic tag; protected positioned line explains no suggestion; one-click apply, undo and ASS export preserve wording, style and timestamps');
+  } finally { await c.close(); }
+}
+
+async function qaActionCoverage() {
+  const [c,p] = await openContext(true);
+  await p.setViewportSize({ width: 1280, height: 970 });
+  const template = (await fs.readFile(path.join(fixtures,'hits.ass'),'utf8')).split('[Events]')[0];
+  const long = 'המדריכה ביקשה שנלך יחד ונחזור לכאן בסוף ההופעה.';
+  const mixed = 'הסצנה הארוכה עם soundtrack מחייבת בדיקה עכשיו.';
+  const asTime = (s) => `0:${String(Math.floor(s / 60)).padStart(2,'0')}:${String(s % 60).padStart(2,'0')}.00`;
+  const make = (s, e, text) => `Dialogue: 0,${asTime(s)},${asTime(e)},Default,,0,0,0,,${text}`;
+  const lines = [make(1,2, '{\\pos(400,150)}' + long), make(8,9, mixed), make(13,16, 'This line is still in English.'), make(17,19, 'אחת\\Nשתיים\\Nשלוש'), ...Array.from({length:115},(_,i) => make(22+4*i,25+4*i,long))];
+  const text = `${template}\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${lines.join('\n')}`;
+  const body = p.locator('#qaModal .modal-body');
+  const row = (s) => p.locator(`.qa-row[data-qa-start="${s}"]`);
+  try {
+    await p.locator('#fileInputVideo').setInputFiles(path.join(fixtures,'test-wide.webm'));
+    await check(p, () => document.querySelector('video').readyState >= 2);
+    await p.locator('#fileInputSubs').setInputFiles({name:'qa-actions.ass', mimeType:'text/plain', buffer:Buffer.from(text)});
+    await check(p, () => +document.querySelector('#cueCountBadge').textContent === 119);
+    await click(p,'btnOpenQaModal');
+    const filter = p.locator('#qaIssueFilter');
+    await filter.selectOption('width');
+    const anchor = row(374);
+    await anchor.locator('summary').click();
+    await anchor.locator('[data-qa-apply-width]').click();
+    assert.match(await anchor.getAttribute('class'), /qa-row-fixed/);
+    assert.equal(await anchor.locator('.badge-ok').innerText(),'תוקן');
+    assert.ok(await body.evaluate((el) => el.scrollTop > 1500));
+    assert.ok(await anchor.evaluate((el) => {const a = el.querySelector('summary').getBoundingClientRect(), b = el.closest('.modal-body').getBoundingClientRect(); return a.bottom > b.top && a.top < b.bottom;}));
+    await shots(p,'qa-inline-scroll-fixed');
+    await click(p,'btnQaUndoFix');
+    assert.ok(await body.evaluate((el) => el.scrollTop > 1500));
+    assert.equal(await anchor.locator('[data-qa-apply-width]').count(),1);
+    await row(8).locator('summary').click();
+    await row(8).locator('[data-qa-apply-width]').click();
+    assert.match(await row(8).locator('.badge-ok').innerText(), /תוקן בסינון/);
+    assert.match(await row(8).locator('.badge-warn').innerText(), /נשארו הערות/);
+    await filter.selectOption('all');
+    assert.match(await row(8).locator('.badge-ok').innerText(), /תוקן חלקית/);
+    assert.match(await row(8).locator('.badge-warn').allTextContents().then((x) => x.join(' ')), /לטינית לצד עברית/);
+    await row(8).locator('[data-qa-field="text"]').first().click();
+    assert.equal((await p.locator('#oveTextInput').inputValue()).replace('\n',' '),mixed);
+    assert.equal(await p.locator('#oveTextInput').evaluate((node) => node === document.activeElement),true);
+    const editor = p.locator('#oveQaFindings');
+    assert.ok(await editor.locator('[data-ove-qa-field="text"]').count());
+    await editor.locator('[data-ove-qa-field="times"]').first().click();
+    assert.equal(await p.locator('#oveQaEnd').evaluate((node) => node === document.activeElement),true);
+    assert.equal(await p.locator('#oveQaEnd').inputValue(),'00:00:09,000');
+    await click(p,'btnOveQaReturn');
+    await row(1).locator('summary').click();
+    assert.equal(await row(1).locator('[data-qa-apply-width]').count(),0);
+    assert.match(await row(1).locator('.qa-manual-reason').innerText(),/מיקום/);
+    assert.ok(await row(1).locator('[data-qa-field="text"]').count());
+    assert.ok(await row(1).locator('[data-qa-field="times"]').count());
+    await shots(p,'qa-manual-actions');
+    console.log('PASS long inline QA apply/undo with in-place row; residual warning kept; exact manual target in report and editor; protected title gets guidance');
+  } finally { await c.close(); }
+}
+
+async function liveImportedStyle() {
+  const [c,p] = await openContext(true);
+  await p.setViewportSize({ width: 1280, height: 1040 });
+  const fixture = await fs.readFile(path.join(fixtures, 'hits.ass'), 'utf8');
+  const template = fixture.split('[Events]')[0];
+  const caption = 'הבנתי, עכשיו אני רואה\nאת השינוי בכתובית.';
+  const positioned = 'כיתוב עם מיקום מקורי';
+  const source = template + template.match(/^Style: Default,.*$/m)[0].replace('Default', 'English Dialog Legacy') + `
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:13.00,English Dialog Legacy,Main,0,0,0,,{\\an2\\fnArial\\fs42\\c&HFFFFFF&}${caption.replace('\n','\\N')}
+Dialogue: 0,0:00:14.00,0:00:20.00,English Dialog Legacy,Sign,0,0,0,,{\\an7\\pos(100,100)}${positioned}
+`;
+  const paint = (checkPixels) => p.waitForFunction(({ rgb, side, invert }) => {
+    const canvas = document.querySelector('.JASSUB:not(.ass-hidden) canvas');
+    if (!canvas || canvas.width < 200) return false;
+    const pixels = canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+    let count = 0, bottom = -1, top = canvas.height;
+    for (let i = 0; i < pixels.length; i+=4) {
+      if (pixels[i+3] < 170 || rgb.some((v, k) => Math.abs(v - pixels[i+k]) > 12)) continue;
+      count++;
+      const y = Math.floor(i / (4 * canvas.width)); bottom = Math.max(bottom,y); top = Math.min(top,y);
+    }
+    if (invert) return count === 0;
+    if (count < 30 || side === 'top' && bottom >= canvas.height / 2 || side === 'bottom' && top < canvas.height / 2) return false;
+    return { count, top, bottom };
+  }, checkPixels, { timeout: 7500 }).then((h) => h.jsonValue());
+  const canvas = () => p.locator('.JASSUB canvas').evaluate((n) => n.toDataURL());
+  const setColor = (value) => p.locator('#globalTextColor').fill(value);
+  try {
+    await p.locator('#fileInputVideo').setInputFiles(path.join(fixtures, 'test-wide.webm'));
+    await check(p, () => document.querySelector('#videoPlayer').readyState >= 2);
+    await p.locator('#fileInputSubs').setInputFiles({name:'live-control.ass', mimeType:'text/plain', buffer:Buffer.from(source)});
+    await check(p, () => +document.querySelector('#cueCountBadge').textContent === 2);
+    const v = p.locator('#videoPlayer');
+    await v.evaluate((el) => { el.pause(); el.currentTime = 4; });
+    const mode = p.locator('#quickAssTypography');
+    await mode.selectOption('may');
+    // Use the historical base size for this independent live-style regression.
+    await p.locator('#globalFontSize').fill('28');
+    await p.locator('#globalBoldCheck').evaluate((el) => { el.checked = false; el.dispatchEvent(new Event("change")); });
+    await mode.selectOption('may');
+    await paint({ rgb: [255,255,255], side: 'bottom' });
+    await shots(p, 'live-style-before');
+    await setColor('#ffd631');
+    // Demand a pixel change, not just a changed dropdown or a stale DOM fallback.
+    await paint({ rgb: [255,214,49], side: 'bottom' });
+    assert.equal(await mode.inputValue(), 'custom');
+    assert.equal(await v.evaluate((el) => el.paused && el.currentTime), 4);
+    await p.locator('#globalFontSel').selectOption('Rubik');
+    await p.locator('#globalFontSize').fill('50');
+    await p.waitForTimeout(250);
+    const large = await paint({ rgb: [255,214,49], side: 'bottom' });
+    await p.locator('#globalFontSize').fill('24');
+    await p.waitForFunction(({ n }) => {
+      const canvas = document.querySelector('.JASSUB canvas');
+      if (!canvas) return false;
+      const a = canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+      let yellow = 0;
+      for (let i = 0; i < a.length; i += 4) if (a[i+3] > 170 && a[i] >= 243 && a[i+1] >= 202 && a[i+1] <= 226 && a[i+2] >= 37 && a[i+2] <= 61) yellow++;
+      return yellow > 30 && yellow < n * .8;
+    }, { n: large.count });
+    await p.locator('#globalFontSize').fill('50');
+    await p.locator('#globalOutlineColor').fill('#145cff');
+    await p.locator('#globalOutlineSize').fill('9');
+    await paint({ rgb: [20,92,255], side: 'bottom' });
+    await shots(p, 'live-style-paused');
+    await p.locator('#subtitleStyleControls summary').click();
+    await p.locator('#globalAlignSel').selectOption('8');
+    await paint({ rgb: [255,214,49], side: 'top' });
+    // Preset modes really restore their appearance, and changing any style control can leave a preset.
+    await mode.selectOption('april');
+    await paint({ rgb: [255,255,255], side: 'bottom' });
+    await mode.selectOption('source');
+    await paint({ rgb: [255,255,255], side: 'bottom' });
+    await click(p, 'btnPlayPause');
+    const playStart = await v.evaluate((el) => el.currentTime);
+    await setColor('#ff69b4');
+    await paint({ rgb: [255,105,180], side: 'top' });
+    assert.equal(await mode.inputValue(), 'custom');
+    assert.ok(await v.evaluate((el, t) => !el.paused && el.currentTime > t, playStart));
+    await shots(p, 'live-style-playing');
+    await v.evaluate((el) => { el.pause(); el.currentTime = 15; });
+    await p.locator('#subtitleStylePreviewStatus').waitFor({ state: 'visible' }).catch(async (err) => { console.log(await p.evaluate(() => ({ t: document.querySelector('video').currentTime, time: document.querySelector('#curTimeLbl').textContent, mode: document.querySelector('#quickAssTypography').value, status: document.querySelector('#subtitleStylePreviewStatus').textContent }))); throw err; });
+    assert.match(await p.locator('#subtitleStylePreviewStatus').innerText(), /שומרת על עיצוב המקור/);
+    await paint({ rgb: [255,255,255], side: 'top' });
+    const positionedPixels = await canvas();
+    await setColor('#ffd631');
+    await p.waitForTimeout(225);
+    assert.equal(await canvas(), positionedPixels);
+    await click(p, 'btnOpenExportModal');
+    assert.equal(await p.locator('#expAssTypography').inputValue(), 'custom');
+    const writeDownload = async (id, name, timeout = 5000) => {
+      const wait = p.waitForEvent('download', {timeout});
+      await click(p, id);
+      const file = await wait;
+      await file.saveAs(path.join(out, name));
+    };
+    await writeDownload('btnExportAss', 'live-ass-proof.ass');
+    const result = (await fs.readFile(path.join(out,'live-ass-proof.ass'),'utf8')).replace(/[\u200E\u200F\u202A-\u202E]/g, '');
+    assert.match(result, /^Style: SubStudio_Custom,Rubik,40\.61,&H0031D6FF,[^\r\n]+,8,30,30,21,1$/m);
+    assert.match(result, /Dialogue: 0,0:00:01\.00,0:00:13\.00,SubStudio_Custom,Main,0,0,0,,הבנתי, עכשיו אני רואה\\Nאת השינוי בכתובית\./);
+    assert.match(result, /English Dialog Legacy,Sign,0,0,0,,\{\\an7\\pos\(100,100\)\}/);
+    if (process.env.FFMPEG_CORE_DIR) {
+      await p.locator('#mkvIncludeOrigEn').uncheck();
+      await writeDownload('btnMuxBrowserMkv', 'live-ass-proof.mkv', 85000);
+    }
+    console.log('PASS imported ASS live style: default preset, paused and playing pixel changes, sizes, position, preset restore/source, protected status, exact ASS export');
   } finally { await c.close(); }
 }
 
@@ -2546,6 +2721,11 @@ async function subtitleAppearance() {
     await p.locator('#subtitleStyleControls details summary').click();
     await click(p, 'btnRecommendedSubtitleStyle');
     await p.locator('#subtitleStyleControls details summary').click();
+    // Keep this relative-pixel comparison on its original baseline; the new default is tested separately.
+    await p.locator('#globalBoldCheck').evaluate((el) => { el.checked = false; el.dispatchEvent(new Event('change')); });
+    await p.locator('#globalFontSel').selectOption('Heebo');
+    await set('globalFontSize', 28);
+    await set('globalOutlineSize', 2.8);
     await p.waitForFunction(() => document.querySelector('.JASSUB canvas')?.width > 200, { timeout: 8000 });
     await p.waitForTimeout(550);
     const normal = await measure();
@@ -2612,6 +2792,151 @@ async function subtitleAppearance() {
   } finally { await c.close(); }
 }
 
+async function cueLayout() {
+  const [c,p] = await openContext(false);
+  await p.setViewportSize({width: 1270, height: 900});
+  const fixture = (await fs.readFile(path.join(fixtures,'hits.ass'),'utf8')).split('[Events]')[0];
+  const input = `${fixture}\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:13.00,Default,Top,0,0,0,,{\\an7\\pos(80,70)\\c&H00FFFF&}LEFT STATIC
+Dialogue: 1,0:00:01.00,0:00:13.00,Default,Low,0,0,0,,{\\an2\\pos(610,350)}LOWER LINE
+Dialogue: 0,0:00:14.00,0:00:18.00,Default,OverlapA,0,0,0,,{\\an7\\pos(600,150)\\c&HFFFFFF&}OVERLAP A
+Dialogue: 1,0:00:14.00,0:00:18.00,Default,OverlapB,0,0,0,,{\\an7\\pos(600,150)\\c&H00FFFF&}OVERLAP B
+Dialogue: 0,0:00:19.00,0:00:23.00,Default,Motion,0,0,0,,{\\an7\\move(80,70,400,70)}MOVING
+`;
+  const v = p.locator('#videoPlayer');
+  const cvs = p.locator('.JASSUB:not(.ass-hidden) canvas');
+  const panel = p.locator('#cueDragNotice');
+  const editors = p.locator('#onVideoEditor');
+  const time = (s) => v.evaluate((v,s) => {v.pause(); v.currentTime=s;},s);
+  const scan = (rgb, regions = {}) => p.waitForFunction(({ rgb, regions }) => {
+    const canvas = document.querySelector('.JASSUB:not(.ass-hidden) canvas');
+    if (!canvas || canvas.width < 200) return false;
+    const rect = canvas.getBoundingClientRect(), {width:w,height:h} = canvas;
+    const a = canvas.getContext('2d').getImageData(0,0,w,h).data;
+    let minX=w,maxX=-1,minY=h,maxY=-1,n=0;
+    const {x0=0,x1=1,y0=0,y1=1} = regions;
+    const points=[];
+    for(let y=Math.floor(h*y0);y<Math.ceil(h*y1);y++) for(let x=Math.floor(w*x0);x<Math.ceil(w*x1);x++) {
+      const k = (y*w+x)*4;
+      if(a[k+3]>140 && rgb.every((v,j)=>Math.abs(v-a[k+j])<18)) {
+        if (points.length < 12 && n % 35 === 0) points.push([rect.left+x*rect.width/w,rect.top+y*rect.height/h]);
+        n++; minX=Math.min(minX,x); maxX=Math.max(maxX,x); minY=Math.min(minY,y); maxY=Math.max(maxY,y);
+      }
+    }
+    return n > 45 && {minX,maxX,minY,maxY,n, points, fx:minX/w,fy:minY/h};
+  }, {rgb,regions},{timeout:4500}).then((h)=>h.jsonValue());
+  const slide = async (xy, dx, dy, proof) => {
+    const [x,y] = xy;
+    await p.mouse.move(x,y); await p.mouse.down(); await p.mouse.move(x+dx,y+dy,{steps:6});
+    if (proof) { await p.locator('#cueDragLayer').waitFor({state:'visible'}); await shots(p, proof); }
+    await p.mouse.up();
+  };
+  const save = async (id, name) => {
+    const wait = p.waitForEvent('download',{timeout:name.endsWith('.mkv')?85000:5000});
+    await click(p,id); const d = await wait; await d.saveAs(path.join(out,name));
+    return name.endsWith('.mkv') ? null : fs.readFile(path.join(out,name),'utf8');
+  };
+  try {
+    await p.locator('#fileInputVideo').setInputFiles(path.join(fixtures,'test-wide.webm'));
+    await check(p, () => document.querySelector('video').readyState >= 2);
+    await p.locator('#fileInputSubs').setInputFiles({name:'layout-test.ass',mimeType:'text/plain',buffer:Buffer.from(input)});
+    await check(p, () => +document.querySelector('#cueCountBadge').textContent === 5);
+    await p.locator('#quickAssTypography').selectOption('source');
+    await time(4);
+    const yellow = [255,255,0], white = [255,255,255], bg = [31,163,88];
+    const before = await scan(yellow, {x1:.5,y1:.4});
+    const neighbor = await scan(white, {y0:.65});
+    await shots(p,'cue-layout-before');
+    const r = await cvs.boundingBox();
+    await slide(before.points[5],r.width*.3,r.height*.22,'cue-layout-drag-window');
+    await p.waitForTimeout(260);
+    const moved = await scan(yellow,{x0:.34,y0:.3});
+    assert.ok(Math.abs(moved.fx-before.fx-.3)<.035 && Math.abs(moved.fy-before.fy-.22)<.035,JSON.stringify({before,moved}));
+    assert.equal(await v.evaluate((v)=>v.paused&&v.currentTime),4);
+    assert.equal((await scan(white,{y0:.65})).minX,neighbor.minX);
+    await panel.getByText('בטל הזזה',{exact:true}).click();
+    await scan(yellow,{x1:.23,y1:.30});
+    await full(p);
+    assert.equal(await p.evaluate(()=>document.fullscreenElement?.id),'playerShell');
+    await p.waitForTimeout(420);
+    let pt = await scan(yellow,{x1:.30,y1:.32});
+    const fr = await cvs.boundingBox();
+    await slide(pt.points[5],fr.width*.28,fr.height*.23,'cue-layout-drag-fullscreen');
+    await p.waitForTimeout(230);
+    pt = await scan(yellow,{x0:.33,y0:.31});
+    await p.mouse.click(...pt.points[4]);
+    await ff(p).waitFor({state:'visible'});
+    assert.equal(await p.locator('#oveTextInput').inputValue(),'LEFT STATIC');
+    await p.locator('#oveBackgroundColor').fill('#1fa358');
+    assert.equal(await p.locator('#oveBackgroundMode').inputValue(),'box');
+    let staged = p.locator('#activeSubDisplay .sub-live-box');
+    assert.match(await staged.evaluate(n=>n.style.background),/31, 163, 88/);
+    assert.match(await p.locator('#oveBackgroundSample').evaluate(n=>getComputedStyle(n).backgroundColor), /31, 163, 88/);
+    await shots(p,'cue-layout-editor-background');
+    await click(p,'btnOveCancel');
+    await click(p,'btnCloseFullscreenSubtitles');
+    await check(p, () => !document.querySelector('#fullscreenSubtitleDialog').open);
+    pt = await scan(yellow,{x0:.33,y0:.31});
+    await p.mouse.click(...pt.points[4]);
+    assert.equal(await p.locator('#oveBackgroundMode').inputValue(),'inherit');
+    await p.locator('#oveBackgroundColor').fill('#1fa358');
+    await click(p,'btnOveSaveResume');
+    await scan(bg,{x0:.33,y0:.31});
+    await check(p, () => !document.querySelector('video').paused);
+    await shots(p,'cue-layout-background-playing');
+    await p.evaluate(()=>document.exitFullscreen());
+    await time(4);
+    const backgroundPixels = await scan(bg,{x0:.33,y0:.31});
+    const hit = await scan(yellow,{x0:.33,y0:.31});
+    await p.mouse.click(...hit.points[4]);
+    await p.locator('#oveBackgroundMode').selectOption('off');
+    assert.equal(await p.locator('#oveBackgroundSample').evaluate(n=>getComputedStyle(n).backgroundColor),'rgba(0, 0, 0, 0)');
+    await click(p,'btnOveCancel');
+    assert.equal((await scan(bg,{x0:.33,y0:.31})).n, backgroundPixels.n);
+    await click(p,'btnOpenExportModal');
+    await p.locator('#expFixRtlMarks').uncheck();
+    const ass = await save('btnExportAss','cue-layout-proof.ass');
+    assert.match(ass,/^Style: SubStudio_Box_1,Liberation Sans,33,[^\r\n]+,&H6658A31F,[^\r\n]+,3,/m);
+    assert.match(ass,/Dialogue: 0,0:00:01\.00,0:00:13\.00,SubStudio_Box_1,Top,0,0,0,,\{\\an7\\pos\(/);
+    assert.match(ass,/Default,Low,0,0,0,,\{\\an2\\pos\(610,350\)\}LOWER LINE/);
+    if (process.env.FFMPEG_CORE_DIR) { await p.locator('#mkvIncludeOrigEn').uncheck(); await save('btnMuxBrowserMkv','cue-layout-proof.mkv'); }
+    const srt = await save('btnExportSrt','cue-layout-proof.srt');
+    assert.doesNotMatch(srt,/SubStudio_Box|\\pos/);
+    await p.locator('#exportModal [data-close-modal]').first().click();
+    await time(16);
+    const over = await scan(yellow, {x0:.60,y0:.33});
+    await slide(over.points[3],-75,36);
+    assert.match(await panel.innerText(),/כתוביות חופפות/);
+    await panel.getByRole('button',{name:/OVERLAP A/}).click();
+    await slide(over.points[3],-110,60);
+    assert.match(await panel.innerText(),/מיקום הכתובית נשמר/);
+    await time(20);
+    const motion = await scan(white,{y1:.5});
+    await slide(motion.points[3],80,80);
+    assert.match(await panel.innerText(),/אפקט מוגן/);
+    assert.equal(await v.evaluate((v)=>v.currentTime),20);
+    await time(4);
+    await scan(bg,{x0:.33,y0:.31});
+    await p.reload();
+    await check(p,()=>document.querySelector('#cueCountBadge').textContent === '5' && document.querySelector('video').readyState >= 2);
+    await time(4);
+    await scan(bg,{x0:.33,y0:.31});
+    await click(p,'btnEditCurrentOnVideo');
+    // Select by the painted pixel, since the lower cue may be the default keyboard target.
+    if ((await p.locator('#oveTextInput').inputValue()) !== 'LEFT STATIC') {
+      await click(p,'btnOveCancel');
+      const pick = await scan(yellow,{x0:.33,y0:.31,y1:.61});
+      await p.mouse.click(...pick.points[3]);
+    }
+    assert.equal(await p.locator('#oveBackgroundMode').inputValue(),'box');
+    await click(p,'btnResetCuePosition');
+    await click(p,'btnOveSaveResume');
+    await time(4);
+    await scan(bg,{x1:.23,y1:.32});
+    console.log('PASS per-cue ASS drag window/native fullscreen with live ghost, undo, distinct overlap selection, protected motion, click-to-edit; background preview/cancel/save, protected other cue, autosave/position reset and actual downloads');
+  } finally { await c.close(); }
+}
+
 async function pictureDrag() {
   const v = (p) => p.locator('#videoPlayer');
   const at = (p) => v(p).evaluate((el) => el.currentTime);
@@ -2657,9 +2982,18 @@ async function pictureDrag() {
       await clickPicture();
       await check(p, () => document.querySelector('video').paused);
       await pausedSeek(p, 4);
+      await check(p, () => !document.querySelector('#videoPlayer').seeking);
       const caption = p.getByRole('button', { name: /Second ordinary cue/ });
-      if (mobile) { const pt = await caption.boundingBox(); await p.touchscreen.tap(pt.x + pt.width / 2, pt.y + pt.height / 2); }
-      else await caption.click();
+      const point = await caption.evaluate((node) => {
+        const span = node.querySelector('span');
+        const range = document.createRange();
+        range.selectNodeContents(span);
+        const r = [...range.getClientRects()].find((r) => r.width > 0 && r.height > 0);
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      if (mobile) await p.touchscreen.tap(point.x, point.y);
+      else await p.mouse.click(point.x, point.y);
+      await p.locator('#onVideoEditor').waitFor({state:'visible'});
       assert.equal(await activeText(p), 'Second ordinary cue');
       await click(p, 'btnOveCancel');
       await pausedSeek(p, 4);
@@ -2673,7 +3007,141 @@ async function pictureDrag() {
   console.log('PASS direct picture drag: mouse, touch, native fullscreen, both directions, clamp, paused/playing retained, single tap/click, caption and transport still work');
 }
 
-const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qacue,qaall,fullbackup,openrouter,orretry,style,drag,qawidth').split(
+async function embeddedSubtitleImport() {
+  if (!process.env.FFMPEG_CORE_DIR) throw new Error('Set FFMPEG_CORE_DIR for real in-browser demuxing.');
+  const [c,p] = await openContext();
+  const input = p.locator('#fileInputVideo');
+  const picker = p.locator('#embeddedSubSelect');
+  const load = (name) => input.setInputFiles(path.join(fixtures, name));
+  const count = (n) => p.waitForFunction((n) => +document.querySelector('#cueCountBadge').textContent === n, n, { timeout: 22000 });
+  const status = (re) => p.waitForFunction(([pattern]) => new RegExp(pattern).test(document.querySelector('#embeddedSubStatus').textContent), [re.source], {timeout:22000});
+  try {
+    await p.setViewportSize({width:1280,height:1040});
+    await load('embedded-multiple.mkv');
+    await status(/נטענה אוטומטית רצועת כתוביות 2 עם 1 גופנים/);
+    await count(4);
+    assert.equal(await picker.inputValue(), '1');
+    assert.match(await picker.locator('option').first().textContent(), /שלטים\/שירים/);
+    assert.equal(await picker.locator('option').count(), 3);
+    await p.locator('#videoPlayer').evaluate((v) => {v.pause();v.currentTime=1.25;});
+    await p.waitForFunction(() => {
+      const canvas = document.querySelector('.JASSUB:not(.ass-hidden) canvas');
+      return canvas?.width > 100 && canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data.some((n,i) => i%4===3 && n>127);
+    }, undefined, { timeout: 9000 });
+    await shots(p, 'embedded-loaded');
+    const [x,y] = await p.locator('.JASSUB:not(.ass-hidden) canvas').evaluate((canvas) => {
+      const r = canvas.getBoundingClientRect(), w = canvas.width, h = canvas.height;
+      const pixels = canvas.getContext('2d').getImageData(0,0,w,h).data;
+      for(let i=0;i<w*h;i++) if(pixels[i*4+3]>240 && pixels[i*4]>230) return [r.left + (i%w+.5)*r.width/w, r.top+(Math.floor(i/w)+.5)*r.height/h];
+      throw new Error('Caption pixels were not painted');
+    });
+    await p.mouse.click(x,y);
+    await p.locator('#onVideoEditor').waitFor({state:'visible'});
+    assert.equal(await activeText(p), 'מה קרה, טאקרו?');
+    await p.locator('#oveTextInput').fill('שורת בדיקה ערוכה');
+    await shots(p, 'embedded-editor');
+    await click(p,'btnOveSaveResume');
+    await click(p,'btnOpenExportModal');
+    const [ass] = await Promise.all([p.waitForEvent('download'),click(p,'btnExportAss')]);
+    const text = await fs.readFile(await ass.path(),'utf8');
+    assert.match(text,/שורת בדיקה ערוכה/);
+    assert.match(text,/\\k30/);
+    assert.match(text,/0:00:00\.50,0:00:02\.00/);
+    await ass.saveAs(path.join(out,'embedded-edited.ass'));
+    await p.locator('#mkvIncludeOrigEn').uncheck();
+    const [mkv] = await Promise.all([p.waitForEvent('download',{timeout:45000}),click(p,'btnMuxBrowserMkv')]);
+    await mkv.saveAs(path.join(out,'embedded-edited.mkv'));
+    await p.locator('[data-close-modal=exportModal]').first().click();
+    await picker.selectOption('2');
+    await click(p,'btnImportEmbedded');
+    await status(/נטענה רצועת כתוביות 3/);
+    await count(5);
+    await picker.selectOption('0');
+    await click(p,'btnImportEmbedded');
+    await status(/נטענה רצועת כתוביות 1/);
+    await count(2);
+    await click(p,'btnUndo');
+    await count(5);
+    assert.match(await p.locator('#projectStatusSub').textContent(), /3 eng\.srt/);
+    await load('embedded-single.mp4');
+    await status(/הכתוביות שכבר פתוחות/);
+    await count(5);
+    await p.locator('#fileInputSubs').setInputFiles(path.join(fixtures,'hits.srt'));
+    await p.waitForFunction(() => document.querySelector('#projectStatusSub').textContent.includes('hits.srt'));
+  } finally { await c.close(); }
+  const [c2,p2] = await openContext();
+  try {
+    await p2.locator('#fileInputVideo').setInputFiles(path.join(fixtures,'embedded-single.mp4'));
+    await p2.waitForFunction(() => +document.querySelector('#cueCountBadge').textContent === 5 && document.querySelector('#videoPlayer').readyState >=2,undefined,{timeout:22000});
+    assert.match(await p2.locator('#embeddedSubStatus').textContent(),/נטענה אוטומטית/);
+    await p2.reload();
+    await p2.waitForFunction(() => +document.querySelector('#cueCountBadge').textContent === 5,undefined,{timeout:12000});
+  } finally { await c2.close(); }
+  for (const [file, expected, manual] of [['embedded-webvtt.webm',2,false], ['embedded-forced.mkv',2,true]]) {
+    const [cx, px] = await openContext();
+    try {
+      await px.locator('#fileInputVideo').setInputFiles(path.join(fixtures,file));
+      if (manual) {
+        await px.waitForFunction(() => /נמצאו רק רצועות/.test(document.querySelector('#embeddedSubStatus').textContent));
+        assert.equal(+await px.locator('#cueCountBadge').textContent(),0);
+        await click(px,'btnImportEmbedded');
+      }
+      await px.waitForFunction((n) => +document.querySelector('#cueCountBadge').textContent === n,expected,{timeout:22000});
+      if (!manual) assert.match(await px.locator('#projectStatusSub').textContent(), /\.vtt/);
+    } finally { await cx.close(); }
+  }
+  console.log('PASS embedded subtitle auto-import, full track preference, forced alternative, ASS font / timestamps / karaoke, real canvas, edit/export, manual switch/undo, MP4 mov_text, restore and independent upload');
+}
+
+async function meirStyleDefault() {
+  const [c,p] = await openContext();
+  const get = (id) => p.locator('#'+id);
+  const values = async () => p.evaluate(() => Object.fromEntries([
+    'quickAssTypography','globalFontSel','globalFontSize','globalTextColor','globalOutlineColor','globalBgBoxCheck','globalBoldCheck','globalItalicCheck','globalUnderlineCheck','globalAlignSel','globalOutlineSize','globalShadowSize','globalMarginL','globalMarginR','globalMarginV'
+  ].map((id) => { const n=document.getElementById(id);return [id,n.type==='checkbox'?n.checked:n.value]; })));
+  const expected = {quickAssTypography:'custom',globalFontSel:'Narkisim',globalFontSize:'37',globalTextColor:'#ffffff',globalOutlineColor:'#000000',globalBgBoxCheck:false,globalBoldCheck:true,globalItalicCheck:false,globalUnderlineCheck:false,globalAlignSel:'2',globalOutlineSize:'4',globalShadowSize:'1.5',globalMarginL:'60',globalMarginR:'60',globalMarginV:'55'};
+  const dl = async (id,name) => {
+    const wait = p.waitForEvent('download',{timeout:45000});
+    await click(p,id);
+    await (await wait).saveAs(path.join(out,name));
+  };
+  try {
+    await p.setViewportSize({ width:1280,height:1070 });
+    await get('fileInputVideo').setInputFiles(path.join(fixtures,'test-wide.webm'));
+    await get('fileInputSubs').setInputFiles({name:'default-style-test.srt',mimeType:'text/plain',buffer:Buffer.from('1\n00:00:00,500 --> 00:00:09,000\nכתובית לבדיקת עיצוב ברירת המחדל\n')});
+    await check(p, () => +document.querySelector('#cueCountBadge').textContent === 1);
+    assert.deepEqual(await values(),expected);
+    await get('videoPlayer').evaluate((v)=>{v.pause();v.currentTime=4;});
+    await p.waitForFunction(() => {
+      const el = document.querySelector('.JASSUB:not(.ass-hidden) canvas');
+      if (!el?.width) return false;
+      return el.getContext('2d').getImageData(0,0,el.width,el.height).data.some((n,i)=>i%4===3&&n>240);
+    },undefined,{timeout:8000});
+    await p.locator('#subtitleStyleControls details summary').click();
+    await shots(p,'subtitle-style-default-1827');
+    await click(p,'btnOpenExportModal');
+    await dl('btnExportAss','subtitle-style-default-1827.ass');
+    assert.match(await fs.readFile(path.join(out,'subtitle-style-default-1827.ass'),'utf8'), /^Style: Default,Narkisim,79\.55,&H00FFFFFF,[^,]+,&H00000000,[^,]+,-?1,0,0,0,100,100,0,0,1,4,1\.5,2,60,60,55,177/m);
+    if (process.env.FFMPEG_CORE_DIR) {
+      await get('mkvIncludeOrigEn').uncheck();
+      await dl('btnMuxBrowserMkv','subtitle-style-default-1827.mkv');
+    }
+    await p.locator('[data-close-modal=exportModal]').first().click();
+    await get('globalFontSel').selectOption('Rubik');
+    await get('globalFontSize').fill('25');
+    await get('quickAssTypography').selectOption('april');
+    await p.waitForTimeout(400);
+    await p.reload();
+    await check(p, () => +document.querySelector('#cueCountBadge').textContent === 1);
+    assert.deepEqual(await values(),{...expected,quickAssTypography:'april',globalFontSel:'Rubik',globalFontSize:'25'});
+    await p.locator('#subtitleStyleControls details summary').click();
+    await click(p,'btnRecommendedSubtitleStyle');
+    assert.deepEqual(await values(),expected);
+  } finally { await c.close(); }
+  console.log('PASS Meir style default, actual caption pixels, exact ASS style, MKV export, saved-style/profile preservation and explicit reset');
+}
+
+const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qacue,qaall,fullbackup,openrouter,orretry,style,drag,qawidth,livestyle,qaactions,cuelayout').split(
   ',',
 );
 try {
@@ -2688,13 +3156,18 @@ try {
         await c.close();
       }
     }
+  if (tasksToRun.includes('meirdefault')) await meirStyleDefault();
+  if (tasksToRun.includes('embedded')) await embeddedSubtitleImport();
   if (tasksToRun.includes('qa')) await savedQa();
   if (tasksToRun.includes('qafix')) await qaFixes();
   if (tasksToRun.includes('qacue')) await qaCueEditor();
   if (tasksToRun.includes('qawidth')) await qaImportedWidths();
+  if (tasksToRun.includes('qaactions')) await qaActionCoverage();
   if (tasksToRun.includes('qaall')) await qaAll();
   if (tasksToRun.includes('style')) await subtitleAppearance();
+  if (tasksToRun.includes('livestyle')) await liveImportedStyle();
   if (tasksToRun.includes('drag')) await pictureDrag();
+  if (tasksToRun.includes('cuelayout')) await cueLayout();
   if (tasksToRun.includes('fullbackup')) await fullBackup();
   if (tasksToRun.includes('cursor'))
     for (const mode of ['app', 'native']) await fullscreenCursor(mode);

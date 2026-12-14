@@ -74,7 +74,57 @@ export function createAssPreview(video, onState) {
     finally { loading = false; }
   }
   for (const e of ["loadedmetadata", "seeked", "pause", "playing", "ratechange"]) video.addEventListener(e, bumpTime);
+  function hitFrame(clientX, clientY) {
+    if (!requested || !result() || !frame?.width || !frame.height) return null;
+    const canvas = video.nextElementSibling?.querySelector('canvas');
+    const rect = canvas?.getBoundingClientRect();
+    const w = Math.trunc(frame.width), h = Math.trunc(frame.height);
+    if (!rect?.width || !rect.height || w !== canvas.width || h !== canvas.height) return null;
+    const x = Math.floor((clientX - rect.left) * w / rect.width), y = Math.floor((clientY - rect.top) * h / rect.height);
+    if (x < 0 || y < 0 || x >= w || y >= h) return null;
+    return { canvas, rect, w, h, x, y, images: frame.images, ids: frame.ids };
+  }
+  function lineHits(hit) {
+    const hits = new Map();
+    for (const img of hit.images) {
+      const row = hit.y - img.y, id = hit.ids[img.cue - 1];
+      if (!id || row < 0 || row >= img.h) continue;
+      for (let px = 0; px < img.w; px++) if (img.rgba[(row * img.w + px) * 4 + 3] > 16) {
+        const x = img.x + px;
+        const current = hits.get(id) || [x,x];
+        current[0] = Math.min(current[0], x); current[1] = Math.max(current[1], x);
+        hits.set(id,current);
+      }
+    }
+    return [...hits].filter(([, [min,max]]) => hit.x >= min && hit.x <= max).map(([id]) => id);
+  }
   return {
+    dragCuesAt(clientX, clientY) {
+      const hit = hitFrame(clientX, clientY);
+      return hit ? lineHits(hit) : [];
+    },
+    captureCue(cueId, clientX, clientY) {
+      const hit = hitFrame(clientX, clientY);
+      if (!hit) return null;
+      const selected = hit.images.filter((image) => hit.ids[image.cue - 1] === cueId);
+      if (!selected.length) return null;
+      const minX = Math.min(...selected.map((image) => image.x)), minY = Math.min(...selected.map((image) => image.y));
+      const maxX = Math.max(...selected.map((image) => image.x + image.w)), maxY = Math.max(...selected.map((image) => image.y + image.h));
+      const freeze = document.createElement('canvas'), moving = document.createElement('canvas');
+      freeze.width = hit.w; freeze.height = hit.h; moving.width = maxX - minX; moving.height = maxY - minY;
+      if (!moving.width || !moving.height) return null;
+      const freezeCtx = freeze.getContext('2d'), movingCtx = moving.getContext('2d');
+      const stamp = document.createElement('canvas');
+      const ctx = stamp.getContext('2d');
+      for (const img of hit.images) {
+        const move = hit.ids[img.cue - 1] === cueId;
+        if (!img.w || !img.h) continue;
+        stamp.width = img.w; stamp.height = img.h;
+        ctx.putImageData(new ImageData(new Uint8ClampedArray(img.rgba), img.w, img.h), 0, 0);
+        (move ? movingCtx : freezeCtx).drawImage(stamp, img.x - (move ? minX : 0), img.y - (move ? minY : 0));
+      }
+      return { freeze, moving, canvas: hit.canvas, x: minX / hit.w, y: minY / hit.h, width: moving.width / hit.w, height: moving.height / hit.h };
+    },
     cueAt(clientX, clientY) {
       if (!requested || !result() || !frame?.width || !frame.height) return null;
       const canvas = video.nextElementSibling?.querySelector("canvas");

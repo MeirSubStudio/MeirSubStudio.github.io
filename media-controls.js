@@ -4,6 +4,23 @@ import { prepareAudioPreview, probeMediaTracks, extractEmbeddedSubtitle } from "
 const $ = (id) => document.getElementById(id);
 const isJapanese = (t) => /^(ja|jpn)(?:[-_]|$)/i.test(t?.lang || "") || /(?:japanese|日本語|יפנית)/i.test(t?.name || "");
 export const japaneseAudioIndex = (tracks) => tracks.findIndex(isJapanese);
+
+// כתובית טקסט שאפשר לחלץ ולערוך. כתוביות תמונה (PGS/VobSub וכדומה) לא ניתנות לעריכה כאן.
+export const isEditableSubCodec = (codec) => /^(?:S_TEXT\/(?:ASS|SSA|UTF8|WEBVTT)|D_WEBVTT\/(?:SUBTITLES|CAPTIONS|DESCRIPTIONS)|ass|ssa|subrip|mov_text|webvtt|text)$/i.test(codec || "");
+const SIGNS_RE = /(?:\b(?:signs?|songs?|forced)\b|\bs\s*\/\s*s\b|שלטים|שירים|קריוקי)/i;
+const FULL_RE = /(?:^|[^a-z])full(?:[^a-z]|$)|מלא/i;
+export const isSignsTrack = (t) => Boolean(t?.isForced) || (SIGNS_RE.test(t?.name || "") && !FULL_RE.test(t?.name || ""));
+const subFullScore = (t, i) => (FULL_RE.test(t?.name || "") ? 10 : 0) + (t?.isDefault ? 4 : 0) - i * 0.01;
+// בחירת רצועת ברירת המחדל: הכתוביות המלאות, לא שלטים/שירים. -1 כשאין מועמדת מתאימה.
+export function chooseFullSubtitleIndex(list) {
+  let best = -1, bestScore = -Infinity;
+  (list || []).forEach((t, i) => {
+    if (!isEditableSubCodec(t?.codec) || isSignsTrack(t)) return;
+    const score = subFullScore(t, i);
+    if (score > bestScore) { bestScore = score; best = i; }
+  });
+  return best;
+}
 const langs = new Map(Object.entries({ ja: "יפנית", jpn: "יפנית", eng: "אנגלית", en: "אנגלית", heb: "עברית", he: "עברית", und: "שפה לא מסומנת" }));
 const trackLabel = (t, i) => {
   const code = (t.lang || "und").toLowerCase();
@@ -11,10 +28,10 @@ const trackLabel = (t, i) => {
   return `${i + 1}. ${language}${t.name ? ` · ${t.name}` : ""}${t.isDefault ? " ★" : ""}`;
 };
 
-export function bindMediaControls({ onTracks, onSubtitle, onPreference }) {
+export function bindMediaControls({ onTracks, onSubtitle, onPreference, shouldAutoImport }) {
   const video = $("videoPlayer"), audio = $("previewAudio"), select = $("audioTrackSelect"), subSelect = $("embeddedSubSelect");
-  const status = $("mediaTrackStatus"), discover = $("btnDiscoverTracks"), subButton = $("btnImportEmbedded");
-  let file = null, tracks = [], fileCtrl, audioCtrl, subCtrl, refreshing = false, loadingSubtitle = false;
+  const status = $("mediaTrackStatus"), subStatus = $("embeddedSubStatus"), discover = $("btnDiscoverTracks"), subButton = $("btnImportEmbedded");
+  let file = null, tracks = [], fileCtrl, audioCtrl, subCtrl, refreshing = false, loadingSubtitle = false, autoTried = false;
   let audioUrl = null, selection = "original", pending = "", originalNative = [];
   const prefsKey = "meir_substudio_player_audio_v1";
   let volume = 1, muted = false, restoreVolume = 1;
@@ -81,20 +98,31 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference }) {
   const origOption = "ברירת המחדל של הקובץ";
   const setStatus = (message = "") => { status.textContent = message; };
 
-  const eligibleSub = (t) => /^(?:S_TEXT\/(?:ASS|SSA|UTF8|WEBVTT)|ass|ssa|subrip|mov_text|webvtt|text)$/i.test(t.codec || "");
+  const setSubStatus = (message = "") => { subStatus.textContent = message; };
+  const eligibleSub = (t) => isEditableSubCodec(t?.codec);
   function paint() {
-    const a = audios(), s = subs().filter(eligibleSub);
+    const a = audios(), all = subs(), s = all.filter(eligibleSub);
     select.replaceChildren(new Option(origOption, "original"), ...a.map((t, i) => new Option(trackLabel(t, i), String(i))));
     select.value = pending || selection;
     select.disabled = !a.length;
-    const oldSub = subSelect.value;
-    subSelect.replaceChildren(...s.map((t) => new Option(trackLabel(t, subs().indexOf(t)), String(subs().indexOf(t)))));
-    const restoredSub = findTrack(subs(), wantedSubtitle);
-    if (restoredSub >= 0 && s.includes(subs()[restoredSub])) subSelect.value = String(restoredSub);
-    else if ([...subSelect.options].some((o) => o.value === oldSub)) subSelect.value = oldSub;
-    else if (s.length) subSelect.value = String(subs().indexOf(s.find((t) => t.isDefault) || s[0]));
-    $("embeddedSubControls").classList.toggle("hidden", !s.length);
-    subButton.disabled = refreshing || loadingSubtitle || !s.length;
+    subSelect.replaceChildren(...all.map((t) => {
+      const idx = String(all.indexOf(t));
+      const label = trackLabel(t, all.indexOf(t));
+      if (!eligibleSub(t)) {
+        const opt = new Option(`${label} · לא נתמכת לעריכה`, idx);
+        opt.disabled = true;
+        return opt;
+      }
+      return new Option(`${label}${isSignsTrack(t) ? " · שלטים/שירים" : ""}`, idx);
+    }));
+    const restoredSub = findTrack(all, wantedSubtitle);
+    if (restoredSub >= 0 && eligibleSub(all[restoredSub])) subSelect.value = String(restoredSub);
+    else if (s.length) subSelect.value = String(all.indexOf(s[chooseFullSubtitleIndex(s)] || s[0]));
+    else if (all.length) subSelect.selectedIndex = 0;
+    $("embeddedSubControls").classList.toggle("hidden", !all.length);
+    subSelect.disabled = refreshing || loadingSubtitle || !s.length;
+    subButton.disabled = subSelect.disabled;
+    subButton.textContent = loadingSubtitle ? "מחלץ רצועה…" : "טען לעריכה";
     discover.disabled = refreshing || !file;
     $("mediaTrackControls").classList.toggle("hidden", !file);
   }
@@ -226,6 +254,7 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference }) {
   async function refresh() {
     if (!file || refreshing || pending || loadingSubtitle) return;
     const owner = file, ctrl = fileCtrl;
+    let scanned = false;
     refreshing = true; paint(); setStatus("סורק רצועות במכשיר...");
     try {
       const result = await probeMediaTracks(owner, ctrl.signal);
@@ -237,12 +266,13 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference }) {
           if (index >= 0) selection = String(index);
         }
         saveTrackList(result);
+        scanned = true;
       }
-      if (!pending) setStatus(result.length ? "הסריקה הסתיימה. בחירת השמע נשמרה." : "לא נמצאו רצועות נוספות בסריקה.");
+      if (!pending && !autoTried) setStatus(result.length ? "הסריקה הסתיימה. בחירת השמע נשמרה." : "לא נמצאו רצועות נוספות בסריקה.");
     } catch (err) {
       if (file === owner && !ctrl.signal.aborted) setStatus(err.message);
     } finally {
-      if (file === owner && !ctrl.signal.aborted) { refreshing = false; paint(); restoreOrPreferAudio(); }
+      if (file === owner && !ctrl.signal.aborted) { refreshing = false; paint(); restoreOrPreferAudio(); if (scanned) void maybeAutoImport(); }
     }
   }
   discover.onclick = refresh;
@@ -253,22 +283,57 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference }) {
     void choose(value);
   };
   subSelect.onchange = () => { wantedSubtitle = trackKey(subs()[Number(subSelect.value)]); onPreference?.(); };
-  subButton.onclick = async () => {
-    if (!file || loadingSubtitle || refreshing || !subSelect.value) return;
-    const owner = file, idx = Number(subSelect.value), ctrl = subCtrl = new AbortController();
+  async function importTrackByIndex(idx, auto = false) {
+    if (!file || loadingSubtitle || refreshing || !Number.isInteger(idx)) return;
+    if (!eligibleSub(subs()[idx])) return;
+    autoTried = true;
+    const owner = file, ctrl = subCtrl = new AbortController();
     loadingSubtitle = true; paint();
     const alive = () => file === owner && subCtrl === ctrl && !ctrl.signal.aborted;
     try {
-      const result = await extractEmbeddedSubtitle(owner, idx, (pct) => { if (alive()) setStatus(`מחלץ כתוביות במכשיר (${pct}%).`); }, ctrl.signal);
+      if (auto) setSubStatus("מחלץ את כתובית ברירת המחדל מהווידאו במכשיר...");
+      const result = await extractEmbeddedSubtitle(owner, idx, (pct) => { if (alive()) setSubStatus(`מחלץ כתוביות במכשיר (${pct}%).`); }, ctrl.signal);
       if (!alive()) return;
-      const ok = await onSubtitle(result.file, result.fonts, alive);
-      if (alive() && ok) setStatus(`נטענה רצועת כתוביות ${idx + 1}${result.fonts.length ? ` עם ${result.fonts.length} גופנים מהווידאו` : ""}.`);
-      else if (alive()) setStatus("הרצועה לא נטענה. הכתוביות הקודמות נשארו בפרויקט.");
+      const ok = await onSubtitle(result.file, result.fonts, alive, auto);
+      if (alive() && ok) setSubStatus(`${auto ? "נטענה אוטומטית " : "נטענה "}רצועת כתוביות ${idx + 1}${result.fonts.length ? ` עם ${result.fonts.length} גופנים מהווידאו` : ""}. אפשר לבחור רצועה אחרת מהתפריט.`);
+      else if (alive()) setSubStatus("הרצועה לא נטענה. הכתוביות הקודמות נשארו בפרויקט.");
     } catch (err) {
-      if (alive()) setStatus(err.message);
+      if (alive()) setSubStatus(`${err.message} אפשר לנסות שוב עם כפתור ״טען לעריכה״.`);
     } finally {
       if (alive()) { loadingSubtitle = false; paint(); }
     }
+  }
+  // חילוץ אוטומטי של רצועת ברירת המחדל (הכתוביות המלאות) כשטוענים וידאו בלי כתוביות בפרויקט.
+  async function maybeAutoImport() {
+    if (autoTried || refreshing || loadingSubtitle || !file) return;
+    const all = subs(), eligible = all.filter(eligibleSub);
+    if (!all.length) { setSubStatus("לא נמצאו כתוביות מוטמעות. אפשר לטעון כתוביות מקובץ נפרד."); return; }
+    if (!eligible.length) {
+      autoTried = true;
+      setSubStatus("לא נמצאה רצועת טקסט נתמכת. כתוביות תמונה (למשל PGS או VobSub) וכתוביות צרובות אינן ניתנות לעריכה. אפשר לטעון קובץ כתוביות בנפרד.");
+      return;
+    }
+    const pick = chooseFullSubtitleIndex(eligible);
+    if (pick < 0) {
+      autoTried = true;
+      setSubStatus("נמצאו רק רצועות שלטים/שירים בווידאו. בחר רצועה מהתפריט ולחץ ״טען לעריכה״.");
+      return;
+    }
+    if (!shouldAutoImport?.()) {
+      autoTried = true;
+      setSubStatus("הכתוביות שכבר פתוחות נשארו בפרויקט. כדי להחליף אותן, בחר רצועה ולחץ ״טען לעריכה״.");
+      return;
+    }
+    autoTried = true;
+    const chosen = eligible[pick], idx = all.indexOf(chosen);
+    wantedSubtitle = trackKey(chosen);
+    onPreference?.();
+    paint();
+    await importTrackByIndex(idx, true);
+  }
+  subButton.onclick = () => {
+    if (!file || loadingSubtitle || refreshing || subSelect.value === "") return;
+    void importTrackByIndex(Number(subSelect.value), false);
   };
   function loaded() {
     if (!file) return;
@@ -282,25 +347,32 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference }) {
   video.addEventListener("loadedmetadata", loaded);
 
   return {
+    cancelSubtitleImport() {
+      if (!loadingSubtitle) return;
+      subCtrl?.abort();
+      loadingSubtitle = false;
+      setSubStatus("החילוץ בוטל כדי לטעון את קובץ הכתוביות שבחרת.");
+      paint();
+    },
     adjustVolume: (delta) => { if (canSetVolume) setVolume(volume + delta); },
     resetSound: () => { muted = false; restoreVolume = 1; setVolume(1); },
     preferences: () => ({ audio: wantedAudio, subtitle: wantedSubtitle || (subSelect.value ? trackKey(subs()[Number(subSelect.value)]) : null) }),
-    reset(nextFile, preferences = {}) {
+    reset(nextFile, preferences = {}, autoImport = true) {
       fileCtrl?.abort(); audioCtrl?.abort(); subCtrl?.abort();
       stopPreview(); restoreNative();
       file = nextFile;
       fileCtrl = new AbortController();
-      refreshing = false; loadingSubtitle = false; restoringAudio = false;
+      refreshing = false; loadingSubtitle = false; restoringAudio = false; autoTried = !autoImport;
       wantedAudio = preferences?.audio || null;
       wantedSubtitle = preferences?.subtitle || null;
       tracks = []; selection = "original"; pending = ""; originalNative = [];
-      paint(); setStatus();
+      paint(); setStatus(); setSubStatus();
     },
     async inspect(nextFile) {
       const ctrl = fileCtrl;
       const found = await inspectMkvTracks(nextFile);
       if (ctrl !== fileCtrl || ctrl.signal.aborted) return;
-      if (found.length) { saveTrackList(found); restoreOrPreferAudio(); }
+      if (found.length) { saveTrackList(found); restoreOrPreferAudio(); void maybeAutoImport(); }
       else if (nextFile.size <= 2_000_000_000) await refresh();
       else if (!tracks.length) setStatus("לא נמצאה טבלת רצועות מהירה. לחץ על סריקת רצועות כדי לקרוא את הרצועות מהקובץ.");
     }

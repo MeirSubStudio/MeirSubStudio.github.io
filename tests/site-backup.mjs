@@ -33,3 +33,14 @@ const marked = { ...project, cues: [{ ...project.cues[0], qaRestore: { text: { b
 const p2 = parseFullBackup({ ...JSON.parse(JSON.stringify(file)), project: marked }, []);
 assert.deepEqual(Object.keys(p2.project.cues[0].qaRestore), ['text']);
 console.log('PASS site backup: AES-GCM sealed keys for every provider, wrong password, tamper and iteration binding, allowlisted settings, strict validation, leak guard, QA marks');
+
+const layout = { ...project, cues: [{ ...project.cues[0], position: {x:.35, y:.67, align:7}, background:{mode:'box',color:'#123456'} }] };
+const withLayout = parseFullBackup({ ...JSON.parse(JSON.stringify(file)), project: layout }, []);
+assert.deepEqual(withLayout.project.cues[0].position, {x:.35, y:.67, align:7});
+assert.deepEqual(withLayout.project.cues[0].background, {mode:'box',color:'#123456'});
+layout.cues[0].position = {x:1.1,y:0,align:2};
+layout.cues[0].background = {mode:'box',color:'bad'};
+const badLayout = parseFullBackup({ ...JSON.parse(JSON.stringify(file)), project: layout }, []);
+assert.equal(badLayout.project.cues[0].position, undefined);
+assert.equal(badLayout.project.cues[0].background, undefined);
+console.log('PASS backup position and cue background round trip, bad values safely skipped');

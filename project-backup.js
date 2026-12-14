@@ -114,6 +114,12 @@ export function readProjectBackup(p) {
     if (end <= start) reject("סדר הזמנים");
     const out = { id: c.id, start, end, original: text(c.original, 32768, "טקסט מקור"), text: text(c.text, 32768, "טקסט כתובית"), style: style(c.style) };
     if (c.ass != null) out.ass = assEvent(c.ass);
+    if (isRecord(c.position) && [c.position.x, c.position.y].every((v) => Number.isFinite(v) && v >= 0 && v <= 1) && Number.isInteger(c.position.align) && c.position.align >= 1 && c.position.align <= 9) {
+      out.position = { x: c.position.x, y: c.position.y, align: c.position.align };
+    }
+    if (isRecord(c.background) && (c.background.mode === 'off' || c.background.mode === 'box' && hex(c.background.color))) {
+      out.background = c.background.mode === 'box' ? { mode: 'box', color: hex(c.background.color) } : { mode: 'off' };
+    }
     if (isRecord(c.aiTranslation) && typeof c.aiTranslation.before === "string" && c.aiTranslation.applied === out.text) {
       out.aiTranslation = { before: text(c.aiTranslation.before, 32768, "טקסט לפני תרגום AI"), applied: out.text };
     }

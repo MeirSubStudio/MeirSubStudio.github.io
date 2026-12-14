@@ -805,6 +805,7 @@ button.qa-stat:hover { background: rgba(99,102,241,.30); }
   padding: .38em .8em; font: 700 1rem ui-monospace, monospace;
 }
 .subtitle-style-hint { flex-basis: 100%; margin: 0; }
+.style-preview-status { color: #fbd3a2; }
 #quickAssTypography { max-width: 100%; }
 
 #oveQaWidth:empty { display: none; }
@@ -812,3 +813,16 @@ button.qa-stat:hover { background: rgba(99,102,241,.30); }
 .qa-inline-fix > strong { color: #e0e7ff; }
 .qa-inline-fix > p { margin: 0; }
 .qa-findings .qa-manual-reason { color: #fbd3a2; }
+
+.cue-drag-layer { position: absolute; z-index: 17; pointer-events: none; }
+.cue-drag-layer canvas { position: absolute; display: block; pointer-events: none; }
+.video-stage.is-moving-cue .JASSUB { visibility: hidden; }
+.video-stage.is-moving-cue, #playerShell.is-full-view .video-stage.is-moving-cue * { cursor: grabbing !important; user-select: none; }
+.cue-drag-notice { position: absolute; z-index: 19; top: 10px; inset-inline-end: 12px; max-width: min(90%, 420px); max-height: 78%; overflow: auto; background: #0f172af4; border: 1px solid #8895b5; border-radius: 12px; padding: 8px 12px; }
+.cue-drag-notice p { margin: 0 0 6px; font-size: .84rem; }
+.cue-drag-notice .btn-row { margin: 0; }
+#oveAppearanceNotice { margin: 3px 0; }
+
+.ove-background-demo { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 4px 7px; background: #101623; border-radius: 6px; margin: 3px 0; }
+.ove-background-demo > span { color: #c0cade; font-size: .75rem; }
+.ove-background-demo > output { white-space: pre-line; unicode-bidi: plaintext; overflow-wrap: anywhere; font-size: .84rem; padding: 2px 6px; }

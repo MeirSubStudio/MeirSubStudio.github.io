@@ -2,11 +2,11 @@ import {
   uid, parseTimeToSec, formatSrtTime, formatShortClock,
   readSubtitleFileSmart, parseSubtitleText, createEmptyCue,
   fixHebrewTypography, smartWrapHebrew,
-  exportToSrt, exportToAss, exportToVtt, customSubtitleStyle, usesCustomSubtitleStyle,
+  exportToSrt, exportToAss, exportToVtt, customSubtitleStyle, usesCustomSubtitleStyle, canEditCueAppearance, manualCuePosition, originalCuePosition, assPositionResolution, manualCueBackground,
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit, countSubtitleChars,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, QA_LINE_LIMIT, QA_MIN_DURATION, QA_MAX_DURATION, QA_MAX_AUTO_OVERLAP, qaLineWrap
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.24";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.27";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -22,7 +22,7 @@ import { assTemplateMode, isSpokenAssStyle } from "./ass-template.js";
 import { createAssPreview } from "./ass-preview.js";
 import { readProjectBackup, encodeBackupFonts, MAX_PROJECT_SIZE } from "./project-backup.js";
 import { buildFullBackup, parseFullBackup, isFullBackup, sealKeys, openKeys, assertNoPlainSecrets, BackupError, MIN_BACKUP_PASSWORD, SITE_BACKUP_LIMIT } from "./site-backup.js";
-import { bindMediaControls, japaneseAudioIndex } from "./media-controls.js";
+import { bindMediaControls, japaneseAudioIndex, isEditableSubCodec } from "./media-controls.js";
 import { applyAiTranslation, hasAiTranslation, removeAiTranslation, setManualCueText, previousAiTranslation, restorePreviousAiTranslation } from "./ai-cue-history.js";
 
 const migrateInstructions = migrateAiInstructions;
@@ -35,6 +35,14 @@ const VIDEO_POSITION_KEY = "meir_substudio_position_v1";
 const VIDEO_COPY_LIMIT = 512 * 1024 * 1024;
 const sameVideo = (saved, file) => saved?.name === file?.name && saved?.size === file?.size && (saved?.lastModified == null || saved.lastModified === file.lastModified);
 const $ = (id) => document.getElementById(id);
+
+// Meir's preferred appearance, shared by fresh sessions and the explicit reset.
+const DEFAULT_SUBTITLE_STYLE = Object.freeze({
+  fontFamily: "Heebo", previewFontFamily: "Narkisim", fontSize: 37,
+  color: "#ffffff", outlineColor: "#000000", bgBox: false,
+  bold: true, italic: false, underline: false, align: 2,
+  outline: 4, shadow: 1.5, marginL: 60, marginR: 60, marginV: 55
+});
 
 const state = {
   videoFile: null,
@@ -60,23 +68,7 @@ const state = {
   drawerOpen: false, // חלון הצד סגור כברירת מחדל!
   autoFollow: true,
   subVisible: true,
-  globalStyle: {
-    fontFamily: "Heebo",
-    previewFontFamily: "",
-    fontSize: 28,
-    color: "#ffffff",
-    outlineColor: "#000000",
-    bgBox: true,
-    bold: false,
-    italic: false,
-    underline: false,
-    align: 2,
-    outline: null,
-    shadow: null,
-    marginL: null,
-    marginR: null,
-    marginV: null
-  },
+  globalStyle: { ...DEFAULT_SUBTITLE_STYLE },
   undoStack: [],
   redoStack: [],
   aiAbortCtrl: null,
@@ -102,11 +94,15 @@ function setBusy(on) {
 const committedCues = () => state.editingCueId && state.editingCueSnapshot
   ? state.cues.map((cue) => cue.id === state.editingCueId ? state.editingCueSnapshot : cue)
   : state.cues;
-const makeUndo = (cues = committedCues()) => ({ cues: JSON.stringify(cues), assDoc: state.assDoc, assFonts: state.assFonts });
+const makeUndo = (cues = committedCues()) => ({ cues: JSON.stringify(cues), assDoc: state.assDoc, assFonts: state.assFonts, subFileName: state.subFileName });
 function restoreUndo(entry) {
   state.cues = JSON.parse(entry.cues);
   state.assDoc = entry.assDoc;
   state.assFonts = entry.assFonts;
+  if (state.subFileName !== entry.subFileName) {
+    state.subFileName = entry.subFileName;
+    $("projectStatusSub").textContent = [state.videoFile?.name, state.subFileName && `${state.subFileName} (${state.cues.length} שורות)`].filter(Boolean).join(" • ") || "טען וידאו או כתוביות כדי להתחיל";
+  }
   syncPreviewFonts();
 }
 function pushUndo() {
@@ -383,7 +379,7 @@ async function pickVideoFileWithHandle() {
   $("fileInputVideo").click();
 }
 
-async function loadVideoFile(file, handle = null, isAutoRestore = false) {
+async function loadVideoFile(file, handle = null, isAutoRestore = false, hasSidecar = false) {
   if (!file) return;
   const revision = ++state.mediaRevision;
   const prior = state.lastVideoMeta;
@@ -391,7 +387,7 @@ async function loadVideoFile(file, handle = null, isAutoRestore = false) {
   state.rememberVideo = true;
   state.pendingSeekTime = matches ? (isAutoRestore ? state.pendingSeekTime : Number(prior.currentTime || 0)) : 0;
   state.restoringSeek = state.pendingSeekTime > 0;
-  mediaControls.reset(file, matches ? prior.preferences : undefined);
+  mediaControls.reset(file, matches ? prior.preferences : undefined, !hasSidecar);
   delete $("mkvDefaultAudioSel").dataset.changed;
   state.videoTracks = [];
   if (state.videoObjectUrl) URL.revokeObjectURL(state.videoObjectUrl);
@@ -427,7 +423,10 @@ function updateVideoTrackSummary(tracks) {
   const a = tracks.filter((t) => t.type === 2), s = tracks.filter((t) => t.type === 17);
   const parts = [state.videoFile?.name || "אין קובץ וידאו טעון"];
   if (a.length) parts.push(`🔊 ${a.length} רצועות שמע (${a.map((t) => t.lang).join(", ")})`);
-  if (s.length) parts.push(`💬 ${s.length} רצועות כתוביות בקובץ`);
+  if (s.length) {
+    const locked = s.filter((t) => !isEditableSubCodec(t.codec)).length;
+    parts.push(`💬 ${s.length} רצועות כתוביות בקובץ${locked ? ` (${locked} לא ניתנות לעריכה)` : ""}`);
+  }
   $("videoTrackSummary").textContent = parts.join(" • ");
   if (!$("exportModal").classList.contains("hidden")) renderExportModalState();
   if (state.videoFile) persistAutosave(true);
@@ -440,8 +439,12 @@ function restoreAssSource(snapshot = {}) {
 }
 
 let subLoadRevision = 0;
-async function loadSubtitleFile(file, fonts = [], isCurrent = () => true) {
+async function loadSubtitleFile(file, fonts = [], isCurrent) {
   if (!file) return false;
+  if (!isCurrent) {
+    mediaControls?.cancelSubtitleImport();
+    isCurrent = () => true;
+  }
   const revision = ++subLoadRevision;
   setBusy(true);
   try {
@@ -619,26 +622,26 @@ function selectedPlaybackFont() {
 function syncPlaybackFontStatus() {
   const name = selectedPlaybackFont();
   const el = $("playbackFontStatus");
-  const ready = !["Narkisim", "David", "FrankRuehl"].includes(name) ||
+  const ready = selectedAssTypography() !== "custom" || !["Narkisim", "David", "FrankRuehl"].includes(name) ||
     previewFonts.some((bytes) => sniffFontFamily(bytes)?.toLowerCase() === name.toLowerCase());
   el.hidden = ready;
-  el.textContent = ready ? "" : `${name} לא נטען ל-ASS: טען גופן בייצוא / MKV`;
+  el.textContent = ready ? "" : `${name} לא נטען ל-ASS. מוצג גופן חלופי. אפשר לטעון את הגופן בחלון ייצוא / MKV.`;
 }
 let lastFallback = "", previewTimer = null, assReady = false;
+let stylePreviewKey = "";
 function selectedAssTypography() { return assTemplateMode($("expAssTypography")?.value); }
 
 function updateAssPreview() {
   const video = $("videoPlayer");
-  const playbackFont = selectedPlaybackFont();
   const newDocument = state.assDoc !== previewSource;
   previewSource = state.assDoc;
   const mode = selectedAssTypography();
-  if (state.cues.length && state.videoFile && video.videoWidth && (state.assDoc || mode !== "source")) {
+  if (state.cues.length && state.videoFile && video.videoWidth && (state.assDoc || mode !== "source" || state.cues.some((c) => c.position || c.background))) {
     assCueIds = state.cues.map((cue) => cue.id);
     const previewIds = new Map(state.cues.map((cue, index) => [cue, index + 1]));
     assContent = state.assDoc
-      ? exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, cleanRomaji: $("expCleanRomaji").checked, previewIds, previewFont: playbackFont })
-      : exportToAss(state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, previewIds, previewFont: playbackFont });
+      ? exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, cleanRomaji: $("expCleanRomaji").checked, previewIds })
+      : exportToAss(state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, previewIds });
   } else { assContent = null; assCueIds = []; }
   assReady = assPreview.update(assContent, previewFonts, state.subVisible && !state.editingCueId, newDocument, assCueIds);
 }
@@ -663,6 +666,20 @@ function renderActiveSubtitleOnVideo(tick = false) {
     const prevActive = state.activeCueId;
     state.activeCueId = (active.find((c) => Number(c.style?.align || 2) <= 3) || active[0])?.id || null;
     if (prevActive !== state.activeCueId && drawerVisible()) highlightActiveDrawerCue();
+    const mode = selectedAssTypography();
+    const keyForHint = `${mode}:${Boolean(state.videoFile)}:${state.subVisible}:${active.map((c) => `${c.id}:${c.text}`).join(",")}`;
+    if (stylePreviewKey !== keyForHint) {
+      stylePreviewKey = keyForHint;
+      const message = mode !== "custom" || !state.videoFile ? "" : !state.subVisible
+        ? "הכתוביות מוסתרות. הדלק אותן בנגן כדי לראות את העיצוב."
+        : !active.length ? "אין כתובית ברגע הזה. עבור לקטע עם דיאלוג כדי לראות את העיצוב."
+        : active.every((cue) => !usesCustomSubtitleStyle(cue, state.assDoc?.playResY, isPreservedRomaji(cue, { scriptHeight: state.assDoc?.playResY })))
+          ? "הכתובית שמוצגת עכשיו שומרת על עיצוב המקור (למשל קריוקי, מיקום מיוחד או אפקט). בדיאלוג רגיל תראה את השינויים."
+          : "";
+      const hint = $("subtitleStylePreviewStatus");
+      hint.textContent = message;
+      hint.hidden = !message;
+    }
     if (assReady && !state.editingCueId && state.subVisible) {
       box.classList.add("hidden");
       lastFallback = "";
@@ -672,11 +689,10 @@ function renderActiveSubtitleOnVideo(tick = false) {
     const shouldHide = !active.length;
     box.classList.toggle("hidden", shouldHide);
     if (shouldHide) return;
-    const key = JSON.stringify([active.map((c) => [c.id, c.text, c.original, c.style]), gs, selectedAssTypography(), overlay.clientHeight, overlay.clientWidth]);
+    const key = JSON.stringify([active.map((c) => [c.id, c.text, c.original, c.style, c.position, c.background]), gs, selectedAssTypography(), overlay.clientHeight, overlay.clientWidth]);
     if (key === lastFallback) return;
     lastFallback = key;
     const groups = new Map();
-    const mode = selectedAssTypography();
     const width = overlay.clientWidth || video.clientWidth || 800;
     const height = overlay.clientHeight || video.clientHeight || 450;
     const custom = mode === "custom" ? customSubtitleStyle(gs, height, width) : null;
@@ -687,8 +703,10 @@ function renderActiveSubtitleOnVideo(tick = false) {
       const customCue = custom && usesCustomSubtitleStyle(cue, state.assDoc?.playResY, preserved?.has(cue));
       const styleEdited = (key) => !cue.ass || st[key] !== cue.ass.style?.[key];
       const explicitAlign = Number(st.align) && Number(st.align) !== 2 && (!customCue || styleEdited("align")) ? Number(st.align) : 0;
-      const align = Math.min(9, Math.max(1, explicitAlign || Number(customCue ? custom.align : gs.align) || 2));
-      const groupKey = `${align}:${Boolean(customCue)}`;
+      const manualPos = canEditCueAppearance(cue) && manualCuePosition(cue);
+      const manualBg = canEditCueAppearance(cue) && manualCueBackground(cue);
+      const align = manualPos?.align || Math.min(9, Math.max(1, explicitAlign || Number(customCue ? custom.align : gs.align) || 2));
+      const groupKey = manualPos ? `xy:${cue.id}` : `${align}:${Boolean(customCue)}`;
       let group = groups.get(groupKey);
       if (!group) {
         group = document.createElement("div");
@@ -700,6 +718,15 @@ function renderActiveSubtitleOnVideo(tick = false) {
           if (align <= 3) group.style.bottom = `${custom.marginV}px`;
           if (align >= 7) group.style.top = `${custom.marginV}px`;
           group.style.maxWidth = `calc(100% - ${custom.marginL + custom.marginR}px)`;
+        }
+        if (manualPos) {
+          group.style.inset = 'auto';
+          group.style.left = `${manualPos.x * 100}%`;
+          group.style.top = `${manualPos.y * 100}%`;
+          const x = align % 3 === 1 ? 0 : align % 3 === 2 ? -50 : -100;
+          const y = align <= 3 ? -100 : align <= 6 ? -50 : 0;
+          group.style.transform = `translate(${x}%, ${y}%)`;
+          group.style.width = 'max-content';
         }
         groups.set(groupKey, group);
       }
@@ -719,7 +746,7 @@ function renderActiveSubtitleOnVideo(tick = false) {
       const assStyle = cue.ass?.fields?.[cue.ass.columns.findIndex((k) => k.toLowerCase() === "style")];
       const template = (mode === "may" || mode === "april") && !(cue.ass && cue.text === cue.ass.plain &&
         /^\s*fx\s*$/i.test(cue.ass.fields[cue.ass.columns.findIndex((k) => k.toLowerCase() === "effect")] || ""));
-      const previewFont = !isPreservedRomaji(cue, {scriptHeight: state.assDoc?.playResY}) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(paragraph) && !(cue.ass && cue.text === cue.ass.plain && /\\(?:k[oft]?\d|p[1-9])/i.test(cue.ass.raw || "")) ? selectedPlaybackFont() : "";
+      const previewFont = !isPreservedRomaji(cue, {scriptHeight: state.assDoc?.playResY}) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(paragraph) && !(cue.ass && cue.text === cue.ass.plain && /\\(?:k[oft]?\d|p[1-9])/i.test(cue.ass.raw || "")) ? (mode === "custom" ? selectedPlaybackFont() : "") : "";
       node.style.fontFamily = `"${String(previewFont || (template ? "Narkisim" : st.fontFamily || gs.fontFamily || "Heebo")).replace(/["\\]/g, "")}", sans-serif`;
       maybeWarnFontFallback(template && (!previewFont || previewFont === "Narkisim"));
       const designHeight = state.assDoc?.playResY || 1080;
@@ -747,6 +774,20 @@ function renderActiveSubtitleOnVideo(tick = false) {
         } else {
           node.style.webkitTextStroke = `${custom.outline * 2}px ${custom.outlineColor}`;
           node.style.paintOrder = "stroke fill";
+        }
+      }
+      if (manualBg) {
+        node.classList.toggle('has-bg', manualBg.mode === 'box');
+        node.style.background = manualBg.mode === 'box' ? `${manualBg.color}99` : 'transparent';
+        if (manualBg.mode === 'box') {
+          node.style.webkitTextStroke = '0';
+          node.style.textShadow = 'none';
+          node.style.borderRadius = '0';
+          node.style.padding = `${Math.max(2, height / 170)}px`;
+        } else if (customCue && custom.boxed) {
+          node.style.webkitTextStroke = `${custom.outline * 2}px ${custom.outlineColor}`;
+          node.style.paintOrder = 'stroke fill';
+          node.style.padding = '';
         }
       }
       group.append(node);
@@ -794,6 +835,29 @@ function syncOveHistoryButtons(cue = getEditingCue()) {
 }
 fillOveOnceModels();
 
+function refreshCueBackgroundDemo(cue) {
+  const demo = $('oveBackgroundDemo');
+  if (demo.hidden) return;
+  const bg = manualCueBackground(cue), custom = selectedAssTypography() === 'custom';
+  const sample = $('oveBackgroundSample');
+  sample.textContent = (cue.text || cue.original || '').slice(0, 90);
+  sample.style.color = cue.style?.color || state.globalStyle.color || '#ffffff';
+  const color = bg?.mode === 'box' ? bg.color : !bg && custom && state.globalStyle.bgBox ? state.globalStyle.outlineColor : '';
+  sample.style.background = color ? `${color}99` : 'transparent';
+}
+function syncCueAppearanceInputs(cue) {
+  const supported = canEditCueAppearance(cue);
+  const bg = manualCueBackground(cue);
+  $('oveBackgroundMode').disabled = !supported;
+  $('oveBackgroundColor').disabled = !supported;
+  $('oveBackgroundMode').value = bg?.mode || 'inherit';
+  $('oveBackgroundColor').value = bg?.color || state.globalStyle.outlineColor || '#000000';
+  $('btnResetCuePosition').hidden = !manualCuePosition(cue);
+  const note = $('oveAppearanceNotice');
+  note.hidden = supported;
+  note.textContent = supported ? '' : 'שינוי רקע וגרירה אינם זמינים לכתובית ריקה או לכיתוב עם תנועה, קריוקי או אפקטים מוגנים.';
+}
+
 function openOnVideoEditor(cueId = null) {
   const video = $("videoPlayer");
   let cue = cueId ? state.cues.find((c) => c.id === cueId) : findCueAtTime(video.currentTime || 0);
@@ -840,6 +904,8 @@ function openOnVideoEditor(cueId = null) {
   $("oveRotateVal").textContent = `${Number(st.rotate) || 0}°`;
   $("oveAlignSelect").value = String(st.align || 2);
 
+  $('oveBackgroundDemo').hidden = true;
+  syncCueAppearanceInputs(cue);
   updateOveCps(cue);
   syncOveHistoryButtons(cue);
   oveQaUndo = [];
@@ -887,11 +953,23 @@ function closeOnVideoEditor(resumePlayback = false, revert = false, keepDraft = 
   } else if (!revert && state.editingCueId && state.editingCueSnapshot) {
     const cur = state.cues.find((c) => c.id === state.editingCueId);
     if (cur && JSON.stringify(cur) !== JSON.stringify(state.editingCueSnapshot)) {
+      const priorCue = state.editingCueSnapshot;
       const prevCues = state.cues.map((c) => (c.id === cur.id ? state.editingCueSnapshot : c));
       const entry = makeUndo(prevCues);
       state.undoStack.push(entry);
       // Expose a dedicated report undo only if no unrelated editor changes share this save.
-      if (oveQaUndo.length && JSON.stringify(withoutOveQaChanges(cur)) === JSON.stringify(state.editingCueSnapshot)) lastQaUndo = entry;
+      if (oveQaUndo.length && JSON.stringify(withoutOveQaChanges(cur)) === JSON.stringify(priorCue)) lastQaUndo = entry;
+      if (oveQaUndo.length && qaState?.revision === subLoadRevision) {
+        const textKinds = (cur.qaRestore?.text?.kinds || []).flatMap((k) => k.split('+'));
+        if (textKinds.length && cur.text !== priorCue.text && qaRestoreStatus(cur).ok.includes('text')) {
+          recordQaFixed([{ cueId: cur.id, kinds: textKinds, proposed: cur.text }]);
+        }
+        if (cur.end !== priorCue.end && qaRestoreStatus(cur).ok.includes('time') && cur.qaRestore?.time?.kinds.includes('overlap')) {
+          const previous = analyzeSubtitlesQa(prevCues, getQaOptions());
+          const peers = previous.issues.filter((row) => row.findings.some((f) => f.kind === 'overlap' && f.withId === cur.id)).map((row) => row.cueId);
+          recordQaFixed([{ cueId: cur.id, kinds: ['overlap'], peers, newEnd: cur.end }]);
+        }
+      }
       if (state.undoStack.length > 40) state.undoStack.shift();
       state.redoStack = [];
       updateUndoButtons();
@@ -2160,10 +2238,10 @@ const qaBody = () => $('qaModal').querySelector('.modal-body');
 const qaAttrs = (value) => escapeHtml(String(value));
 const qaTextBlock = (value) => `<span class="qa-text" dir="${cueDisplayDirection(value)}">${escapeHtml(value) || 'אין טקסט'}</span>`;
 
-function rememberQaPosition() {
+function rememberQaPosition(preferred = null) {
   if (!qaState || qaState.draft || $('qaModal').classList.contains('hidden')) return;
   const body = qaBody(), bounds = body.getBoundingClientRect();
-  const row = [...$('qaIssueList').querySelectorAll('.qa-row')].find((el) => {
+  const row = preferred || [...$('qaIssueList').querySelectorAll('.qa-row')].find((el) => {
     const r = el.getBoundingClientRect();
     return r.bottom > bounds.top + 1 && r.top < bounds.bottom;
   });
@@ -2176,9 +2254,30 @@ function restoreQaPosition() {
   const anchor = rows.find((el) => el.dataset.qaKey === pos.cueId)
     || rows.find((el) => Number(el.dataset.qaStart) >= pos.start) || rows.at(-1);
   if (!pos.cueId || !anchor) { body.scrollTop = pos.scroll; return; }
-  const offset = Math.max(pos.offset, anchor.dataset.qaKey === pos.cueId ? -anchor.offsetHeight + 8 : 0);
+  const offset = Math.max(pos.offset, anchor.dataset.qaKey === pos.cueId ? 8 - Math.min(anchor.offsetHeight, 52) : 0);
   body.scrollTop += anchor.getBoundingClientRect().top - body.getBoundingClientRect().top - offset;
 }
+const qaSuggestedActions = {
+  overlap: ['times', 'בדוק זמנים ומעבר בין הכתוביות'], speed: ['times', 'פתח זמן תצוגה לעריכה'],
+  short: ['times', 'בדוק וערוך את משך התצוגה'], long: ['times', 'בדוק וערוך את זמן הסיום'],
+  width: ['text', 'ערוך את מעברי השורה'], lines: ['text', 'ערוך את חלוקת השורות'],
+  punctuation: ['text', 'בדוק וערוך את הפיסוק'], untranslated: ['text', 'השווה למקור וערוך תרגום'],
+  mixed: ['text', 'בדוק וערוך את המילים בלטינית'], glossary: ['text', 'השווה למקור ותקן את האיות'],
+  empty: ['text', 'פתח את שדה הכתובית למילוי']
+};
+function qaManualAction(f, cueId = null) {
+  const [target, label] = qaSuggestedActions[f.kind];
+  return `<p class="small-note muted">מומלץ לבדוק ידנית. לא ייעשה שינוי אוטומטי.</p><button type="button" class="btn btn-xs btn-glass" ${cueId ? `data-qa-edit="${qaAttrs(cueId)}" data-qa-field="${target}"` : `data-ove-qa-field="${target}"`}>${label}</button>`;
+}
+function focusQaEditorField(field) {
+  if (!field) return;
+  $('oveQa').open = true;
+  const focus = field === 'times' ? $('oveQaEnd') : $('oveTextInput');
+  if (field === 'times') $('oveQaTimes').open = true;
+  focus.focus({ preventScroll: true });
+  focus.scrollIntoView({ block: 'nearest' });
+}
+
 function qaReadingAdvice(f) {
   return f.kind === 'speed' ? ` לפי אורך הטקסט הנוכחי, יעד הקריאה דורש כ-${f.suggestedDuration} שניות. זה אומדן בלבד, לא הצעת תזמון אוטומטית.` : '';
 }
@@ -2287,7 +2386,7 @@ function renderOveQa({ resetTimes = false, openForWidth = false } = {}) {
   if (width && openForWidth) $('oveQa').open = true;
   const hasUndo = oveQaUndo.length && qaSameFields(qaFieldSnapshot(cue, oveQaUndo.at(-1).fields), oveQaUndo.at(-1).after);
   $('oveQaSummary').textContent = `בקרת איכות לכתובית · ${findings.length ? `${findings.length} ${findings.length === 1 ? 'הערה' : 'הערות'}` : 'אין הערות'}`;
-  $('oveQaFindings').innerHTML = findings.map((f) => `<li><strong>${escapeHtml(f.label)}</strong><p>${qaKinds[f.kind][1]}${qaReadingAdvice(f)}</p>${f.manualReason ? `<p class="qa-manual-reason">למה אין הצעה: ${escapeHtml(f.manualReason)}</p>` : ''}${f.kind === 'overlap' ? `<button type="button" class="btn btn-xs btn-glass" data-ove-qa-related="${qaAttrs(f.withId)}">עבור לכתובית #${f.withIndex + 1} (העריכה כאן תישאר בטיוטה)</button>` : ''}</li>`).join('');
+  $('oveQaFindings').innerHTML = findings.map((f) => `<li><strong>${escapeHtml(f.label)}</strong><p>${qaKinds[f.kind][1]}${qaReadingAdvice(f)}</p>${f.manualReason ? `<p class="qa-manual-reason">למה אין הצעה: ${escapeHtml(f.manualReason)}</p>` : ''}${!owned.some((p) => p.kind === f.kind && (f.kind !== 'overlap' || p.peers?.includes(f.withId))) ? qaManualAction(f) : ''}${f.kind === 'overlap' ? `<button type="button" class="btn btn-xs btn-glass" data-ove-qa-related="${qaAttrs(f.withId)}">עבור לכתובית #${f.withIndex + 1} (העריכה כאן תישאר בטיוטה)</button>` : ''}</li>`).join('');
   $('oveQaManual').hidden = !findings.length || findings.every((f) => owned.some((p) => p.kind === f.kind));
   $('oveQaWidth').innerHTML = width ? `<div class="qa-fix-row qa-inline-fix"><strong>תיקון מוצע: שבירת שורה</strong>${qaWidthComparison(width)}
     <div class="btn-row"><button type="button" class="btn btn-xs btn-primary" id="btnOveQaApplyWidth">החל פיצול בטיוטה</button></div>
@@ -2424,11 +2523,13 @@ function openQaModal() {
   }
   $('qaOverlapNote').hidden = !report.manualOverlapPairs;
   $('qaOverlapNote').textContent = 'חפיפות שאינן מתאימות לקיצור בטוח נשארות לבדיקה ידנית, למשל חפיפה ארוכה או כתובית שתיעלם מהר מדי.';
+  const correctedCounts = {};
+  for (const row of qaFixedRows()) for (const kind of row.kinds) correctedCounts[kind] = (correctedCounts[kind] || 0) + 1;
   const issueCounts = {};
   for (const { findings } of report.issues) for (const kind of new Set(findings.map((f) => f.kind))) issueCounts[kind] = (issueCounts[kind] || 0) + 1;
   $('qaIssueFilter').replaceChildren(new Option(`כל ההערות (${report.issueCount})`, 'all'), ...Object.entries(qaKinds)
-    .filter(([kind]) => issueCounts[kind] || qaState.filter === kind)
-    .map(([kind, [label]]) => new Option(`${label} (${issueCounts[kind] || 0})`, kind)));
+    .filter(([kind]) => issueCounts[kind] || correctedCounts[kind] || qaState.filter === kind)
+    .map(([kind, [label]]) => new Option(`${label} (${issueCounts[kind] || 0}${correctedCounts[kind] ? ` · ${correctedCounts[kind]} תוקנו` : ''})`, kind)));
   $('qaIssueFilter').value = qaState.filter;
   renderQaResults();
   setQaPreviewMode(false);
@@ -2439,57 +2540,59 @@ function openQaModal() {
 function qaMatchingIssues() {
   return qaState.report.issues.filter((i) => qaState.filter === 'all' || i.findings.some((f) => f.kind === qaState.filter));
 }
-// A row fixed through this report stays in place, marked fixed, until the fix
-// is undone or the cue changes again. Only report-applied fixes are recorded;
-// a cue flagged again by a fresh check shows as an issue, not as fixed.
+// Track a fix by row, finding kind and the exact applied value. Keep remaining
+// warnings visible even when a narrower filter is showing the repaired finding.
 function recordQaFixed(entries) {
   if (!qaState) return;
   const fixed = qaState.fixed || (qaState.fixed = new Map());
-  const batch = state.undoStack.at(-1);
   for (const e of entries) {
-    const checks = [];
-    if (e.proposed !== undefined) checks.push({ cueId: e.cueId, text: e.proposed });
-    if (e.newEnd !== undefined) checks.push({ cueId: e.cueId, end: e.newEnd });
-    const rowIds = new Set(e.proposed !== undefined ? [e.cueId] : []);
-    for (const peer of e.peers || []) rowIds.add(peer);
-    for (const id of rowIds) {
-      const prev = fixed.get(id);
-      fixed.set(id, { cueId: id, targetId: e.cueId,
-        kinds: [...new Set([...(prev?.kinds || []), ...e.kinds])],
-        checks: [...(prev?.checks || []), ...checks], batch });
+    const targets = new Set([...(e.proposed !== undefined ? [e.cueId] : []), ...(e.peers || [])]);
+    for (const id of targets) {
+      const row = fixed.get(id) || new Map();
+      for (const kind of e.kinds) {
+        if (!(kind === 'overlap' ? e.peers?.includes(id) : id === e.cueId && e.proposed !== undefined)) continue;
+        if (kind !== 'overlap') for (const mark of row.values()) {
+          if (mark.text !== undefined) mark.text = e.proposed;
+        }
+        row.set(kind, { cueId: e.cueId, ...(kind === 'overlap' ? { end: e.newEnd } : { text: e.proposed }) });
+      }
+      fixed.set(id, row);
     }
   }
 }
 function qaFixedRows() {
   const fixed = qaState?.fixed;
   if (!fixed?.size) return [];
-  const flagged = new Set(qaState.report.issues.map((issue) => issue.cueId));
+  const flagged = new Map(qaState.report.issues.map((issue) => [issue.cueId, new Set(issue.findings.map((f) => f.kind))]));
   const byId = new Map(state.cues.map((cue) => [cue.id, cue]));
   const rows = [];
-  for (const row of fixed.values()) {
-    const cue = byId.get(row.cueId);
-    const holds = cue && !flagged.has(row.cueId)
-      && (!row.batch || state.undoStack.includes(row.batch))
-      && row.checks.every((check) => {
-        const target = byId.get(check.cueId);
-        return target && (check.text === undefined || target.text === check.text)
-          && (check.end === undefined || Math.abs(target.end - check.end) < 1e-9);
-      });
-    if (holds) rows.push({ ...row, cue }); else fixed.delete(row.cueId);
+  for (const [id, marks] of fixed) {
+    const cue = byId.get(id);
+    if (!cue) { fixed.delete(id); continue; }
+    const resolved = [];
+    for (const [kind, check] of marks) {
+      const target = byId.get(check.cueId);
+      if (!target || check.text !== undefined && target.text !== check.text || check.end !== undefined && Math.abs(target.end - check.end) >= 1e-9) {
+        marks.delete(kind);
+      } else if (!flagged.get(id)?.has(kind)) resolved.push([kind, check]);
+    }
+    if (!marks.size) fixed.delete(id);
+    if (resolved.length) rows.push({ cue, cueId: id, kinds: resolved.map(([kind]) => kind), targetId: resolved.at(-1)[1].cueId });
   }
   return rows;
 }
-function qaFixedRowHtml(row, liveIndex) {
+function qaFixedRowHtml(row, liveIndex, remaining) {
   const cue = row.cue, index = liveIndex.get(row.cueId) ?? 0;
   const kindNames = row.kinds.map((kind) => qaSpecs[kind][0]).join(' · ');
   return `<details class="qa-row qa-row-fixed" data-qa-key="${qaAttrs(row.cueId)}" data-qa-start="${cue.start}"${qaState.expanded.has(row.cueId) ? ' open' : ''}>
     <summary><span class="qa-copy"><strong>#${index + 1} <bdi>${formatSrtTime(cue.start)}</bdi></strong>
       ${qaTextBlock(cue.text.length <= 180 ? cue.text : `${cue.text.slice(0, 180)}…`)}</span>
-      <span class="qa-chips"><span class="badge badge-ok">תוקן</span></span>
+      <span class="qa-chips"><span class="badge badge-ok">${remaining ? 'תוקן בסינון זה' : 'תוקן'}</span>${remaining ? '<span class="badge badge-warn">נשארו הערות</span>' : ''}</span>
     </summary>
     <div class="qa-detail">
       <p class="qa-time small-note">זמן תצוגה: <bdi dir="ltr">${formatSrtTime(cue.start)} → ${formatSrtTime(cue.end)}</bdi> · <bdi>${(cue.end - cue.start).toFixed(2)}</bdi> שניות</p>
       <div class="qa-full-text"><div><b>הכתובית אחרי התיקון</b>${qaTextBlock(cue.text)}</div>${cue.original ? `<div><b>מקור להשוואה</b><span class="qa-text" dir="auto">${escapeHtml(cue.original)}</span></div>` : ''}</div>
+      ${remaining ? `<p class="small-note muted">הערות נוספות: ${[...new Set(remaining.findings.map((f) => qaKinds[f.kind][0]))].join(' · ')}. הצג את כל ההערות כדי לבדוק אותן.</p>` : ''}
       <p class="qa-fixed-note"><strong>תוקן בדוח הזה: ${kindNames}.</strong> השורה נשארת כאן לצפייה. היא נעלמת אם התיקון מבוטל, וחוזרת להופיע כהערה אם הבעיה חוזרת.</p>
       <div class="btn-row">
         <button type="button" class="btn btn-xs btn-primary" data-qa-fixed-jump="${qaAttrs(row.targetId)}">פתח את התיקון בנגן</button>
@@ -2500,6 +2603,8 @@ function qaFixedRowHtml(row, liveIndex) {
 
 function renderQaResults() {
   const hits = qaMatchingIssues();
+  const corrected = new Map(qaFixedRows().map((row) => [row.cueId, row]));
+  const remaining = new Map(qaState.report.issues.map((issue) => [issue.cueId, issue]));
   const proposals = new Map();
   for (const p of qaState.report.proposals) {
     for (const id of p.kind === 'overlap' ? [p.cueId, ...p.peers] : [p.cueId]) {
@@ -2508,13 +2613,14 @@ function renderQaResults() {
     }
   }
   const issueRowHtml = (iss) => {
+    const fixed = corrected.get(iss.cueId);
     const sid = qaAttrs(iss.cueId), relevant = proposals.get(iss.cueId) || [];
     const width = relevant.find((p) => p.kind === "width");
     const needsTiming = relevant.some((p) => p.kind === 'overlap') || iss.findings.some((f) => ['overlap','speed','short','long'].includes(f.kind));
     return `<details class="qa-row" data-qa-key="${sid}" data-qa-start="${iss.start}"${qaState.expanded.has(iss.cueId) ? ' open' : ''}>
       <summary><span class="qa-copy"><strong>#${iss.index + 1} <bdi>${formatSrtTime(iss.start)}</bdi></strong>
         ${qaTextBlock(iss.text.length <= 180 ? iss.text : `${iss.text.slice(0,180)}…`)}</span>
-        <span class="qa-chips">${[...new Set(iss.findings.map((f) => f.kind))].map((kind) => `<span class="badge badge-warn">${qaKinds[kind][0]}</span>`).join('')}</span>
+        <span class="qa-chips">${fixed ? `<span class="badge badge-ok">תוקן חלקית: ${fixed.kinds.map((k) => qaSpecs[k][0]).join(' · ')}</span>` : ''}${[...new Set(iss.findings.map((f) => f.kind))].map((kind) => `<span class="badge badge-warn">${qaKinds[kind][0]}</span>`).join('')}</span>
       </summary>
       <div class="qa-detail">
         <p class="qa-time small-note">זמן תצוגה: <bdi dir="ltr">${formatSrtTime(iss.start)} → ${formatSrtTime(iss.end)}</bdi> · <bdi>${iss.duration.toFixed(2)}</bdi> שניות</p>
@@ -2522,7 +2628,7 @@ function renderQaResults() {
         <ul class="qa-findings">${iss.findings.map((f) => {
           const extra = qaReadingAdvice(f);
           const related = f.kind === 'overlap' ? ` <button type="button" class="btn btn-xs btn-glass" data-qa-time="${qaAttrs(f.withId)}">פתח זמנים של #${f.withIndex + 1}</button>` : '';
-          return `<li><strong>${escapeHtml(f.label)}</strong><p>${qaKinds[f.kind][1]}${extra}</p>${f.manualReason ? `<p class="qa-manual-reason">למה אין הצעה: ${escapeHtml(f.manualReason)}</p>` : ''}${related}</li>`;
+          return `<li><strong>${escapeHtml(f.label)}</strong><p>${qaKinds[f.kind][1]}${extra}</p>${f.manualReason ? `<p class="qa-manual-reason">למה אין הצעה: ${escapeHtml(f.manualReason)}</p>` : ''}${!relevant.some((p) => p.kind === f.kind && (f.kind !== 'overlap' || p.cueId === f.withId)) ? qaManualAction(f, iss.cueId) : ''}${related}</li>`;
         }).join('')}</ul>
         ${width ? `<div class="qa-fix-row qa-inline-fix"><strong>תיקון מוצע: שבירת שורה</strong>${qaWidthComparison(width)}
           <div class="btn-row"><button type="button" class="btn btn-xs btn-primary" data-qa-apply-width="${sid}">החל פיצול בכתובית #${width.index + 1}</button></div></div>` : ''}
@@ -2536,13 +2642,14 @@ function renderQaResults() {
   };
   const sortedLive = state.cues.slice().sort((a, b) => a.start - b.start);
   const liveIndex = new Map(sortedLive.map((cue, i) => [cue.id, i]));
-  const fixedRows = qaFixedRows().filter((row) => qaState.filter === 'all' || row.kinds.includes(qaState.filter));
+  const shownIssues = new Set(hits.map((row) => row.cueId));
+  const fixedRows = [...corrected.values()].filter((row) => !shownIssues.has(row.cueId) && (qaState.filter === 'all' || row.kinds.includes(qaState.filter)));
   $('qaResultsLimit').textContent = (hits.length || fixedRows.length)
     ? `מוצגות ${hits.length + fixedRows.length} כתוביות בסינון${fixedRows.length ? `, מהן ${fixedRows.length} שתוקנו` : ''} · גלול להמשך`
     : 'אין כתוביות בסינון הזה.';
   const mergedRows = [
     ...hits.map((iss) => ({ start: iss.start, index: iss.index, html: issueRowHtml(iss) })),
-    ...fixedRows.map((row) => ({ start: row.cue.start, index: liveIndex.get(row.cueId) ?? 0, html: qaFixedRowHtml(row, liveIndex) }))
+    ...fixedRows.map((row) => ({ start: row.cue.start, index: liveIndex.get(row.cueId) ?? 0, html: qaFixedRowHtml(row, liveIndex, remaining.get(row.cueId)) }))
   ].sort((a, b) => a.start - b.start || a.index - b.index);
   $('qaIssueList').innerHTML = mergedRows.length ? mergedRows.map((row) => row.html).join('') : `<div class="info-callout">${qaState.report.issueCount ? 'אין הערות בסוג שנבחר.' : 'לא נמצאו הערות בבדיקות המקומיות. עדיין כדאי לצפות ולבדוק משמעות, מגדר וסגנון מול המקור.'}</div>`;
   $('qaIssueList').querySelectorAll('details').forEach((el) => el.addEventListener('toggle', () => {
@@ -2555,16 +2662,19 @@ function renderQaResults() {
     if (btn.dataset.qaApplyWidth) {
       const proposal = qaState.report.proposals.find((p) => p.kind === 'width' && p.cueId === btn.dataset.qaApplyWidth);
       if (!proposal) return;
-      rememberQaPosition();
+      const row = btn.closest(".qa-row");
+      qaState.expanded.add(row.dataset.qaKey);
+      rememberQaPosition(row);
       applyQaChosen([proposal]);
     } else if (btn.dataset.qaProposal) showQaPreview(btn.dataset.qaProposal, Number(btn.dataset.qaProposalIndex), btn);
+    else if (btn.dataset.qaEdit) jumpFromQa(btn.dataset.qaEdit, false, btn.dataset.qaField);
     else if (btn.dataset.qaJump) jumpFromQa(btn.dataset.qaJump, false);
     else if (btn.dataset.qaTime) jumpFromQa(btn.dataset.qaTime, true);
     else if (btn.dataset.qaFixedJump) jumpFromQa(btn.dataset.qaFixedJump, true);
   };
 }
 
-function jumpFromQa(cueId, timing) {
+function jumpFromQa(cueId, timing, field) {
   const cue = state.cues.find((c) => c.id === cueId);
   if (!cue) return;
   if (state.editingCueId) closeOnVideoEditor(false, true, true);
@@ -2574,6 +2684,7 @@ function jumpFromQa(cueId, timing) {
   if (!timing) {
     qaEditorReturn = cueId;
     openOnVideoEditor(cueId);
+    focusQaEditorField(field);
     return;
   }
   $('videoPlayer').pause();
@@ -2810,7 +2921,14 @@ function bindEvents() {
     if (error) showToast("תצוגת ASS המלאה לא נטענה. מוצגות כתוביות בסיסיות במקום.", "error");
     renderActiveSubtitleOnVideo(true);
   });
-  mediaControls = bindMediaControls({ onTracks: updateVideoTrackSummary, onPreference: () => { savePlaybackPosition(); persistAutosave(true); }, onSubtitle: loadSubtitleFile });
+  mediaControls = bindMediaControls({ onTracks: updateVideoTrackSummary, onPreference: () => { savePlaybackPosition(); persistAutosave(true); }, onSubtitle: async (file, fonts, alive, auto) => {
+    if (state.aiAbortCtrl || state.singleAiController || state.editingCueId || state.editorDrafts.size) {
+      throw new Error("שמור או בטל טיוטות והמתן לסיום התרגום לפני החלפת רצועה.");
+    }
+    if (!alive() || (auto && state.cues.length)) return false;
+    return loadSubtitleFile(file, fonts, () => alive() && (!auto || !state.cues.length) &&
+      !state.aiAbortCtrl && !state.singleAiController && !state.editingCueId && !state.editorDrafts.size);
+  }, shouldAutoImport: () => !state.cues.length });
   if (typeof ResizeObserver !== "undefined") new ResizeObserver(positionSubtitleOverlay).observe(video);
   window.addEventListener("resize", positionSubtitleOverlay);
 
@@ -2884,9 +3002,11 @@ function bindEvents() {
     const items = Array.from(e.dataTransfer?.items || []);
     const files = Array.from(e.dataTransfer?.files || []);
 
+    const isSidecar = (f) => /\.(srt|ass|ssa|vtt|sbv|sub|txt)$/i.test(f.name);
+    const hasSidecar = files.some(isSidecar);
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      if (/\.(srt|ass|ssa|vtt|sbv|sub)$/i.test(file.name)) {
+      if (isSidecar(file)) {
         await loadSubtitleFile(file);
       } else if (file.type.startsWith("video/") || /\.(mkv|mp4|webm|mov|avi|m4v)$/i.test(file.name)) {
         let handle = null;
@@ -2896,7 +3016,7 @@ function bindEvents() {
             if (h && h.kind === "file") handle = h;
           }
         } catch {}
-        await loadVideoFile(file, handle, false);
+        await loadVideoFile(file, handle, false, hasSidecar);
       }
     }
   });
@@ -2972,9 +3092,124 @@ function bindEvents() {
   const picture = $("videoStage"), dragTime = $("videoDragTime");
   const isPictureTarget = (el) => el === video || Boolean(el?.closest?.(".JASSUB canvas, [data-visible-cue]"));
   let drag = null, dragFrame = 0, suppressPictureClickUntil = 0;
+  const dragLayer = $('cueDragLayer'), dragNotice = $('cueDragNotice'), dragChoices = $('cueDragChoices');
+  let preferredDragId = null, noticeTimer;
+  const clearDragNotice = () => {
+    clearTimeout(noticeTimer);
+    dragNotice.classList.add('hidden');
+    dragChoices.replaceChildren();
+    preferredDragId = null;
+  };
+  function setDragNotice(text, actions = [], timeout = 7000) {
+    clearTimeout(noticeTimer);
+    $('cueDragStatus').textContent = text;
+    dragChoices.replaceChildren(...actions.map(([label, handle]) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'btn btn-xs btn-glass'; b.textContent = label;
+      b.onclick = handle; return b;
+    }));
+    dragNotice.classList.remove('hidden');
+    if (timeout) noticeTimer = setTimeout(clearDragNotice, timeout);
+  }
+  function pictureHits(event) {
+    if (!state.subVisible) return [];
+    if (event.target.closest('.JASSUB canvas') && assReady) return assPreview.dragCuesAt(event.clientX, event.clientY);
+    return document.elementsFromPoint(event.clientX, event.clientY).flatMap((node) => {
+      const caption = node.closest('[data-visible-cue]');
+      return caption && captionTextHit(caption, event) ? [caption.dataset.visibleCue] : [];
+    }).filter((id, i, ids) => ids.indexOf(id) === i);
+  }
+  function beginCueMove(drag) {
+    const overlay = $('subtitleOverlayLayer'), box = overlay.getBoundingClientRect();
+    if (!box.width || !box.height) return false;
+    const picked = drag.cues.find((c) => c.id === preferredDragId) || (drag.cues.length === 1 ? drag.cues[0] : null);
+    if (!picked) {
+      preferredDragId = null;
+      const buttons = drag.cues.map((cue) => [`#${state.cues.indexOf(cue) + 1} ${String(cue.text).replace(/\s+/g, ' ').slice(0, 55)}`, () => {
+        preferredDragId = cue.id;
+        setDragNotice('הכתובית נבחרה. גרור אותה שוב מהמקום שבו היא מופיעה, גם באזור החפיפה.', [['בטל בחירה', clearDragNotice]], 11000);
+      }]);
+      setDragNotice('כמה כתוביות חופפות כאן. בחר איזו להזיז, ואז גרור אותה שוב.', [...buttons, ['בטל', clearDragNotice]], 0);
+      dragChoices.querySelector('button')?.focus({ preventScroll: true });
+      return false;
+    }
+    if (!canEditCueAppearance(picked) || state.editorDrafts.has(picked.id) || state.aiAbortCtrl || state.singleAiController) {
+      setDragNotice(state.editorDrafts.has(picked.id) ? 'לכתובית יש טיוטה. שמור או בטל אותה לפני הגרירה.' : state.aiAbortCtrl || state.singleAiController ? 'המתן לסיום התרגום לפני הזזת כתובית.' : 'לכתובית הזו יש קריוקי, תנועה או אפקט מוגן. המיקום המקורי נשאר.', [['סגור', clearDragNotice]]);
+      return false;
+    }
+    let capture, moving, rect = box, bx, by, bw, bh;
+    if (assReady) {
+      capture = assPreview.captureCue(picked.id, drag.x, drag.y);
+      if (!capture) return false;
+      rect = capture.canvas.getBoundingClientRect();
+      dragLayer.style.width = `${rect.width}px`; dragLayer.style.height = `${rect.height}px`;
+      capture.freeze.style.inset = '0'; capture.freeze.style.width = '100%'; capture.freeze.style.height = '100%';
+      moving = capture.moving;
+      bx = capture.x; by = capture.y; bw = capture.width; bh = capture.height;
+      moving.style.width = `${bw * 100}%`; moving.style.height = `${bh * 100}%`;
+      dragLayer.replaceChildren(capture.freeze, moving);
+    } else {
+      const node = document.querySelector(`[data-visible-cue="${CSS.escape(picked.id)}"]`);
+      if (!node) return false;
+      const bounds = node.getBoundingClientRect();
+      moving = node.cloneNode(true);
+      moving.removeAttribute('data-visible-cue'); moving.setAttribute('aria-hidden','true'); moving.tabIndex = -1; moving.style.pointerEvents = 'none'; moving.style.position = 'absolute';
+      bx = (bounds.left - rect.left) / rect.width; by = (bounds.top - rect.top) / rect.height; bw = bounds.width / rect.width; bh = bounds.height / rect.height;
+      moving.style.width = `${bounds.width}px`; moving.style.height = `${bounds.height}px`;
+      dragLayer.style.width = `${rect.width}px`; dragLayer.style.height = `${rect.height}px`;
+      dragLayer.replaceChildren(moving); node.style.visibility = 'hidden'; drag.originalNode = node;
+    }
+    clearDragNotice();
+    const stageRect = picture.getBoundingClientRect();
+    dragLayer.style.left = `${rect.left - stageRect.left - picture.clientLeft}px`;
+    dragLayer.style.top = `${rect.top - stageRect.top - picture.clientTop}px`;
+    const pos = manualCuePosition(picked) || originalCuePosition(picked, assPositionResolution(state.assDoc));
+    const custom = selectedAssTypography() === 'custom' && usesCustomSubtitleStyle(picked, state.assDoc?.playResY);
+    const explicit = Number(picked.style?.align) || 2;
+    const align = pos?.align || (custom && (explicit === 2 || picked.ass && explicit === picked.ass.style?.align) ? Number(state.globalStyle.align) || 2 : explicit);
+    const baseX = pos?.x ?? (bx + (align % 3 === 1 ? 0 : align % 3 === 2 ? bw / 2 : bw));
+    const baseY = pos?.y ?? (by + (align <= 3 ? bh : align <= 6 ? bh / 2 : 0));
+    drag.cue = { picked, moving, rect, bx, by, bw, bh, baseX, baseY, align, prev: manualCuePosition(picked) };
+    drag.resume = !video.paused;
+    if (drag.resume) video.pause();
+    picture.classList.add('is-moving-cue');
+    dragLayer.classList.remove('hidden');
+    return true;
+  }
+  function finishCueMove(drag, commit) {
+    dragLayer.classList.add('hidden'); dragLayer.replaceChildren(); picture.classList.remove('is-moving-cue');
+    if (drag.originalNode) drag.originalNode.style.removeProperty('visibility');
+    if (commit && drag.cue.position && video.currentSrc === drag.src && state.cues.includes(drag.cue.picked)) {
+      const { picked, prev, position } = drag.cue;
+      pushUndo();
+      const step = state.undoStack.at(-1);
+      picked.position = position;
+      persistAutosave(true); refreshAllViews();
+      setDragNotice('מיקום הכתובית נשמר.', [['בטל הזזה', () => {
+        if (state.undoStack.at(-1) === step) undo();
+        else if (state.cues.includes(picked) && picked.position === position && !state.aiAbortCtrl && !state.singleAiController) {
+          pushUndo(); if (prev) picked.position = prev; else delete picked.position;
+          persistAutosave(true); refreshAllViews();
+        }
+        clearDragNotice();
+      }], ['סגור', clearDragNotice]]);
+    }
+    if (drag.resume && video.currentSrc === drag.src) video.play().catch((err) => {
+      if (err.name !== 'AbortError') showToast('הניגון נשאר מושהה. לחץ נגן להמשך.', 'info');
+    });
+  }
   function drawDrag() {
     dragFrame = 0;
     if (!drag?.started || video.currentSrc !== drag.src) return;
+    if (drag.cues.length) {
+      if (!drag.cue) return;
+      const d = drag.cue;
+      const x = Math.max(Math.min(0, 1 - d.bw), Math.min(Math.max(0, 1-d.bw), d.bx + drag.dx / d.rect.width));
+      const y = Math.max(Math.min(0, 1 - d.bh), Math.min(Math.max(0, 1-d.bh), d.by + drag.dy / d.rect.height));
+      d.moving.style.left = `${x * 100}%`; d.moving.style.top = `${y * 100}%`;
+      d.position = { x: Math.max(0, Math.min(1, d.baseX + x - d.bx)), y: Math.max(0, Math.min(1, d.baseY + y - d.by)), align: d.align };
+      return;
+    }
     if (Math.abs(video.currentTime - drag.target) > .015) video.currentTime = drag.target;
     dragTime.textContent = formatShortClock(drag.target);
   }
@@ -2983,16 +3218,17 @@ function bindEvents() {
     const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
     if (!drag.started) {
       const threshold = event.pointerType === "mouse" ? 7 : 12;
-      if (Math.abs(dx) < threshold || Math.abs(dx) < Math.abs(dy) * 1.25) return;
+      if (drag.cues.length ? Math.hypot(dx, dy) < threshold : Math.abs(dx) < threshold || Math.abs(dx) < Math.abs(dy) * 1.25) return;
       drag.started = true;
       lastTap = null;
-      picture.classList.add("is-scrubbing");
-      dragTime.classList.remove("hidden");
+      if (drag.cues.length) beginCueMove(drag);
+      else { picture.classList.add('is-scrubbing'); dragTime.classList.remove('hidden'); }
       try { picture.setPointerCapture(event.pointerId); } catch {}
     }
     // A full-width drag seeks up to 60 seconds (or the full duration for short clips).
     // Use physical clientX, independent of the page's right-to-left direction.
-    drag.target = Math.max(0, Math.min(video.duration, drag.time + dx * drag.scale));
+    drag.dx = dx; drag.dy = dy;
+    if (!drag.cues.length) drag.target = Math.max(0, Math.min(video.duration, drag.time + dx * drag.scale));
     if (!dragFrame) dragFrame = requestAnimationFrame(drawDrag);
   }
   function stopDrag(event) {
@@ -3001,11 +3237,12 @@ function bindEvents() {
     cancelAnimationFrame(dragFrame);
     const started = drag.started;
     if (started) {
-      if (Number.isFinite(video.duration)) drawDrag();
+      if (event?.type === "pointerup" && Number.isFinite(video.duration)) drawDrag();
+      if (drag.cue) finishCueMove(drag, event?.type === "pointerup");
       suppressPictureClickUntil = performance.now() + 550;
       picture.classList.remove("is-scrubbing");
       dragTime.classList.add("hidden");
-      if (!video.seeking && video.currentSrc === drag.src && video.readyState >= 1) { savePlaybackPosition(); persistAutosave(true); }
+      if (!drag.cues.length && !video.seeking && video.currentSrc === drag.src && video.readyState >= 1) { savePlaybackPosition(); persistAutosave(true); }
     }
     const touchTap = !started && event?.type === "pointerup" && isTouch(event) && isPictureTarget(event.target) &&
       Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 12;
@@ -3022,7 +3259,9 @@ function bindEvents() {
     if (!event.isPrimary || event.button !== 0) return;
     suppressPictureClickUntil = 0;
     if (!isPictureTarget(event.target) || fullDialog.open || !$("onVideoEditor").classList.contains("hidden") || video.readyState < 1 || !Number.isFinite(video.duration) || video.duration <= 0) return;
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, time: video.currentTime, src: video.currentSrc,
+    const ids = event.pointerType === 'mouse' ? pictureHits(event) : [];
+    const cues = ids.map((id) => state.cues.find((cue) => cue.id === id && video.currentTime >= cue.start && video.currentTime < cue.end)).filter(Boolean);
+    drag = { cues, id: event.pointerId, x: event.clientX, y: event.clientY, time: video.currentTime, src: video.currentSrc,
       scale: Math.min(60, video.duration) / Math.max(1, picture.clientWidth), started: false, target: video.currentTime };
   });
   window.addEventListener("pointermove", moveDrag, { passive: true });
@@ -3030,7 +3269,8 @@ function bindEvents() {
   window.addEventListener("pointercancel", stopDrag);
   window.addEventListener("blur", () => stopDrag());
   picture.addEventListener("lostpointercapture", (event) => { if (event.target === picture) stopDrag(event); });
-  video.addEventListener("emptied", () => stopDrag());
+  video.addEventListener("emptied", () => { stopDrag(); clearDragNotice(); });
+  document.addEventListener("fullscreenchange", () => { if (drag) stopDrag(); });
   for (const type of ["click", "dblclick"]) document.addEventListener(type, (event) => {
     if (event.detail > 0 && picture.contains(event.target) && performance.now() < suppressPictureClickUntil) {
       event.preventDefault();
@@ -3045,6 +3285,7 @@ function bindEvents() {
     const cueId = state.subVisible && (caption ? (captionTextHit(caption, event) && caption.dataset.visibleCue) :
       assReady && canvas && assPreview.cueAt(event.clientX, event.clientY));
     if (cueId && state.cues.some((cue) => cue.id === cueId)) {
+      clearDragNotice();
       lastTap = null;
       if (fullscreenActive()) openFullscreenEditor(cueId);
       else openOnVideoEditor(cueId);
@@ -3167,6 +3408,7 @@ function bindEvents() {
   function openFullscreenEditor(cueId) {
     if (!fullscreenActive() || !cueId) return;
     if (!fullDialog.open) {
+      clearDragNotice();
       wasPlayingBeforeDialog = !video.paused;
       video.pause();
       $("fullscreenEditorContent").scrollTop = 0;
@@ -3303,6 +3545,8 @@ function bindEvents() {
     changeOveQa(cue, qaTimeFields, () => { cue.start = start; cue.end = end; });
   };
   $('oveQaFindings').onclick = (event) => {
+    const manual = event.target.closest('[data-ove-qa-field]');
+    if (manual) return focusQaEditorField(manual.dataset.oveQaField);
     const target = event.target.closest('[data-ove-qa-related]')?.dataset.oveQaRelated;
     const cue = state.cues.find((c) => c.id === target);
     if (!cue || cue.id === state.editingCueId) return;
@@ -3357,6 +3601,7 @@ function bindEvents() {
     const cue = getEditingCue();
     if (!cue) return;
     setManualCueText(cue, $("oveTextInput").value);
+    refreshCueBackgroundDemo(cue);
     updateOveCps(cue);
     syncOveHistoryButtons(cue);
     renderActiveSubtitleOnVideo();
@@ -3418,10 +3663,31 @@ function bindEvents() {
     renderActiveSubtitleOnVideo();
   };
 
+  const applyCueBackground = (mode) => {
+    const cue = getEditingCue();
+    if (!cue || !canEditCueAppearance(cue)) return;
+    if (mode === 'inherit') delete cue.background;
+    else cue.background = mode === 'box' ? { mode, color: $('oveBackgroundColor').value } : { mode: 'off' };
+    $('oveBackgroundMode').value = mode;
+    $('oveBackgroundDemo').hidden = false;
+    refreshCueBackgroundDemo(cue);
+    renderActiveSubtitleOnVideo();
+  };
+  $('oveBackgroundMode').onchange = (e) => applyCueBackground(e.target.value);
+  $('oveBackgroundColor').oninput = $('oveBackgroundColor').onchange = () => applyCueBackground('box');
+  $('btnResetCuePosition').onclick = () => {
+    const cue = getEditingCue();
+    if (!cue?.position) return;
+    delete cue.position;
+    syncCueAppearanceInputs(cue);
+    renderActiveSubtitleOnVideo();
+  };
   $("oveAlignSelect").onchange = (e) => {
     const cue = getEditingCue();
     if (!cue) return;
     cue.style.align = Number(e.target.value) || 2;
+    delete cue.position;
+    syncCueAppearanceInputs(cue);
     renderActiveSubtitleOnVideo();
   };
 
@@ -3527,12 +3793,19 @@ function bindEvents() {
       marginR: numOrNull("globalMarginR"),
       marginV: numOrNull("globalMarginV")
     };
-    updateSubtitleStyleLabels();
+    // A change to any appearance control is an explicit request to apply it.
+    const previous = selectedAssTypography();
+    if (previous !== "custom") {
+      $("expAssTypography").value = "custom";
+      $("expAssTypography").onchange();
+    } else {
+      updateSubtitleStyleLabels();
+      renderActiveSubtitleOnVideo();
+    }
     if ($("globalOutlineSizeVal")) $("globalOutlineSizeVal").textContent = String(state.globalStyle.outline ?? "");
     if ($("globalShadowSizeVal")) $("globalShadowSizeVal").textContent = String(state.globalStyle.shadow ?? "");
     syncPlaybackFontStatus();
     persistAutosave();
-    renderActiveSubtitleOnVideo();
   };
   ["globalFontSel", "globalFontSize", "globalTextColor", "globalOutlineColor", "globalBgBoxCheck",
     "globalBoldCheck", "globalItalicCheck", "globalUnderlineCheck", "globalAlignSel",
@@ -4072,7 +4345,7 @@ function bindEvents() {
     };
   }
   try {
-    profile.value = assTemplateMode(localStorage.getItem(ASS_TEMPLATE_KEY) ?? "may");
+    profile.value = assTemplateMode(localStorage.getItem(ASS_TEMPLATE_KEY) ?? "custom");
     legacyRtl.checked = localStorage.getItem(ASS_LEGACY_RTL_KEY) === "true";
   } catch {}
   profile.onchange = () => {
@@ -4080,13 +4353,13 @@ function bindEvents() {
     updateSubtitleStyleLabels();
     try { localStorage.setItem(ASS_TEMPLATE_KEY, selectedAssTypography()); } catch {}
     syncFontAvailability();
+    syncPlaybackFontStatus();
     renderActiveSubtitleOnVideo();
   };
   $("quickAssTypography").value = selectedAssTypography();
   $("quickAssTypography").onchange = () => { profile.value = $("quickAssTypography").value; profile.onchange(); };
   $("btnRecommendedSubtitleStyle").onclick = () => {
-    Object.assign(state.globalStyle, { previewFontFamily: "Heebo", fontSize: 28, color: "#ffffff", outlineColor: "#000000", bgBox: false,
-      bold: false, italic: false, underline: false, align: 2, outline: 2.8, shadow: 1.5, marginL: 60, marginR: 60, marginV: 55 });
+    state.globalStyle = { ...DEFAULT_SUBTITLE_STYLE };
     $("quickAssTypography").value = "custom";
     applyGlobalStyleToInputs();
     $("quickAssTypography").onchange();
@@ -4396,11 +4669,11 @@ function bindEvents() {
       let player = {};
       try { player = JSON.parse(localStorage.getItem(PLAYER_PREFS_KEY) || "{}") || {}; } catch {}
       let typography = "may", legacyRtl = false;
-      try { typography = assTemplateMode(localStorage.getItem(ASS_TEMPLATE_KEY) ?? "may"); legacyRtl = localStorage.getItem(ASS_LEGACY_RTL_KEY) === "true"; } catch {}
+      try { typography = assTemplateMode(localStorage.getItem(ASS_TEMPLATE_KEY) ?? "custom"); legacyRtl = localStorage.getItem(ASS_LEGACY_RTL_KEY) === "true"; } catch {}
       const archives = (await listProjectArchives().catch(() => [])).filter((row) => row?.snapshot && typeof row.id === "string")
         .map((row) => ({ id: row.id, name: row.name || "", cueCount: row.cueCount || 0, updatedAt: row.updatedAt || "", snapshot: projectBackupObject(row.snapshot) }));
       const backup = buildFullBackup({ project: projectBackupObject(buildSessionSnapshot()), settings: { ai, ass: { typography, legacyRtl }, player },
-        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.24" });
+        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.27" });
       const textOut = JSON.stringify(backup);
       assertNoPlainSecrets(textOut, Object.values(keys).flat());
       if (textOut.length > SITE_BACKUP_LIMIT) throw new BackupError("הגיבוי גדול מהמגבלה (192 MB). ייצא את הפרויקט והארכיון בנפרד.");
@@ -4508,6 +4781,8 @@ function bindEvents() {
       return;
     }
     if (e.key === "Escape") {
+      if (drag?.started) { e.preventDefault(); stopDrag(); return; }
+      if (!dragNotice.classList.contains("hidden") && !fullDialog.open) { e.preventDefault(); clearDragNotice(); return; }
       if (fullDialog.open) {
         e.preventDefault();
         if (!utility.classList.contains("hidden")) setUtilityVisible(false);
@@ -4557,13 +4832,12 @@ function updateSubtitleStyleLabels() {
   const boxed = state.globalStyle.bgBox !== false;
   const custom = selectedAssTypography() === "custom";
   $("globalFontSizeVal").textContent = String(state.globalStyle.fontSize || 28);
-  $("globalFontSel").title = custom ? "גופן לדיאלוג בתצוגה, ASS ו-MKV עם מסלול ASS" : "גופן לתצוגה בלבד כשלא בוחרים עיצוב מותאם אישית";
-  $("globalFontSel").setAttribute("aria-label", $("globalFontSel").title);
+  $("globalFontSel").title = "גופן לדיאלוג בתצוגה, ב-ASS וב-MKV עם מסלול ASS";
   $("globalOutlineLabel").textContent = boxed ? "ריווח רקע" : "עובי מתאר";
   $("globalOutlineColorLabel").textContent = boxed ? "צבע רקע" : "צבע מתאר";
   $("subtitleStyleHint").textContent = custom
-    ? "חל על דיאלוג בתצוגה ובהורדת ASS או MKV עם ASS. שורות קריוקי, ציורים ושורות עם אפקטים מורכבים שומרות על עיצוב המקור."
-    : "בחר ״מותאם אישית״ כדי להחיל את העיצוב בתצוגה, בהורדת ASS וב-MKV עם מסלול ASS.";
+    ? "העיצוב המותאם פעיל בנגן, ב-ASS וב-MKV עם ASS. קריוקי, כיתובים ממוקמים ואפקטים מורכבים שומרים על עיצוב המקור."
+    : "שינוי באחד הפקדים מפעיל מיד עיצוב מותאם אישית. אפשר לחזור לתבנית או לעיצוב המקור בלי למחוק את ההגדרות.";
   $("mkvStyleNotice").textContent = $("mkvSubFormatSel").value === "ass"
     ? "העיצוב נשמר במסלול ASS, ללא צריבה בווידאו."
     : "מסלול SRT לא שומר גופן, גודל, צבע או עובי מתאר. לשמירת העיצוב בחר ASS.";
