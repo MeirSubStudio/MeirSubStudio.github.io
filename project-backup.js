@@ -83,6 +83,24 @@ export function encodeBackupFonts(fonts) {
   return { data: parts, omitted: false };
 }
 
+// Per-cue QA restore marks: optional, strictly typed, dropped silently if malformed.
+function qaRestoreMarks(raw) {
+  if (!isRecord(raw)) return null;
+  const aiOk = (v) => v === null || (isRecord(v) && typeof v.before === "string" && typeof v.applied === "string");
+  const prevOk = (v) => v === null || (Array.isArray(v) && v.length <= 6 && v.every((x) => typeof x === "string" && x.length <= 32768));
+  const textOk = (a) => Array.isArray(a) && a.length === 3 && typeof a[0] === "string" && a[0].length <= 32768 && aiOk(a[1]) && prevOk(a[2]);
+  const timeOk = (a) => Array.isArray(a) && a.length === 1 && Number.isFinite(a[0]) && a[0] >= 0 && a[0] <= MAX_TIME;
+  const marks = {};
+  for (const [group, ok] of [["text", textOk], ["time", timeOk]]) {
+    const m = raw[group];
+    if (isRecord(m) && ok(m.before) && ok(m.applied)) {
+      marks[group] = { before: JSON.parse(JSON.stringify(m.before)), applied: JSON.parse(JSON.stringify(m.applied)),
+        kinds: Array.isArray(m.kinds) ? m.kinds.filter((k) => typeof k === "string").slice(0, 4).map((k) => k.slice(0, 40)) : [] };
+    }
+  }
+  return Object.keys(marks).length ? marks : null;
+}
+
 export function readProjectBackup(p) {
   // גרסה 2 היא פורמט הגיבוי של האפליקציה המקורית: אותם שדות מאומתים, ללא assDoc וללא גופנים.
   // האימות לא הולך ונחלש: כל שדה עובר את אותן בדיקות בדיוק, ורק השדות שלא היו קיימים אז מקבלים ברירת מחדל.
@@ -99,6 +117,8 @@ export function readProjectBackup(p) {
     if (isRecord(c.aiTranslation) && typeof c.aiTranslation.before === "string" && c.aiTranslation.applied === out.text) {
       out.aiTranslation = { before: text(c.aiTranslation.before, 32768, "טקסט לפני תרגום AI"), applied: out.text };
     }
+    const marks = qaRestoreMarks(c.qaRestore);
+    if (marks) out.qaRestore = marks;
     return out;
   });
   let assDoc = null;

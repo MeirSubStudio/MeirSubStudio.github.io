@@ -847,7 +847,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.18'),
+        k.endsWith(':v1.8.20'),
       ),
     );
     await cc.unrouteAll();
@@ -859,7 +859,7 @@ async function extras() {
         typeof document.querySelector('#btnOpenAiModal').onclick === 'function',
     );
     await click(pp, 'btnOpenAiModal');
-    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.18/);
+    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.20/);
     console.log(
       'PASS ordinary transparent padding miss, Escape close, installed service worker and offline reload',
     );
@@ -1861,11 +1861,11 @@ async function qaFixes() {
     await p.locator('.qa-guide summary').click();
     assert.equal(await p.locator('#qaMetricHelp dt').count(), 7);
     await p.locator('.qa-guide summary').click();
-    assert.match(await p.locator('#qaResultsLimit').innerText(), /מתוך 19/);
-    assert.equal(await reportRows.count(),12);
-    await click(p,'btnQaNextPage');
-    assert.equal(await reportRows.count(),7);
-    await click(p,'btnQaPrevPage');
+    assert.match(await p.locator('#qaResultsLimit').innerText(), /19/);
+    assert.equal(await reportRows.count(),19);
+    assert.equal(await p.locator('#qaIssuePager, #qaFixPager').count(),0);
+    await reportRows.last().scrollIntoViewIfNeeded();
+    await shots(p,'qa-continuous-report');
     await p.locator('#qaIssueFilter').selectOption('overlap');
     assert.equal(await reportRows.count(),2);
     const overlapRow = reportRows.first();
@@ -1891,13 +1891,11 @@ async function qaFixes() {
     assert.match(await p.locator('#qaIssueList details[open]').innerText(), /הכתובית הזאת מופיעה מהר מדי/);
     await click(p,'btnQaFixPunct');
     assert.equal(await p.locator('#btnQaApplyFixes').isDisabled(),true);
-    assert.equal(await compare.count(),8);
+    assert.equal(await compare.count(),15);
     await p.locator('#qaFixList input').first().check();
-    await click(p,'btnQaNextFixPage');
-    assert.equal(await compare.count(),7);
-    await p.locator('#qaFixList input').first().check();
-    await click(p,'btnQaPrevFixPage');
+    await p.locator('#qaFixList input').nth(12).check();
     assert.equal(await p.locator('#qaFixList input').first().isChecked(),true);
+    await p.locator('#qaFixList input').nth(12).scrollIntoViewIfNeeded();
     await shots(p,'qa-preview-text');
     await click(p,'btnQaApplyFixes');
     assert.equal(await p.locator('#btnQaUndoFix').isVisible(),true);
@@ -1906,7 +1904,7 @@ async function qaFixes() {
     await click(p,'btnQaBackToExport');
     const selected = await exportSrt();
     const replacements = (selected.match(/שלום, מה נשמע\?/g) || []).length;
-    assert.equal(replacements,2,'only the selected rows change, including across pages');
+    assert.equal(replacements,2,'only the selected rows change, including far-apart rows');
     await click(p,'btnQaFromExport');
     await click(p,'btnQaUndoFix');
     await click(p,'btnQaBackToExport');
@@ -1935,7 +1933,7 @@ async function qaFixes() {
     assert.equal(await exportSrt(),baseline);
     await click(p,'btnQaFromExport');
     await p.locator('#qaIssueFilter').selectOption('overlap');
-    await reportRows.first().locator('summary').click();
+    if (!await reportRows.first().evaluate((el) => el.open)) await reportRows.first().locator('summary').click();
     await reportRows.first().getByRole('button',{name:'פתח זמנים של #1',exact:true}).click();
     assert.equal(await p.locator('#drawerCueList [data-time-end]').first().evaluate((el) => document.activeElement === el),true);
     assert.equal(await p.locator('#drawerCueList [data-time-end]').first().inputValue(),'00:00:05,090');
@@ -1943,7 +1941,7 @@ async function qaFixes() {
     await press(p,'Tab');
     await click(p,'btnOpenQaModal');
     assert.equal(await p.locator('#btnQaFixOverlaps').isDisabled(),true);
-    console.log('PASS QA metrics and details, filter/pagination, timing and text before/after, cancel, cross-page selection, exact SRT apply/undo, manual timing link');
+    console.log('PASS QA metrics and details, filter/continuous scrolling, timing and text before/after, cancel, selection across the scrolling list, exact SRT apply/undo, manual timing link');
   } finally { await c.close(); }
   const mobile = await browser.newContext({ ...flags, viewport: {width:390,height:844}, hasTouch: true, isMobile: true });
   try {
@@ -1959,7 +1957,359 @@ async function qaFixes() {
   } finally { await mobile.close(); }
 }
 
-const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,openrouter').split(
+async function qaCueEditor() {
+  const [c,p] = await openContext();
+  try {
+    await p.locator('#fileInputVideo').setInputFiles(path.join(fixtures, 'test-wide.webm'));
+    await check(p, () => document.querySelector('video').readyState >= 2);
+    const long = 'באקדמיית טנבי יש קבוצת תלמידים שמייצגת את כל הכיתה שלנו.';
+    await p.locator('#expAssTypography').evaluate((n) => { n.value = 'source'; n.dispatchEvent(new Event('change')); });
+    const stamp = (s) => `${Math.floor(s/3600).toString().padStart(2,'0')}:${Math.floor(s/60%60).toString().padStart(2,'0')}:${Math.floor(s%60).toString().padStart(2,'0')},${Math.round((s%1)*1000).toString().padStart(3,'0')}`;
+    const cases = [
+      [1,3.09,'אני כבר חוזר.'], [3,3.67,'אוי!'], [5,11,long], [12,12.2,'הכתובית הזאת מופיעה מהר מדי!'],
+      [14,15.8,'שלום , מה נשמע ?'],
+      ...Array.from({length:140},(_,i) => [30+i*3,32+i*3,`שלום , מה נשמע ? ${'אבגדהוזחט'[i%9]}`]),
+    ];
+    const buffer = Buffer.from(cases.map(([start,end,text],i)=>`${i+1}\n${stamp(start)} --> ${stamp(end)}\n${text}`).join('\n\n'));
+    await p.locator('#fileInputSubs').setInputFiles({name:'qa-continuous.srt',mimeType:'application/x-subrip',buffer});
+    await check(p, () => document.querySelector('#cueCountBadge').textContent === '145');
+    const seek = async (t) => {
+      await p.locator('video').evaluate((v,t) => {v.pause();v.currentTime=t;},t);
+      await check(p, () => document.querySelector('#activeSubDisplay [data-visible-cue]') && !document.querySelector('video').seeking);
+    };
+    const cueText = p.locator('#oveTextInput');
+    const openActual = async (t,text) => {
+      await seek(t);
+      await p.locator('#activeSubDisplay [data-visible-cue]').filter({hasText:text}).click();
+      assert.equal(await cueText.inputValue(),text);
+      await click(p,'oveQaSummary');
+    };
+    const choose = (kind) => p.locator(`[data-ove-qa-kind="${kind}"]`).click();
+    const before = p.locator('#oveQaPreview .qa-compare > div').first();
+    const after = p.locator('#oveQaPreview .qa-compare > div').last();
+    await openActual(14.15,'שלום , מה נשמע ?');
+    assert.match(await p.locator('#oveQaFindings').innerText(), /פיסוק/);
+    await choose('punctuation');
+    assert.match(await before.innerText(), /שלום , מה נשמע \?/);
+    assert.match(await after.innerText(), /שלום, מה נשמע\?/);
+    assert.equal(await cueText.inputValue(),'שלום , מה נשמע ?','preview does not change cue');
+    await p.locator('#toastContainer .toast').first().waitFor({state:'hidden',timeout:5500});
+    await shots(p,'qa-clicked-caption-preview');
+    await click(p,'btnOveQaCancel');
+    assert.equal(await cueText.inputValue(),'שלום , מה נשמע ?');
+    await choose('punctuation');
+    await click(p,'btnOveQaApply');
+    assert.equal(await cueText.inputValue(),'שלום, מה נשמע?');
+    await click(p,'btnOveQaUndo');
+    assert.equal(await cueText.inputValue(),'שלום , מה נשמע ?');
+    await click(p,'btnOveCancel');
+    await openActual(5.2,long);
+    await choose('width');
+    assert.match(await after.innerText(), /שתי שורות/);
+    await click(p,'btnOveQaApply');
+    assert.equal((await cueText.inputValue()).split('\n').length,2);
+    await click(p,'btnOveQaUndo');
+    assert.equal(await cueText.inputValue(),long);
+    await click(p,'btnOveCancel');
+    await openActual(3.1,'אוי!');
+    assert.match(await p.locator('#oveQaFindings').innerText(), /חפיפת זמן.*#1/);
+    assert.equal(await p.locator('[data-ove-qa-kind="overlap"]').count(),0,'never overwrite a different cue from this draft');
+    await p.locator('[data-ove-qa-related]').click();
+    assert.equal(await cueText.inputValue(),'אני כבר חוזר.');
+    await choose('overlap');
+    assert.match(await before.innerText(), /03,090/);
+    assert.match(await after.innerText(), /02,960/);
+    await click(p,'btnOveQaApply');
+    assert.match(await p.locator('#oveTimeRange').innerText(), /02,960/);
+    await click(p,'btnOveQaUndo');
+    assert.match(await p.locator('#oveTimeRange').innerText(), /03,090/);
+    await click(p,'btnOveCancel');
+    await openActual(12.1,'הכתובית הזאת מופיעה מהר מדי!');
+    assert.match(await p.locator('#oveQaFindings').innerText(), /קריאה מהירה.*יעד/);
+    await p.locator('#oveQaTimes summary').click();
+    await p.locator('#oveQaEnd').fill('11');
+    await click(p,'btnOveQaTimes');
+    assert.match(await p.locator('#oveQaNotice').innerText(), /זמן הסיום צריך/);
+    await p.locator('#oveQaEnd').fill('00:00:13,750');
+    await click(p,'btnOveQaTimes');
+    assert.match(await p.locator('#oveTimeRange').innerText(), /13,750/);
+    await click(p,'btnOveQaUndo');
+    assert.match(await p.locator('#oveTimeRange').innerText(), /12,200/);
+    await click(p,'btnOveCancel');
+
+    const rowAt = (t) => p.locator(`.qa-row[data-qa-start="${t}"]`);
+    const reportAt = async (t) => {
+      const row = rowAt(t);
+      await row.locator('summary').click();
+      await row.evaluate((el) => {const body = el.closest('.modal-body'); body.scrollTop += el.getBoundingClientRect().top - body.getBoundingClientRect().top - 12;});
+      return row;
+    };
+    const staysNear = async (t) => {
+      assert.equal(await p.locator('#qaIssueFilter').inputValue(),'punctuation');
+      const visible = await rowAt(t).evaluate((el) => { const a=el.getBoundingClientRect(), b=el.closest('.modal-body').getBoundingClientRect(); return a.bottom>b.top && a.top<b.bottom; });
+      assert.equal(visible,true, `still viewing cues near ${t}`);
+      assert((await p.locator('#qaModal .modal-body').evaluate((el) => el.scrollTop)) > 2000);
+    };
+    await click(p,'btnOpenQaModal');
+    await p.locator('#qaIssueFilter').selectOption('punctuation');
+    assert.equal(await p.locator('#qaIssueList .qa-row').count(),141);
+    const batchRow = await reportAt(270);
+    await batchRow.locator('[data-qa-proposal="punctuation"]').click();
+    await click(p,'btnQaApplyFixes');
+    assert.equal(await rowAt(270).count(),0);
+    await staysNear(273);
+    await click(p,'btnQaUndoFix');
+    assert.equal(await rowAt(270).count(),1);
+    await staysNear(273);
+    const editorRow = await reportAt(330);
+    await editorRow.locator('[data-qa-jump]').click();
+    await choose('punctuation');
+    await click(p,'btnOveQaApply');
+    await click(p,'btnOveQaUndo');
+    assert.match(await cueText.inputValue(), /שלום ,/);
+    await choose('punctuation');
+    await click(p,'btnOveQaApply');
+    await click(p,'btnOveQaReturn');
+    assert.equal(await rowAt(330).count(),0);
+    await staysNear(333);
+    await shots(p,'qa-position-after-editor');
+    await click(p,'btnQaUndoFix');
+    assert.equal(await rowAt(330).count(),1);
+    await staysNear(333);
+    await shots(p,'qa-position-after-undo');
+    await p.locator('#qaModal .modal-header [data-close-modal]').click();
+    await openActual(14.15,'שלום , מה נשמע ?');
+    await choose('punctuation');
+    await click(p,'btnOveQaApply');
+    await click(p,'btnOveSaveResume');
+    await p.locator('video').evaluate((v) => v.pause());
+    await click(p,'btnOpenQaModal');
+    assert.equal(await rowAt(14).count(),0);
+    await staysNear(333);
+    await click(p,'btnQaUndoFix');
+    assert.equal(await rowAt(14).count(),1);
+    await staysNear(333);
+    console.log('PASS actual caption click, editor preview/cancel/apply/undo for punctuation, wrap and overlap, exact manual times, long-list filter/scroll through report and editor apply/undo');
+  } finally { await c.close(); }
+}
+
+async function qaAll() {
+  const [c,p] = await openContext();
+  try {
+    await p.locator('#fileInputVideo').setInputFiles(path.join(fixtures, 'test-wide.webm'));
+    await check(p, () => document.querySelector('video').readyState >= 2);
+    const long = 'באקדמיית טנבי יש קבוצת תלמידים שמייצגת את כל הכיתה שלנו.';
+    const combined = 'באקדמיית טנבי יש קבוצת תלמידים , שמייצגת את כל הכיתה שלנו .';
+    await p.locator('#expAssTypography').evaluate((n) => { n.value = 'source'; n.dispatchEvent(new Event('change')); });
+    const stamp = (s) => `${Math.floor(s/3600).toString().padStart(2,'0')}:${Math.floor(s/60%60).toString().padStart(2,'0')}:${Math.floor(s%60).toString().padStart(2,'0')},${Math.round((s%1)*1000).toString().padStart(3,'0')}`;
+    const cases = [[1,3.09,'אני כבר חוזר , ברור .'],[3,3.67,'אוי!'],[5,11,long],[12,13.5,'היי , מה קורה ?'],[14,15.8,'שלום , מה נשמע ?'],[17,21,combined],[22,23.5,'טוב , תודה .']];
+    const buffer = Buffer.from(cases.map(([s,e,t],i)=>`${i+1}\n${stamp(s)} --> ${stamp(e)}\n${t}`).join('\n\n'));
+    await p.locator('#fileInputSubs').setInputFiles({name:'qa-all.srt',mimeType:'application/x-subrip',buffer});
+    await check(p, () => document.querySelector('#cueCountBadge').textContent === '7');
+    const seek = async (t) => {
+      await p.locator('video').evaluate((v,t) => {v.pause();v.currentTime=t;},t);
+      await check(p, () => document.querySelector('#activeSubDisplay [data-visible-cue]') && !document.querySelector('video').seeking);
+    };
+    const cueText = p.locator('#oveTextInput');
+    const openAt = async (t, text) => {
+      await seek(t);
+      await p.locator('#activeSubDisplay [data-visible-cue]').filter({hasText:text}).click();
+      assert.equal(await cueText.inputValue(), text);
+      if (!(await p.locator('#oveQa').evaluate((n) => n.open))) await click(p,'oveQaSummary');
+    };
+    await click(p,'btnOpenQaModal');
+    assert.match(await p.locator('#btnQaFixAll').innerText(), /כל התיקונים הבטוחים · 6/);
+    await click(p,'btnQaFixAll');
+    assert.equal(await p.locator('#qaFixList [data-qa-choice]').count(), 6);
+    assert.equal(await p.locator('#qaFixList [data-qa-choice]:checked').count(), 6, 'all selected by default');
+    assert.match(await p.locator('#btnQaApplyFixes').innerText(), /החל את כל 6 התיקונים/);
+    const rows = await p.locator('#qaFixList .qa-fix-row').allInnerTexts();
+    assert(rows.some((t) => /פיסוק ורווחים · שבירת שורה/.test(t) && /שתי שורות/.test(t)), 'punctuation and wrap combined in one entry');
+    assert(rows.some((t) => /קיצור הסיום/.test(t) && /03,090/.test(t) && /02,960/.test(t)), 'overlap trim shown with before/after times');
+    await shots(p,'qa-all-preview');
+    await click(p,'btnQaToggleAll');
+    assert.equal(await p.locator('#btnQaApplyFixes').isDisabled(), true);
+    await click(p,'btnQaToggleAll');
+    await p.locator('#qaFixList [data-qa-choice="5"]').uncheck();
+    assert.match(await p.locator('#btnQaApplyFixes').innerText(), /החל 5 תיקונים נבחרים/);
+    await p.locator('#qaFixList [data-qa-choice="5"]').check();
+    await click(p,'btnQaApplyFixes');
+    assert.match(await p.locator('#qaNotice').innerText(), /הוחלו תיקונים ב-6 כתוביות/);
+    assert.match(await p.locator('#btnQaFixAll').innerText(), /· 0/, 'nothing left to fix');
+    await shots(p,'qa-all-applied');
+    await click(p,'btnQaUndoFix');
+    assert.match(await p.locator('#btnQaFixAll').innerText(), /· 6/, 'one global undo returns every change');
+    await click(p,'btnQaFixAll');
+    await click(p,'btnQaApplyFixes');
+    await p.locator('#qaModal .modal-header [data-close-modal]').click();
+    await seek(12.5);
+    assert.match(await p.locator('#activeSubDisplay').innerText(), /היי, מה קורה\?/);
+    // per-cue restore: only the clicked cue changes
+    await openAt(12.5, 'היי, מה קורה?');
+    assert.equal(await p.locator('#btnOveQaRestore').isVisible(), true);
+    await shots(p,'qa-restore-button');
+    await click(p,'btnOveQaRestore');
+    assert.equal(await cueText.inputValue(), 'היי , מה קורה ?');
+    await click(p,'btnOveSaveResume');
+    await p.locator('video').evaluate((v) => v.pause());
+    await seek(14.5);
+    assert.match(await p.locator('#activeSubDisplay').innerText(), /שלום, מה נשמע\?/, 'neighbouring cue stays fixed');
+    await seek(12.5);
+    assert.match(await p.locator('#activeSubDisplay').innerText(), /היי , מה קורה \?/);
+    await p.locator('#activeSubDisplay [data-visible-cue]').click();
+    assert.equal(await p.locator('#btnOveQaRestore').isVisible(), false, 'restored cue has no stale restore button');
+    await click(p,'btnOveCancel');
+    // combined punctuation + wrap restores to the original single line
+    await seek(18);
+    await p.locator('#activeSubDisplay [data-visible-cue]').first().click();
+    assert.equal(await cueText.inputValue(), 'באקדמיית טנבי יש קבוצת תלמידים,\nשמייצגת את כל הכיתה שלנו.');
+    if (!(await p.locator('#oveQa').evaluate((n) => n.open))) await click(p,'oveQaSummary');
+    await click(p,'btnOveQaRestore');
+    assert.equal(await cueText.inputValue(), combined);
+    await click(p,'btnOveSaveResume');
+    await p.locator('video').evaluate((v) => v.pause());
+    // conflict: text edited after QA, time still restorable
+    await seek(1.5);
+    await p.locator('#activeSubDisplay [data-visible-cue]').click();
+    if (!(await p.locator('#oveQa').evaluate((n) => n.open))) await click(p,'oveQaSummary');
+    await cueText.fill('אני כבר חוזר, ברור. ועוד');
+    await p.waitForTimeout(450);
+    assert.match(await p.locator('#oveQaRestoreNote').innerText(), /הטקסט נערך אחרי תיקון ה-QA, ולכן לא יוחזר/);
+    assert.match(await p.locator('#btnOveQaRestore').innerText(), /זמן הסיום/);
+    assert.doesNotMatch(await p.locator('#btnOveQaRestore').innerText(), /הטקסט/);
+    await shots(p,'qa-restore-conflict');
+    await click(p,'btnOveQaRestore');
+    assert.match(await p.locator('#oveTimeRange').innerText(), /03,090/);
+    assert.equal(await cueText.inputValue(), 'אני כבר חוזר, ברור. ועוד', 'manual edit is never overwritten');
+    await click(p,'btnOveSaveResume');
+    console.log('PASS apply-all combined preview, selection, single apply/undo, per-cue restore of only the clicked cue, wrap+punctuation restore, conflict with later manual edit');
+  } finally { await c.close(); }
+}
+
+async function fullBackup() {
+  const dl = path.join(out, 'downloads'); await fs.mkdir(dl, { recursive: true });
+  const keys = { modelscope: ['ms-dummy-key-one', 'ms-dummy-key-two'], pollinations: ['sk_DummyPollinations_1', 'sk_DummyPollinations_2'], openrouter: ['sk-or-v1-DummyOpenRouterKeyA', 'sk-or-v1-DummyOpenRouterKeyB', 'sk-or-v1-DummyOpenRouterKeyC'] };
+  const allKeys = Object.values(keys).flat();
+  const [a, pa] = await openContext();
+  const files = {};
+  try {
+    await pa.evaluate(([key, keys]) => {
+      localStorage.setItem(key, JSON.stringify({ provider: 'openrouter', openrouterModel: 'z-ai/glm-5.3:free', rankedMode: false, autoFallback: false, crossCloudV182: true,
+        modelscopeKey: keys.modelscope[1], modelscopeKeys: keys.modelscope, pollinationsKeys: keys.pollinations, openrouterKeys: keys.openrouter }));
+      localStorage.setItem('meir_substudio_ass_typography_v184', 'april');
+      localStorage.setItem('meir_substudio_ass_legacy_visual_rtl_v184', 'true');
+      localStorage.setItem('meir_substudio_player_audio_v1', JSON.stringify({ volume: 0.3, muted: true, restoreVolume: 0.6 }));
+    }, [settingsKey, keys]);
+    await pa.reload();
+    await pa.waitForFunction(() => document.querySelector('#btnFullscreen').onclick);
+    await pa.locator('#fileInputVideo').setInputFiles(path.join(fixtures, 'test-wide.webm'));
+    await check(pa, () => document.querySelector('video').readyState >= 2);
+    const srt = '1\n00:00:02,000 --> 00:00:05,000\nשלום, עולם\n\n2\n00:00:07,000 --> 00:00:10,000\nעריכה שלי: אבג\n';
+    await pa.locator('#fileInputSubs').setInputFiles({ name: 'backup.srt', mimeType: 'application/x-subrip', buffer: Buffer.from(srt) });
+    await check(pa, () => document.querySelector('#cueCountBadge').textContent === '2');
+    await pa.locator('#fileAssPreviewFonts').setInputFiles(path.join(fixtures, 'font-standin-regular.ttf'));
+    await pa.waitForTimeout(500);
+    await pa.evaluate(async () => {
+      const set = (id, v) => { const n = document.getElementById(id); n.value = v; n.dispatchEvent(new Event('input', { bubbles: true })); n.dispatchEvent(new Event('change', { bubbles: true })); };
+      set('aiContextTitle', 'סדרת בדיקה'); set('aiGlossaryInput', 'Takeru = טאקרו'); set('globalFontSize', '41');
+      const db = await import('/storage-db.js');
+      await db.saveProjectArchive({ id: 'proj_test1', name: 'ארכיון בדיקה', cueCount: 1, snapshot: { subFileName: 'old.srt', globalStyle: {}, cues: [{ id: 'old1', start: 1, end: 2, original: 'Old', text: 'ישן', style: {} }] } });
+    });
+    await click(pa, 'btnOpenSettings');
+    await pa.locator('#fullBackupKeys').check();
+    await pa.locator('#fullBackupPass').fill('hunter2-correct');
+    await pa.locator('#fullBackupPass2').fill('different-pass');
+    await click(pa, 'btnExportFullBackup');
+    assert.match(await pa.locator('#fullBackupStatus').innerText(), /אינן זהות/);
+    await pa.locator('#fullBackupPass').fill('short');
+    await pa.locator('#fullBackupPass2').fill('short');
+    await click(pa, 'btnExportFullBackup');
+    assert.match(await pa.locator('#fullBackupStatus').innerText(), /8 תווים/);
+    await pa.locator('#fullBackupPass').fill('hunter2-correct');
+    await pa.locator('#fullBackupPass2').fill('hunter2-correct');
+    const grab = async (name) => {
+      const [d] = await Promise.all([pa.waitForEvent('download'), click(pa, 'btnExportFullBackup')]);
+      files[name] = path.join(dl, name); await d.saveAs(files[name]);
+    };
+    await grab('with-keys.json');
+    assert.match(await pa.locator('#fullBackupStatus').innerText(), /מוצפנים בסיסמה/);
+    await shots(pa, 'full-backup-settings');
+    await pa.locator('#fullBackupKeys').uncheck();
+    await grab('no-keys.json');
+    for (const name of ['with-keys.json', 'no-keys.json']) {
+      const text = await fs.readFile(files[name], 'utf8');
+      for (const k of allKeys) assert(!text.includes(k), `${name} has no plaintext key`);
+      assert(!/hunter2/.test(text), 'password is not stored');
+      assert(!/"(?:modelscope|pollinations|openrouter)Keys?"/.test(text), 'no key fields at all');
+    }
+    const enc = JSON.parse(await fs.readFile(files['with-keys.json'], 'utf8'));
+    assert.equal(enc.keys.kdf, 'PBKDF2-SHA256'); assert.equal(enc.keys.cipher, 'AES-256-GCM');
+    assert.equal(JSON.parse(await fs.readFile(files['no-keys.json'], 'utf8')).keys, null);
+  } finally { await a.close(); }
+
+  const state = (p) => p.evaluate(async ([settingsKey]) => {
+    const db = await import('/storage-db.js');
+    const raw = JSON.parse(localStorage.getItem(settingsKey) || '{}');
+    return { cues: document.querySelector('#cueCountBadge').textContent, raw, typography: localStorage.getItem('meir_substudio_ass_typography_v184'),
+      legacy: localStorage.getItem('meir_substudio_ass_legacy_visual_rtl_v184'), player: localStorage.getItem('meir_substudio_player_audio_v1'),
+      archives: (await db.listProjectArchives()).map((r) => r.id), fonts: (await db.loadPreviewFonts())?.length || 0,
+      title: document.getElementById('aiContextTitle').value, glossary: document.getElementById('aiGlossaryInput').value, fontSize: document.getElementById('globalFontSize').value,
+      ui: { provider: document.getElementById('aiProviderQuick').value, ranked: document.getElementById('aiUseRanked').checked } };
+  }, [settingsKey]);
+  const restore = async (file, pass, { expect }) => {
+    const [c, p] = await openContext();
+    try {
+      await click(p, 'btnOpenSettings');
+      await p.locator('#fullRestorePass').fill(pass);
+      p.once('dialog', (d) => d.accept());
+      await p.locator('#fileInputFullBackup').setInputFiles(file);
+      if (expect === 'reload') {
+        await p.waitForEvent('load', { timeout: 8000 });
+        await p.waitForFunction(() => document.querySelector('#btnFullscreen').onclick);
+        await p.waitForTimeout(600);
+      } else await p.waitForTimeout(1500);
+      return [c, p];
+    } catch (e) { await c.close(); throw e; }
+  };
+  // wrong password: error, and nothing changed in a clean browser
+  let [c1, p1] = await restore(files['with-keys.json'], 'wrong-password-1', { expect: 'error' });
+  assert.match(await p1.locator('#fullBackupStatus').innerText(), /הסיסמה שגויה/);
+  await shots(p1, 'full-backup-wrong-password');
+  let s = await state(p1);
+  assert.equal(s.cues, '0'); assert.equal(s.raw.modelscopeKeys, undefined); assert.deepEqual(s.archives, []); assert.equal(s.fonts, 0);
+  await c1.close();
+  // correct password: everything restored after reload, every key per provider
+  [c1, p1] = await restore(files['with-keys.json'], 'hunter2-correct', { expect: 'reload' });
+  s = await state(p1);
+  assert.equal(s.cues, '2'); assert.deepEqual(s.raw.modelscopeKeys, [keys.modelscope[1], keys.modelscope[0]], 'active key stays first'); assert.deepEqual(s.raw.pollinationsKeys, keys.pollinations); assert.deepEqual(s.raw.openrouterKeys, keys.openrouter);
+  assert.equal(s.raw.provider, 'openrouter'); assert.equal(s.raw.openrouterModel, 'z-ai/glm-5.3:free'); assert.equal(s.raw.rankedMode, false); assert.equal(s.raw.autoFallback, false); assert.equal(s.raw.crossCloudV182, true);
+  assert.equal(s.typography, 'april'); assert.equal(s.legacy, 'true'); assert.deepEqual(JSON.parse(s.player), { volume: 0.3, muted: true, restoreVolume: 0.6 });
+  assert.deepEqual(s.archives, ['proj_test1']); assert.equal(s.fonts, 1);
+  assert.equal(s.title, 'סדרת בדיקה'); assert.equal(s.glossary, 'Takeru = טאקרו'); assert.equal(s.fontSize, '41');
+  assert.equal(s.ui.provider, 'openrouter'); assert.equal(s.ui.ranked, false);
+  assert.match(await p1.locator('#cueCountBadge').innerText(), /2/);
+  await shots(p1, 'full-backup-restored');
+  await c1.close();
+  // correct password but no keys typed: everything except keys
+  [c1, p1] = await restore(files['with-keys.json'], '', { expect: 'reload' });
+  s = await state(p1);
+  assert.equal(s.cues, '2'); assert.equal(s.raw.modelscopeKeys?.length || 0, 0); assert.equal(s.raw.openrouterKeys?.length || 0, 0); assert.equal(s.raw.provider, 'openrouter');
+  await c1.close();
+  // key-free file
+  [c1, p1] = await restore(files['no-keys.json'], '', { expect: 'reload' });
+  s = await state(p1);
+  assert.equal(s.cues, '2'); assert.equal(s.raw.pollinationsKeys?.length || 0, 0); assert.equal(s.typography, 'april'); assert.deepEqual(s.archives, ['proj_test1']);
+  await c1.close();
+  // corrupt/foreign files change nothing
+  const bad = path.join(dl, 'bad.json'); await fs.writeFile(bad, JSON.stringify({ app: 'Meir SubStudio', kind: 'full-backup', backupVersion: 1, project: { app: 'Meir SubStudio', version: 4, cues: 'x' } }));
+  [c1, p1] = await restore(bad, '', { expect: 'error' });
+  assert.match(await p1.locator('#fullBackupStatus').innerText(), /גיבוי לא תקין/);
+  assert.equal((await state(p1)).cues, '0');
+  await c1.close();
+  console.log('PASS full backup: encrypted and key-free downloads, no plaintext keys or password, wrong password changes nothing, clean-browser restore of project, archive, settings, fonts and every key per provider, no-password and key-free restore, corrupt file rejected');
+}
+
+const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qacue,qaall,fullbackup,openrouter').split(
   ',',
 );
 try {
@@ -1976,6 +2326,9 @@ try {
     }
   if (tasksToRun.includes('qa')) await savedQa();
   if (tasksToRun.includes('qafix')) await qaFixes();
+  if (tasksToRun.includes('qacue')) await qaCueEditor();
+  if (tasksToRun.includes('qaall')) await qaAll();
+  if (tasksToRun.includes('fullbackup')) await fullBackup();
   if (tasksToRun.includes('cursor'))
     for (const mode of ['app', 'native']) await fullscreenCursor(mode);
   if (tasksToRun.includes('extras')) await extras();

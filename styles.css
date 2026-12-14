@@ -735,7 +735,6 @@ button.qa-stat:hover { background: rgba(99,102,241,.30); }
 .qa-findings li + li { margin-top: 7px; }
 .qa-findings strong { color: #fbd3a2; overflow-wrap: anywhere; }
 .qa-findings p { color: #c0cade; margin: 2px 0; }
-.qa-pager { display: flex; gap: 8px; justify-content: center; }
 #qaFixPreview { background: none; border: none; padding: 0; margin: 0; }
 #qaFixPreview h4 { margin: 0; font-size: 1rem; }
 .qa-fix-list { display: grid; gap: 8px; }
@@ -762,3 +761,28 @@ button.qa-stat:hover { background: rgba(99,102,241,.30); }
 .qa-notice[data-tone="info"] { border-color: rgba(251,191,36,.35); color: #fde68a; background: rgba(251,191,36,.08); }
 #qaModal:not(.hidden) ~ #toastContainer, body:has(#qaModal:not(.hidden)) > #toastContainer { z-index: 199; }
 .qa-line-count { margin-top: 4px; color: #b5bfd4; }
+
+/* One scrolling report and a compact, collapsible QA panel inside the cue editor. */
+#qaModal .modal-body { overflow-anchor: none; }
+#qaModal .qa-list, #qaModal .qa-fix-list { flex-shrink: 0; }
+#qaModal .qa-notice { position: sticky; top: 0; z-index: 1; flex: none; background: #182c29; }
+#qaModal .qa-notice[data-tone="info"] { background: #312b22; }
+.qa-text { overflow-wrap: anywhere; }
+.on-video-editor { max-height: calc(100% - 24px); overflow: auto; overscroll-behavior: contain; }
+.on-video-editor > * { flex-shrink: 0; }
+#fullscreenCueEditor .on-video-editor { max-height: none; overflow: visible; }
+.ove-qa { border: 1px solid var(--border-strong); border-radius: 10px; background: #111a29; }
+.ove-qa summary { cursor: pointer; font-size: .85rem; font-weight: 700; color: #dbe4ff; padding: 7px 9px; }
+.ove-qa-body { display: grid; gap: 8px; padding: 0 9px 9px; min-width: 0; }
+.ove-qa-body p { margin: 0; }
+.ove-qa-body .qa-findings:empty, .ove-qa-body .btn-row:empty, .ove-qa-body .btn-row:has(> button[hidden]:only-child) { display: none; }
+.ove-qa-times { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; padding-bottom: 4px; }
+.ove-qa-times label { display: grid; gap: 3px; font-size: .8rem; }
+.ove-qa-times input { width: 124px; padding: 4px 6px; }
+.ove-qa :is(button, summary, input):focus-visible { outline: 2px solid #a5b4fc; outline-offset: 2px; }
+
+.full-backup-box { display: grid; gap: .6rem; margin: 1rem 0; padding: .9rem 1rem; border: 1px solid var(--glass-border, rgba(255,255,255,.18)); border-radius: 12px; }
+.full-backup-box h4 { margin: 0; }
+.full-backup-box label { display: grid; gap: .25rem; }
+.full-backup-box label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: .5rem; }
+.ove-qa-restore { display: grid; gap: .4rem; margin-top: .5rem; }

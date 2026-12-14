@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.18" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.20" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -116,6 +116,31 @@
 
           <textarea id="oveTextInput" class="ove-textarea" rows="2" dir="rtl" placeholder="הקלד או ערוך את הכתובית בעברית..."></textarea>
 
+          <details id="oveQa" class="ove-qa">
+            <summary id="oveQaSummary">בקרת איכות לכתובית</summary>
+            <div class="ove-qa-body">
+              <ul id="oveQaFindings" class="qa-findings"></ul>
+              <p id="oveQaManual" class="small-note muted" hidden>אין תיקון אוטומטי מתאים לכל הערה. אפשר לערוך את הטקסט מעל או לעדכן את הזמנים כאן.</p>
+              <details id="oveQaTimes">
+                <summary>עריכה מדויקת של זמנים</summary>
+                <div class="ove-qa-times">
+                  <label>התחלה <input id="oveQaStart" type="text" dir="ltr" class="input-glass" placeholder="00:00:00,000" aria-describedby="oveQaTimeHint"></label>
+                  <label>סיום <input id="oveQaEnd" type="text" dir="ltr" class="input-glass" placeholder="00:00:00,000" aria-describedby="oveQaTimeHint"></label>
+                  <button id="btnOveQaTimes" type="button" class="btn btn-xs btn-glass">עדכן זמנים בטיוטה</button>
+                </div>
+                <p id="oveQaTimeHint" class="small-note muted">אפשר להקליד שניות או זמן בתבנית 00:00:00,000.</p>
+              </details>
+              <div id="oveQaActions" class="btn-row"></div>
+              <div id="oveQaPreview" hidden></div>
+              <div class="btn-row"><button id="btnOveQaUndo" type="button" class="btn btn-xs btn-glass" hidden>↩ בטל תיקון QA אחרון</button></div>
+              <div id="oveQaRestore" class="ove-qa-restore" hidden>
+                <p id="oveQaRestoreNote" class="small-note muted"></p>
+                <button id="btnOveQaRestore" type="button" class="btn btn-xs btn-glass">↩ החזר לפני תיקון ה-QA</button>
+              </div>
+              <p id="oveQaNotice" class="qa-notice" role="status" hidden></p>
+            </div>
+          </details>
+
           <!-- סרגל עיצוב מלא לכתובית (נטוי, מודגש, זווית/הטיה, צבע, מרכאות, מיקום) -->
           <div class="ove-style-bar">
             <button type="button" class="style-chip" data-ove-toggle="bold" title="מודגש (Bold)"><strong>B</strong></button>
@@ -157,6 +182,7 @@
               <button type="button" class="btn btn-xs btn-glass" data-nudge-end="100" title="הארך סיום ב-0.1 שניה">סיום +</button>
             </div>
             <div class="btn-row">
+              <button type="button" id="btnOveQaReturn" class="btn btn-xs btn-glass" hidden>שמור וחזור לדוח</button>
               <button type="button" id="btnOveCancel" class="btn btn-xs btn-glass">ביטול (Esc)</button>
               <button type="button" id="btnOveSaveResume" class="btn btn-xs btn-accent">▶ שמור והמשך צפייה (Ctrl+Enter)</button>
             </div>
@@ -374,7 +400,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.18</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.20</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -634,6 +660,7 @@
           <section class="qa-actions" aria-label="תיקונים מוצעים">
             <div><strong>תיקונים מוצעים</strong><p class="small-note muted">בחר סוג תיקון כדי לראות מה ישתנה. עד לאישור שלך, דבר לא נשמר.</p></div>
             <div class="btn-row">
+              <button type="button" id="btnQaFixAll" class="btn btn-sm btn-primary"></button>
               <button type="button" id="btnQaFixOverlaps" class="btn btn-sm btn-glass"></button>
               <button type="button" id="btnQaFixPunct" class="btn btn-sm btn-glass"></button>
               <button type="button" id="btnQaWrapLines" class="btn btn-sm btn-glass"></button>
@@ -645,20 +672,13 @@
             <label class="qa-filter">סוג הערה <select id="qaIssueFilter" class="input-glass"></select></label>
           </div>
           <div id="qaIssueList" class="qa-list"></div>
-          <nav id="qaIssuePager" class="qa-pager" aria-label="עמודי הערות" hidden>
-            <button id="btnQaPrevPage" class="btn btn-xs btn-glass" type="button">העמוד הקודם</button>
-            <button id="btnQaNextPage" class="btn btn-xs btn-glass" type="button">העמוד הבא</button>
-          </nav>
         </div>
         <section id="qaFixPreview" class="qa-fix-preview" hidden aria-labelledby="qaFixTitle">
           <h4 id="qaFixTitle" tabindex="-1"></h4>
           <p id="qaFixPreservedNote" class="small-note muted"></p>
           <p id="qaPreviewCount" class="small-note muted" aria-live="polite"></p>
+          <div class="btn-row"><button type="button" id="btnQaToggleAll" class="btn btn-xs btn-glass" hidden></button></div>
           <div id="qaFixList" class="qa-fix-list"></div>
-          <nav id="qaFixPager" class="qa-pager" aria-label="עמודי תיקונים" hidden>
-            <button id="btnQaPrevFixPage" class="btn btn-xs btn-glass" type="button">העמוד הקודם</button>
-            <button id="btnQaNextFixPage" class="btn btn-xs btn-glass" type="button">העמוד הבא</button>
-          </nav>
         </section>
       </div>
       <div class="modal-footer qa-footer">
@@ -834,6 +854,22 @@
             <button type="button" id="btnImportProjectJson" class="btn btn-sm btn-glass">📥 ייבוא גיבוי</button>
           </div>
 
+          <section id="fullBackupBox" class="full-backup-box" aria-labelledby="fullBackupTitle">
+            <h4 id="fullBackupTitle">🗄️ גיבוי מלא של האתר</h4>
+            <p class="muted small-note">כולל: הפרויקט הפתוח עם כל העריכות, הארכיון המקומי, ההגדרות (ספק, מודלים, סדר גיבוי, אישורי שיתוף, עיצוב ASS, עוצמת קול ועיצוב כתוביות) וגופנים שנטענו לתצוגה. לא כולל: קובץ הווידאו, שנטען מחדש ידנית, ומפתחות API, אלא אם תבחר אותם בנפרד למטה. הכול נעשה במכשיר, בלי שליחה לשום מקום.</p>
+            <label class="small-note"><input type="checkbox" id="fullBackupKeys"> כלול גם את כל מפתחות ה-API, מוצפנים בסיסמה</label>
+            <div id="fullBackupPassBox" hidden>
+              <label class="small-note">סיסמה לגיבוי (8 תווים לפחות) <input type="password" id="fullBackupPass" class="input-glass" autocomplete="new-password" dir="ltr"></label>
+              <label class="small-note">הקלד שוב <input type="password" id="fullBackupPass2" class="input-glass" autocomplete="new-password" dir="ltr"></label>
+              <p class="muted small-note">הסיסמה לא נשמרת בשום מקום. בלעדיה אי אפשר לשחזר את המפתחות מהקובץ.</p>
+            </div>
+            <div class="btn-row"><button type="button" id="btnExportFullBackup" class="btn btn-sm btn-primary">⬇️ הורד גיבוי מלא</button></div>
+            <label class="small-note">סיסמה לשחזור מפתחות (רק אם הקובץ כולל מפתחות) <input type="password" id="fullRestorePass" class="input-glass" autocomplete="off" dir="ltr"></label>
+            <div class="btn-row"><button type="button" id="btnImportFullBackup" class="btn btn-sm btn-glass">⬆️ שחזר מגיבוי מלא</button></div>
+            <p id="fullBackupStatus" class="qa-notice" role="status" hidden></p>
+          </section>
+          <input type="file" id="fileInputFullBackup" accept=".json" hidden />
+
           <div id="savedProjectsList" class="saved-projects-list"></div>
 
           <div class="granular-delete-box">
@@ -886,6 +922,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.18"></script>
+  <script type="module" src="./app.js?v=1.8.20"></script>
 </body>
 </html>
