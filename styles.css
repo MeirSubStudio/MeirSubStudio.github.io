@@ -724,6 +724,13 @@ button.qa-stat:hover { background: rgba(99,102,241,.30); }
 .qa-row[open] > summary::before { content: '▾'; }
 .qa-row .qa-copy { flex: 1 1 210px; min-width: 0; }
 .qa-row .qa-copy strong { display: block; color: #c7d2fe; font-size: .76rem; }
+.qa-row-fixed { border-color: rgba(16,185,129,.65); background: rgba(16,185,129,.13); }
+.qa-row-fixed:hover { background: rgba(16,185,129,.2); }
+.qa-row-fixed > summary { font-weight: 700; }
+.qa-row-fixed > summary:hover { background: rgba(16,185,129,.16); }
+.qa-row-fixed > summary::before { color: #6ee7b7; }
+.qa-row-fixed .qa-copy strong { color: #6ee7b7; }
+.qa-fixed-note { margin: 0; color: #a7f3d0; font-size: .82rem; }
 .qa-text { white-space: pre-wrap; unicode-bidi: isolate; font-size: .85rem; }
 .qa-chips { display: flex; flex-wrap: wrap; gap: 3px; justify-content: end; }
 .qa-detail { display: grid; gap: 9px; padding: 10px 12px 12px; border-top: 1px solid var(--border); }

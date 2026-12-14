@@ -415,6 +415,9 @@ async function aiPage(initial = {}) {
       }
       if (status === 'network') return r.abort().catch(() => {});
       if (status === 'or-upstream') return r.fulfill({status:429, headers:{'Retry-After':'59', 'access-control-expose-headers':'Retry-After'}, json:{error:{message:orKey,metadata:{provider_code:'429',provider_name:orKey,raw:'mock raw text'}}}});
+      if (status === 'or-throttle-2s') return r.fulfill({status:429, headers:{'Retry-After':'2', 'access-control-expose-headers':'Retry-After'}, json:{error:{message:'mock ambiguous throttle'}}});
+      if (status === 'or-noheader') return r.fulfill({status:429, json:{error:{message:'mock ambiguous throttle'}}});
+      if (status === 'or-platform-cap') return r.fulfill({status:429, headers:{'X-RateLimit-Limit':'50','X-RateLimit-Remaining':'0','X-RateLimit-Reset':String(Date.now()+3600e3), 'access-control-expose-headers':'X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset'}, json:{error:{message:'mock platform cap'}}});
       if (status === 'badjson')
         return respond(r, {
           choices: [{ message: { content: 'definitely not json' } }],
@@ -691,6 +694,62 @@ async function openRouter() {
     console.log('PASS OpenRouter masked credential, filtered catalog, zero-price test payload, billing stop, settings and default ranked order');
   } finally { await c.close(); }
 }
+async function openRouterRetry() {
+  const x = await aiPage({
+    provider: 'openrouter',
+    openrouterKey: orKey,
+    openrouterModel: orModel,
+    rankedMode: false,
+    autoFallback: true,
+    crossCloudV182: true,
+    modelOrder: [{ provider: 'openrouter', model: orModel }],
+  });
+  const { p, c, calls, setTranslation } = x;
+  try {
+    p.on('dialog', (d) => d.accept());
+    const stamp = (v) => `00:00:0${v},000`;
+    const load = async (name) => {
+      const buffer = Buffer.from([1, 2, 3].map((i) => `${i}\n${stamp(i * 4 - 3)} --> ${stamp(i * 4 - 1)}\nAn ordinary sentence number ${i} to translate.`).join('\n\n'));
+      await p.locator('#fileInputSubs').setInputFiles({ name, mimeType: 'application/x-subrip', buffer });
+      await check(p, () => document.querySelector('#cueCountBadge').textContent === '3');
+    };
+    await load('or-retry.srt');
+    let throttleLeft = 1;
+    setTranslation(() => (throttleLeft-- > 0 ? 'or-throttle-2s' : 200));
+    const t0 = Date.now();
+    await click(p, 'btnAiStartRun');
+    await check(p, () => !document.querySelector('#btnAiStartRun').disabled);
+    const retried = calls.filter((q) => q.host === orHost);
+    assert.equal(retried.length, 2, 'one bounded retry on the same model and key');
+    assert.deepEqual(retried[0].payload, retried[1].payload, 'retry re-requests only the uncommitted group');
+    assert(Date.now() - t0 >= 2000, 'the server-directed wait was honored');
+    await p.locator('[data-close-modal="aiTranslateModal"]').click();
+    await click(p, 'btnToggleDrawer');
+    await check(p, () => (document.querySelector('#drawerCueList')?.textContent.match(/שורת בדיקה בעברית/g) || []).length === 3);
+    await shots(p, 'openrouter-run-retry-recovered');
+    await click(p, 'btnToggleDrawer');
+
+    await load('or-cap.srt');
+    setTranslation(() => 'or-platform-cap');
+    await click(p, 'btnOpenAiModal');
+    const before = calls.length;
+    await click(p, 'btnAiStartRun');
+    await check(p, () => !document.querySelector('#btnAiStartRun').disabled);
+    assert.equal(calls.length - before, 1, 'daily cap: no retry, provider stops at once');
+    await check(p, () => /התרגום נעצר/.test(document.querySelector('#aiProgressLog').textContent) && /לא נשמרו שורות/.test(document.querySelector('#aiProgressLog').textContent));
+    await p.locator('[data-close-modal="aiTranslateModal"]').click();
+
+    await load('or-noheader.srt');
+    setTranslation(() => 'or-noheader');
+    await click(p, 'btnOpenAiModal');
+    const before2 = calls.length;
+    await click(p, 'btnAiStartRun');
+    await check(p, () => !document.querySelector('#btnAiStartRun').disabled);
+    assert.equal(calls.length - before2, 1, 'no directed wait: no retry, provider stops at once');
+    await check(p, () => /התרגום נעצר/.test(document.querySelector('#aiProgressLog').textContent) && /לא נשמרו שורות/.test(document.querySelector('#aiProgressLog').textContent));
+    console.log('PASS OpenRouter in-run short-wait retry once on same route, daily-cap and no-header 429 stop without retry');
+  } finally { await c.close(); }
+}
 async function continuity() {
   const x = await aiPage({
       provider: 'modelscope',
@@ -889,7 +948,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.21'),
+        k.endsWith(':v1.8.22'),
       ),
     );
     await cc.unrouteAll();
@@ -2095,13 +2154,31 @@ async function qaCueEditor() {
     await click(p,'btnOpenQaModal');
     await p.locator('#qaIssueFilter').selectOption('punctuation');
     assert.equal(await p.locator('#qaIssueList .qa-row').count(),141);
+    const earlyRow = await reportAt(14);
+    await earlyRow.locator('[data-qa-proposal="punctuation"]').click();
+    await click(p,'btnQaApplyFixes');
+    assert.equal(await rowAt(14).evaluate((el) => el.classList.contains('qa-row-fixed')),true,'fixed row is marked green');
+    await rowAt(14).evaluate((el) => { el.open = true; });
+    assert.match(await rowAt(14).innerText(), /תוקן בדוח הזה: פיסוק ורווחים/);
+    await shots(p,'qa-fixed-row');
+    await rowAt(14).evaluate((el) => el.querySelector('[data-qa-fixed-jump]').click());
+    await check(p, () => document.querySelector('#qaModal').classList.contains('hidden'));
+    await check(p, () => !document.querySelector('video').seeking && Math.abs(document.querySelector('video').currentTime - 14.02) < 0.6);
+    await check(p, () => /שלום, מה נשמע\?/.test(document.querySelector('#activeSubDisplay')?.innerText || ''));
+    await shots(p,'qa-fixed-row-player');
+    await click(p,'btnOpenQaModal');
+    assert.equal(await rowAt(14).evaluate((el) => el.classList.contains('qa-row-fixed')),true,'fixed row survives reopening the report');
+    await click(p,'btnQaUndoFix');
+    assert.equal(await rowAt(14).evaluate((el) => el.classList.contains('qa-row-fixed')),false,'undo returns the row to a regular issue');
     const batchRow = await reportAt(270);
     await batchRow.locator('[data-qa-proposal="punctuation"]').click();
     await click(p,'btnQaApplyFixes');
-    assert.equal(await rowAt(270).count(),0);
+    assert.equal(await rowAt(270).count(),1,'fixed row stays in the report');
+    assert.equal(await rowAt(270).evaluate((el) => el.classList.contains('qa-row-fixed')),true,'fixed row is marked green in place');
     await staysNear(273);
     await click(p,'btnQaUndoFix');
     assert.equal(await rowAt(270).count(),1);
+    assert.equal(await rowAt(270).evaluate((el) => el.classList.contains('qa-row-fixed')),false,'undo returns the row to a regular issue');
     await staysNear(273);
     const editorRow = await reportAt(330);
     await editorRow.locator('[data-qa-jump]').click();
@@ -2178,9 +2255,13 @@ async function qaAll() {
     await click(p,'btnQaApplyFixes');
     assert.match(await p.locator('#qaNotice').innerText(), /הוחלו תיקונים ב-6 כתוביות/);
     assert.match(await p.locator('#btnQaFixAll').innerText(), /· 0/, 'nothing left to fix');
+    assert.equal(await p.locator('#qaIssueList .qa-row-fixed').count(), 6, 'every fixed cue keeps a green row; the still-flagged one stays an issue');
+    assert.match(await p.locator('#qaIssueList .qa-row-fixed').first().innerText(), /תוקן/);
     await shots(p,'qa-all-applied');
+    await shots(p,'qa-all-fixed-rows');
     await click(p,'btnQaUndoFix');
     assert.match(await p.locator('#btnQaFixAll').innerText(), /· 6/, 'one global undo returns every change');
+    assert.equal(await p.locator('#qaIssueList .qa-row-fixed').count(), 0, 'undo returns every row to a regular issue');
     await click(p,'btnQaFixAll');
     await click(p,'btnQaApplyFixes');
     await p.locator('#qaModal .modal-header [data-close-modal]').click();
@@ -2351,7 +2432,7 @@ async function fullBackup() {
   console.log('PASS full backup: encrypted and key-free downloads, no plaintext keys or password, wrong password changes nothing, clean-browser restore of project, archive, settings, fonts and every key per provider, no-password and key-free restore, corrupt file rejected');
 }
 
-const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qacue,qaall,fullbackup,openrouter').split(
+const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qacue,qaall,fullbackup,openrouter,orretry').split(
   ',',
 );
 try {
@@ -2388,6 +2469,7 @@ try {
   if (tasksToRun.includes('fonts')) await fonts();
   if (tasksToRun.includes('keys')) await credentials();
   if (tasksToRun.includes('openrouter')) await openRouter();
+  if (tasksToRun.includes('orretry')) await openRouterRetry();
   if (tasksToRun.includes('continuity')) await continuity();
   if (tasksToRun.includes('multkeys')) await multkeys();
   if (tasksToRun.includes('dpr')) await dpr();

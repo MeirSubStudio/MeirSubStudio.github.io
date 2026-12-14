@@ -210,6 +210,12 @@ function orError(stage, status, payload, headers, retryAfterMs) {
     }
     if (retryAfterMs > 0 && retryAfterMs <= 86400000) reason += ` נסה שוב בעוד לפחות ${Math.ceil(retryAfterMs / 1000)} שניות.`;
     else reason += " המתן לפני ניסיון חוזר.";
+    // A short server-directed wait (a real Retry-After header or a near
+    // rate-limit reset) marks a transient throttle, not an exhausted quota:
+    // the translation runner honors the wait with one bounded retry on the
+    // same route before the provider cools down for the run. A daily cap sets
+    // a far reset and stays "quota"; a 429 with no directed wait is unchanged.
+    if (retryAfterMs > 0 && retryAfterMs <= 30000) kind = "ratelimit";
   } else if (status === 503) {
     reason = stage !== "chat" ? "שירות OpenRouter לא זמין לבדיקה הזאת כרגע. נסה שוב מאוחר יותר."
       : m?.error_type === "provider_overloaded" ? "ספק המודל עמוס זמנית. המתן או בחר מודל חינמי אחר."

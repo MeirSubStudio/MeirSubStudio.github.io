@@ -6,7 +6,7 @@ import {
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, QA_LINE_LIMIT, QA_MIN_DURATION, QA_MAX_DURATION, QA_MAX_AUTO_OVERLAP, qaLineWrap
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.21";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.22";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -2336,7 +2336,7 @@ function openQaModal() {
   const qa = getQaOptions();
   const report = analyzeSubtitlesQa(committedCues(), qa);
   setQaNotice();
-  if (!qaState || qaState.revision !== subLoadRevision) qaState = { filter: 'all', expanded: new Set(), position: null };
+  if (!qaState || qaState.revision !== subLoadRevision) qaState = { filter: 'all', expanded: new Set(), position: null, fixed: new Map() };
   Object.assign(qaState, { report, draft: null, revision: subLoadRevision });
   $('qaTarget').textContent = `בדיקה מקומית של קריאות, תזמון ותרגום שמור. יעדי הפרויקט: עד ${subtitleReadingLimit(qa.genre)} תווים לשנייה, ${QA_LINE_LIMIT} תווים לשורה ושתי שורות לכתובית. הערה אינה בהכרח טעות, ודוח נקי לא מאמת את התרגום.`;
   const stats = [
@@ -2385,9 +2385,67 @@ function openQaModal() {
 function qaMatchingIssues() {
   return qaState.report.issues.filter((i) => qaState.filter === 'all' || i.findings.some((f) => f.kind === qaState.filter));
 }
+// A row fixed through this report stays in place, marked fixed, until the fix
+// is undone or the cue changes again. Only report-applied fixes are recorded;
+// a cue flagged again by a fresh check shows as an issue, not as fixed.
+function recordQaFixed(entries) {
+  if (!qaState) return;
+  const fixed = qaState.fixed || (qaState.fixed = new Map());
+  const batch = state.undoStack.at(-1);
+  for (const e of entries) {
+    const checks = [];
+    if (e.proposed !== undefined) checks.push({ cueId: e.cueId, text: e.proposed });
+    if (e.newEnd !== undefined) checks.push({ cueId: e.cueId, end: e.newEnd });
+    const rowIds = new Set(e.proposed !== undefined ? [e.cueId] : []);
+    for (const peer of e.peers || []) rowIds.add(peer);
+    for (const id of rowIds) {
+      const prev = fixed.get(id);
+      fixed.set(id, { cueId: id, targetId: e.cueId,
+        kinds: [...new Set([...(prev?.kinds || []), ...e.kinds])],
+        checks: [...(prev?.checks || []), ...checks], batch });
+    }
+  }
+}
+function qaFixedRows() {
+  const fixed = qaState?.fixed;
+  if (!fixed?.size) return [];
+  const flagged = new Set(qaState.report.issues.map((issue) => issue.cueId));
+  const byId = new Map(state.cues.map((cue) => [cue.id, cue]));
+  const rows = [];
+  for (const row of fixed.values()) {
+    const cue = byId.get(row.cueId);
+    const holds = cue && !flagged.has(row.cueId)
+      && (!row.batch || state.undoStack.includes(row.batch))
+      && row.checks.every((check) => {
+        const target = byId.get(check.cueId);
+        return target && (check.text === undefined || target.text === check.text)
+          && (check.end === undefined || Math.abs(target.end - check.end) < 1e-9);
+      });
+    if (holds) rows.push({ ...row, cue }); else fixed.delete(row.cueId);
+  }
+  return rows;
+}
+function qaFixedRowHtml(row, liveIndex) {
+  const cue = row.cue, index = liveIndex.get(row.cueId) ?? 0;
+  const kindNames = row.kinds.map((kind) => qaSpecs[kind][0]).join(' · ');
+  return `<details class="qa-row qa-row-fixed" data-qa-key="${qaAttrs(row.cueId)}" data-qa-start="${cue.start}"${qaState.expanded.has(row.cueId) ? ' open' : ''}>
+    <summary><span class="qa-copy"><strong>#${index + 1} <bdi>${formatSrtTime(cue.start)}</bdi></strong>
+      ${qaTextBlock(cue.text.length <= 180 ? cue.text : `${cue.text.slice(0, 180)}…`)}</span>
+      <span class="qa-chips"><span class="badge badge-ok">תוקן</span></span>
+    </summary>
+    <div class="qa-detail">
+      <p class="qa-time small-note">זמן תצוגה: <bdi dir="ltr">${formatSrtTime(cue.start)} → ${formatSrtTime(cue.end)}</bdi> · <bdi>${(cue.end - cue.start).toFixed(2)}</bdi> שניות</p>
+      <div class="qa-full-text"><div><b>הכתובית אחרי התיקון</b>${qaTextBlock(cue.text)}</div>${cue.original ? `<div><b>מקור להשוואה</b><span class="qa-text" dir="auto">${escapeHtml(cue.original)}</span></div>` : ''}</div>
+      <p class="qa-fixed-note"><strong>תוקן בדוח הזה: ${kindNames}.</strong> השורה נשארת כאן לצפייה. היא נעלמת אם התיקון מבוטל, וחוזרת להופיע כהערה אם הבעיה חוזרת.</p>
+      <div class="btn-row">
+        <button type="button" class="btn btn-xs btn-primary" data-qa-fixed-jump="${qaAttrs(row.targetId)}">פתח את התיקון בנגן</button>
+      </div>
+    </div>
+  </details>`;
+}
+
 function renderQaResults() {
   const hits = qaMatchingIssues();
-  $('qaResultsLimit').textContent = hits.length ? `מוצגות ${hits.length} כתוביות בסינון · גלול להמשך` : 'אין כתוביות בסינון הזה.';
   const proposals = new Map();
   for (const p of qaState.report.proposals) {
     for (const id of p.kind === 'overlap' ? [p.cueId, ...p.peers] : [p.cueId]) {
@@ -2395,7 +2453,7 @@ function renderQaResults() {
       entries.push(p); proposals.set(id, entries);
     }
   }
-  $('qaIssueList').innerHTML = hits.length ? hits.map((iss) => {
+  const issueRowHtml = (iss) => {
     const sid = qaAttrs(iss.cueId), relevant = proposals.get(iss.cueId) || [];
     const needsTiming = relevant.some((p) => p.kind === 'overlap') || iss.findings.some((f) => ['overlap','speed','short','long'].includes(f.kind));
     return `<details class="qa-row" data-qa-key="${sid}" data-qa-start="${iss.start}"${qaState.expanded.has(iss.cueId) ? ' open' : ''}>
@@ -2418,7 +2476,18 @@ function renderQaResults() {
         </div>
       </div>
     </details>`;
-  }).join('') : `<div class="info-callout">${qaState.report.issueCount ? 'אין הערות בסוג שנבחר.' : 'לא נמצאו הערות בבדיקות המקומיות. עדיין כדאי לצפות ולבדוק משמעות, מגדר וסגנון מול המקור.'}</div>`;
+  };
+  const sortedLive = state.cues.slice().sort((a, b) => a.start - b.start);
+  const liveIndex = new Map(sortedLive.map((cue, i) => [cue.id, i]));
+  const fixedRows = qaFixedRows().filter((row) => qaState.filter === 'all' || row.kinds.includes(qaState.filter));
+  $('qaResultsLimit').textContent = (hits.length || fixedRows.length)
+    ? `מוצגות ${hits.length + fixedRows.length} כתוביות בסינון${fixedRows.length ? `, מהן ${fixedRows.length} שתוקנו` : ''} · גלול להמשך`
+    : 'אין כתוביות בסינון הזה.';
+  const mergedRows = [
+    ...hits.map((iss) => ({ start: iss.start, index: iss.index, html: issueRowHtml(iss) })),
+    ...fixedRows.map((row) => ({ start: row.cue.start, index: liveIndex.get(row.cueId) ?? 0, html: qaFixedRowHtml(row, liveIndex) }))
+  ].sort((a, b) => a.start - b.start || a.index - b.index);
+  $('qaIssueList').innerHTML = mergedRows.length ? mergedRows.map((row) => row.html).join('') : `<div class="info-callout">${qaState.report.issueCount ? 'אין הערות בסוג שנבחר.' : 'לא נמצאו הערות בבדיקות המקומיות. עדיין כדאי לצפות ולבדוק משמעות, מגדר וסגנון מול המקור.'}</div>`;
   $('qaIssueList').querySelectorAll('details').forEach((el) => el.addEventListener('toggle', () => {
     if (!el.isConnected) return;
     if (el.open) qaState.expanded.add(el.dataset.qaKey); else qaState.expanded.delete(el.dataset.qaKey);
@@ -2429,6 +2498,7 @@ function renderQaResults() {
     if (btn.dataset.qaProposal) showQaPreview(btn.dataset.qaProposal, Number(btn.dataset.qaProposalIndex), btn);
     else if (btn.dataset.qaJump) jumpFromQa(btn.dataset.qaJump, false);
     else if (btn.dataset.qaTime) jumpFromQa(btn.dataset.qaTime, true);
+    else if (btn.dataset.qaFixedJump) jumpFromQa(btn.dataset.qaFixedJump, true);
   };
 }
 
@@ -2547,6 +2617,9 @@ function applyQaPreview() {
     if (p.kind === 'overlap') { const b = qaGroupValues(cue, 'time'); cue.end = p.newEnd; recordQaRestore(cue, 'time', b, 'overlap'); }
     else { const b = qaGroupValues(cue, 'text'); setManualCueText(cue, p.proposed); recordQaRestore(cue, 'text', b, p.kind); }
   }
+  recordQaFixed(chosen.map((p) => ({ cueId: p.cueId, kinds: [p.kind],
+    proposed: p.kind === 'overlap' ? undefined : p.proposed,
+    newEnd: p.kind === 'overlap' ? p.newEnd : undefined, peers: p.peers })));
   persistAutosave(true); refreshAllViews(); openQaModal();
   $('btnQaUndoFix').focus({ preventScroll: true });
   setQaNotice(chosen.length === 1 ? 'התיקון הוחל. אפשר לבטל אותו מכפתור הביטול בדוח.' : `הוחלו ${chosen.length} תיקונים. אפשר לבטל אותם מכפתור הביטול בדוח.`);
@@ -2570,6 +2643,8 @@ function applyQaAll(chosen, deferred = 0) {
     if (e.proposed !== undefined) { const b = qaGroupValues(cue, 'text'); setManualCueText(cue, e.proposed); recordQaRestore(cue, 'text', b, e.kinds.filter((k) => k !== 'overlap').join('+')); }
     if (e.newEnd !== undefined) { const b = qaGroupValues(cue, 'time'); cue.end = e.newEnd; recordQaRestore(cue, 'time', b, 'overlap'); }
   }
+  recordQaFixed(ready.map((e) => ({ cueId: e.cueId, kinds: e.kinds, proposed: e.proposed, newEnd: e.newEnd,
+    peers: e.sources.filter((p) => p.kind === 'overlap').flatMap((p) => p.peers || []) })));
   persistAutosave(true); refreshAllViews(); openQaModal();
   $('btnQaUndoFix').focus({ preventScroll: true });
   setQaNotice(`הוחלו תיקונים ב-${ready.length} כתוביות.${skipped.length ? ` ${skipped.length} כתוביות דולגו כי השתנו או שיש להן טיוטה פתוחה.` : ''} ביטול כללי: כפתור הביטול בדוח. להחזרת כתובית אחת: לחץ עליה בנגן ופתח ״בקרת איכות לכתובית״.`);
@@ -4165,7 +4240,7 @@ function bindEvents() {
       const archives = (await listProjectArchives().catch(() => [])).filter((row) => row?.snapshot && typeof row.id === "string")
         .map((row) => ({ id: row.id, name: row.name || "", cueCount: row.cueCount || 0, updatedAt: row.updatedAt || "", snapshot: projectBackupObject(row.snapshot) }));
       const backup = buildFullBackup({ project: projectBackupObject(buildSessionSnapshot()), settings: { ai, ass: { typography, legacyRtl }, player },
-        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.21" });
+        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.22" });
       const textOut = JSON.stringify(backup);
       assertNoPlainSecrets(textOut, Object.values(keys).flat());
       if (textOut.length > SITE_BACKUP_LIMIT) throw new BackupError("הגיבוי גדול מהמגבלה (192 MB). ייצא את הפרויקט והארכיון בנפרד.");
