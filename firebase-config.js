@@ -1,6 +1,6 @@
-// Firebase console > Project settings > Your apps > Web app > SDK setup and configuration.
-// Only copy these public web-app values. Never put a password or a service account here.
+// Public Firebase Web app configuration for this SubStudio deployment.
+// Never add a password, private key, service account or OAuth client secret.
 export const FIREBASE_CONFIG = Object.freeze({
-  apiKey: '',
-  projectId: ''
+  "apiKey": "AIzaSyARlpQcw21__ykgKQW6WMG0i57Sdrhap08",
+  "projectId": "meir-substudio"
 });

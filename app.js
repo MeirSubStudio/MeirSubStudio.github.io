@@ -6,7 +6,7 @@ import {
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit, countSubtitleChars,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, QA_LINE_LIMIT, QA_MIN_DURATION, QA_MAX_DURATION, QA_MAX_AUTO_OVERLAP, qaLineWrap
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.33";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.34";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -3450,7 +3450,8 @@ function bindEvents() {
     savePlaybackPosition(); persistAutosave(true);
   };
   const playerShell = $("playerShell");
-  const fullscreenButton = $("btnFullscreen");
+  const fullscreenButton = $("btnFullscreen"), theaterButton = $("btnTheater"), exitTheater = $("btnExitTheater");
+  let viewInitiator = fullscreenButton;
   const fullscreenActive = () => document.fullscreenElement === playerShell || playerShell.classList.contains("player-expanded");
   const fullDialog = $("fullscreenSubtitleDialog"), fullClose = $("btnCloseFullscreenSubtitles");
   const playbackDocks = [
@@ -3578,7 +3579,11 @@ function bindEvents() {
     const changed = playerShell.classList.contains("is-full-view") !== active;
     if (changed && !active) closeFullscreenEditor({ focus: false });
     playerShell.classList.toggle("is-full-view", active);
-    fullscreenButton.setAttribute("aria-pressed", String(active));
+    const expanded = playerShell.classList.contains("player-expanded");
+    fullscreenButton.setAttribute("aria-pressed", String(document.fullscreenElement === playerShell));
+    theaterButton.setAttribute("aria-pressed", String(expanded));
+    $("theaterBar").hidden = !expanded;
+    $("btnExitFullscreenEditor").textContent = expanded ? "צא ממצב קולנוע" : "צא ממסך מלא";
     if (changed) {
       lastTap = null;
       if (active) {
@@ -3587,7 +3592,7 @@ function bindEvents() {
         if (hasHoverMouse.matches) resetFullscreenCursorTimer();
       } else {
         showFullscreenCursor();
-        fullscreenButton.focus({ preventScroll: true });
+        viewInitiator.focus({ preventScroll: true });
       }
     }
     positionSubtitleOverlay();
@@ -3598,6 +3603,8 @@ function bindEvents() {
     document.body.classList.toggle("player-expanded", expanded);
     updateFullscreen();
   }
+  theaterButton.onclick = () => { viewInitiator = theaterButton; expandInPage(true); };
+  exitTheater.onclick = () => expandInPage(false);
   document.addEventListener("fullscreenchange", updateFullscreen);
   fullscreenButton.onclick = async () => {
     if (playerShell.classList.contains("player-expanded")) return expandInPage(false);
@@ -3606,6 +3613,7 @@ function bindEvents() {
       catch { showToast("לא ניתן לצאת ממסך מלא מכאן. נסה Escape.", "info"); }
       return;
     }
+    viewInitiator = fullscreenButton;
     try {
       if (!playerShell.requestFullscreen || document.fullscreenEnabled === false) throw new Error();
       await playerShell.requestFullscreen();
@@ -5106,12 +5114,12 @@ function bindEvents() {
         const {ai,ass} = prefs;
         const safeAi = Object.fromEntries(['provider','autoFallback','rankedMode','modelOrder','localLast',...AI_CLOUD_PROVIDERS.map(p => `${p}Model`)].map(k => [k,ai[k]]));
         const recovery = JSON.stringify(buildFullBackup({project:projectBackupObject(buildSessionSnapshot()),
-          archives, settings:{ai:safeAi,ass,player:mediaControls.soundPreferences(),export:exportOptions(),playbackRate:prefs.playbackRate}, previewFontsBase64:encodeBackupFonts(localAssFonts).data, sealedKeys:null, appVersion:'1.8.33'}));
+          archives, settings:{ai:safeAi,ass,player:mediaControls.soundPreferences(),export:exportOptions(),playbackRate:prefs.playbackRate}, previewFontsBase64:encodeBackupFonts(localAssFonts).data, sealedKeys:null, appVersion:'1.8.34'}));
         assertNoPlainSecrets(recovery, knownSecrets());
         if (archives.length > 60 || new Blob([recovery]).size > SITE_BACKUP_LIMIT) throw new Error('עותק הבטיחות המקומי גדול מדי. לא בוצע שחזור.');
         clearTimeout(saveTimer);
         firebaseRestoring = true;
-        const panels = [document.querySelector('.top-header'),document.querySelector('.workspace-shell'),$('settingsModal')];
+        const panels = [document.querySelector('.top-header'),document.querySelector('.workspace-shell'),$('settingsModal'),$('accountDialog')];
         for (const panel of panels) panel.inert = true;
         try {
           await saveFirebaseRestore({session:firebaseSession(data),archives:data.archives,previewFonts:data.previewFonts,recovery});
@@ -5163,7 +5171,7 @@ function bindEvents() {
         .map((row) => ({ id: row.id, kind: row.kind, name: row.name || "", cueCount: row.cueCount || 0, updatedAt: row.updatedAt || "", snapshot: projectBackupObject(row.snapshot) }));
       if (archives.length > 60) throw new BackupError("יש יותר מ-60 פריטים בארכיון ובגרסאות בשם. אפשר לייצא את הפרויקט הפתוח בנפרד; דבר לא נמחק.");
       const backup = buildFullBackup({ project: projectBackupObject(buildSessionSnapshot()), settings: { ai, ass: { typography, legacyRtl }, player, export:exportOptions(), playbackRate:Number($("playbackRateSel").value) || 1 },
-        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.33" });
+        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.34" });
       const textOut = JSON.stringify(backup);
       assertNoPlainSecrets(textOut, Object.values(keys).flat());
       if (textOut.length > SITE_BACKUP_LIMIT) throw new BackupError("הגיבוי גדול מהמגבלה (192 MB). ייצא את הפרויקט והארכיון בנפרד.");
@@ -5252,6 +5260,7 @@ function bindEvents() {
 
   // קיצורי מקלדת
   document.addEventListener("keydown", (e) => {
+    if ($("accountDialog").open) return;
     if (!$("qaModal").classList.contains("hidden")) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -5301,7 +5310,7 @@ function bindEvents() {
     if (fullDialog.open) return;
     if (fullscreenActive() && e.key === "Tab") {
       // Keep keyboard focus on the stage and on the visible DOM captions, not in the app behind it.
-      const order = [stage, ...$("activeSubDisplay").querySelectorAll("button")].filter((node) => node.getClientRects().length);
+      const order = [stage, $("btnExitTheater"), ...$("activeSubDisplay").querySelectorAll("button")].filter((node) => node.getClientRects().length);
       const active = order.indexOf(document.activeElement);
       const i = active === -1 ? 0 : (active + (e.shiftKey ? -1 : 1) + order.length) % order.length;
       e.preventDefault(); order[i]?.focus({ preventScroll: true }); return;

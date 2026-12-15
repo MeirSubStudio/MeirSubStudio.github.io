@@ -13,6 +13,7 @@ export function bindFirebaseAdminUi({$,config,available,current,credentials,appl
   const knownUid = () => $('fbAdminUid').value.trim();
   function render() {
     $('fbAdminBox').hidden = !manager();
+    $('fbAdminBadge').hidden = !manager();
     $('fbAdminRefresh').disabled = busy;
     $('fbAdminControls').hidden = !manager();
     const locked = busy || !manager();

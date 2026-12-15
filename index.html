@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.33" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.34" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -31,6 +31,10 @@
     </div>
 
     <div class="header-actions">
+      <button type="button" id="btnOpenAccount" class="btn btn-sm account-trigger" aria-haspopup="dialog" aria-controls="accountDialog">
+        <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8" r="3.3"/><path d="M5 20v-1.5A5.5 5.5 0 0 1 10.5 13h3A5.5 5.5 0 0 1 19 18.5V20"/></svg>
+        <span>חשבון</span><span class="account-dot" aria-hidden="true" hidden></span>
+      </button>
       <button type="button" id="btnLoadVideo" class="btn btn-sm btn-glass" title="טען קובץ וידאו (מנגן קבצים בפורמטים שהדפדפן תומך בהם)">🎥 טען וידאו</button>
       <button type="button" id="btnLoadSubs" class="btn btn-sm btn-glass" title="טען קובץ כתוביות (SRT / ASS / SSA / VTT)">📝 טען כתוביות</button>
       <button type="button" id="btnOpenAiModal" class="btn btn-sm btn-primary" title="תרגום AI חכם לעברית תקנית">✨ תרגום AI</button>
@@ -43,6 +47,124 @@
     </div>
   </header>
 
+  <dialog id="accountDialog" class="modal-box glass" aria-labelledby="accountTitle">
+    <div class="modal-header">
+      <h3 id="accountTitle">חשבון</h3>
+      <button type="button" class="icon-btn" id="btnCloseAccount" aria-label="סגור מסך חשבון" autofocus>✕</button>
+    </div>
+    <div class="modal-body account-body">
+          <section id="fbBox" class="full-backup-box account-primary" aria-labelledby="fbTitle">
+            <h4 id="fbTitle">גיבוי ראשי · Firebase</h4>
+            <p class="small-note muted">גיבוי פרטי של הכתוביות, ההגדרות, הארכיון והגופנים. הווידאו, מפתחות AI וטיוטות עריכה אינם נשלחים.</p>
+            <p id="fbSetup" class="small-note"><a href="./FIREBASE-SETUP.md" target="_blank" rel="noopener">הוראות הגדרת Firebase לבעל האתר</a></p>
+            <div id="fbLoginChoices" hidden>
+              <div class="btn-row">
+                <button id="fbGoogleSignIn" type="button" class="btn btn-sm google-signin" aria-describedby="fbStatus" disabled><svg aria-hidden="true" width="18" height="18" viewBox="0 0 118 120"><path fill="#4285F4" d="M117.6,61.3636364 C117.6,57.1090909 117.218182,53.0181818 116.509091,49.0909091 L60,49.0909091 L60,72.3 L92.2909091,72.3 C90.9,79.8 86.6727273,86.1545455 80.3181818,90.4090909 L80.3181818,105.463636 L99.7090909,105.463636 C111.054545,95.0181818 117.6,79.6363636 117.6,61.3636364 L117.6,61.3636364 Z"/><path fill="#34A853" d="M60,120 C76.2,120 89.7818182,114.627273 99.7090909,105.463636 L80.3181818,90.4090909 C74.9454545,94.0090909 68.0727273,96.1363636 60,96.1363636 C44.3727273,96.1363636 31.1454545,85.5818182 26.4272727,71.4 L6.38181818,71.4 L6.38181818,86.9454545 C16.2545455,106.554545 36.5454545,120 60,120 L60,120 Z"/><path fill="#FBBC05" d="M26.4272727,71.4 C25.2272727,67.8 24.5454545,63.9545455 24.5454545,60 C24.5454545,56.0454545 25.2272727,52.2 26.4272727,48.6 L26.4272727,33.0545455 L6.38181818,33.0545455 C2.31818182,41.1545455 0,50.3181818 0,60 C0,69.6818182 2.31818182,78.8454545 6.38181818,86.9454545 L26.4272727,71.4 L26.4272727,71.4 Z"/><path fill="#EA4335" d="M60,23.8636364 C68.8090909,23.8636364 76.7181818,26.8909091 82.9363636,32.8363636 L100.145455,15.6272727 C89.7545455,5.94545455 76.1727273,0 60,0 C36.5454545,0 16.2545455,13.4454545 6.38181818,33.0545455 L26.4272727,48.6 C31.1454545,34.4181818 44.3727273,23.8636364 60,23.8636364 L60,23.8636364 Z"/></svg><span id="fbGoogleLabel">התחבר עם Google</span></button>
+              </div>
+              <p class="small-note muted">הכניסה מזהה את החשבון. גיבוי מתחיל רק אחרי שתבחר להפעיל אותו. לא נדרשת הרשאה ל־Google Drive.</p>
+              <details id="fbPasswordOptions" class="fb-password-options" hidden>
+                <summary>כניסה עם דוא״ל וסיסמה לחשבון Firebase קיים</summary>
+            <form id="fbSignIn" class="fb-signin" hidden>
+              <label class="form-group">דוא״ל של חשבון Firebase<input id="fbEmail" class="input-glass" type="email" dir="ltr" autocomplete="username" required maxlength="254"></label>
+              <label class="form-group">סיסמת Firebase<input id="fbPassword" class="input-glass" type="password" dir="ltr" autocomplete="current-password" required maxlength="256"></label>
+              <div><button id="fbSignInButton" type="submit" class="btn btn-xs btn-primary">התחבר ל-Firebase</button></div>
+            </form>
+              </details>
+            </div>
+            <div id="fbActions" hidden>
+              <div class="account-identity">
+                <span class="account-connected" id="fbSignedLabel">מחובר</span>
+                <bdi id="fbAccount"></bdi>
+                <span class="account-admin-badge" id="fbAdminBadge" hidden>מנהל SubStudio</span>
+              </div>
+              <p class="small-note fb-uid-row"><span>מזהה חשבון (UID):</span> <bdi id="fbUid" dir="ltr"></bdi>
+                <button id="fbCopyUid" type="button" class="btn btn-xs btn-glass">העתק UID</button>
+              </p>
+              <div class="btn-row">
+                <button id="fbSave" type="button" class="btn btn-xs btn-primary">הפעל גיבוי אוטומטי</button>
+                <button id="fbRestore" type="button" class="btn btn-xs btn-glass">שחזר מענן</button>
+                <button id="fbCheck" type="button" class="btn btn-xs btn-glass">בדוק את העותק בענן</button>
+                <button id="fbSignOut" type="button" class="btn btn-xs btn-glass">התנתק</button>
+              </div>
+            </div>
+            <p id="fbStatus" class="qa-notice" role="status">גיבוי הענן כבוי. העריכה נשמרת במכשיר.</p>
+            <p id="fbLast" class="small-note muted"></p>
+            <button id="fbRecovery" type="button" class="btn btn-xs btn-glass" hidden>הורד את עותק הבטיחות מלפני השחזור</button>
+            <details id="fbAdminBox" class="full-backup-box" hidden>
+              <summary>ניהול SubStudio</summary>
+              <p class="small-note muted">ניהול הגישה לגיבוי ועריכת תבנית מוצעת. אין כאן גישה לכתוביות, פרויקטים או גיבויים של אחרים.</p>
+              <p id="fbAdminStatus" class="qa-notice" role="status"></p>
+              <div class="btn-row">
+                <button id="fbAdminRefresh" type="button" class="btn btn-xs btn-glass">רענן הרשאת ניהול</button>
+              </div>
+              <div id="fbAdminControls" class="fb-admin-controls" hidden>
+                <section class="panel-section" aria-labelledby="fbAdminAccessTitle">
+                  <h4 id="fbAdminAccessTitle">גישה לגיבוי לפי חשבון</h4>
+                  <p class="small-note muted">בקש מהמשתמש להעתיק את ה־UID שמוצג לו אחרי התחברות, או העתק אותו מ־Authentication. הקלדה של UID לא בודקת אם החשבון קיים.</p>
+                  <label class="form-group" for="fbAdminUid">מזהה חשבון (UID)</label>
+                  <input id="fbAdminUid" class="input-glass" type="text" maxlength="128" dir="ltr" spellcheck="false" autocomplete="off" />
+                  <div class="btn-row">
+                    <button id="fbAdminLookup" type="button" class="btn btn-xs btn-glass">בדוק גישה</button>
+                    <button id="fbAdminApprove" type="button" class="btn btn-xs btn-primary" disabled>אשר גישה</button>
+                    <button id="fbAdminSuspend" type="button" class="btn btn-xs btn-glass" disabled>השעה גישה</button>
+                  </div>
+                  <p class="small-note fb-uid-row" id="fbAdminSelectedUidRow" hidden><span>מזהה שנבדק:</span> <bdi dir="ltr" id="fbAdminSelectedUid"></bdi></p>
+                  <p id="fbAdminAccessStatus" class="small-note" role="status"></p>
+                </section>
+                <section class="panel-section" aria-labelledby="fbAdminPolicyTitle">
+                  <h4 id="fbAdminPolicyTitle">מדיניות גיבוי</h4>
+                  <p class="small-note muted">אישור מראש חוסם קריאה ושמירה בענן לחשבונות שלא אושרו. לפני ההפעלה, אשר מי שצריך להמשיך לגבות. שינוי לא מוחק נתונים ולא עוצר עריכה מקומית.</p>
+                  <label class="toggle-card compact-toggle"><input type="checkbox" id="fbAdminRequire" disabled /><span>דרוש אישור מראש לכל חשבון Firebase</span></label>
+                  <button id="fbAdminSavePolicy" type="button" class="btn btn-xs btn-glass" disabled>שמור מדיניות</button>
+                </section>
+                <section class="panel-section" aria-labelledby="fbAdminDefaultsTitle">
+                  <h4 id="fbAdminDefaultsTitle">תבנית הגדרות מוצעת</h4>
+                  <p class="small-note muted">התבנית גלויה לכולם. היא אינה מכילה טקסט, כתוביות או מפתחות, ואינה משנה הגדרות עד שמשתמש בוחר להחיל אותה.</p>
+                  <div class="form-grid-2">
+                    <label class="form-group">עיצוב ASS<select id="fbAdminPreset" class="input-glass" disabled><option value="custom">עיצוב מותאם אישית</option><option value="source">עיצוב מקור</option><option value="may">תבנית מאי</option><option value="april">תבנית אפריל</option></select></label>
+                    <label class="form-group">שורות בכל קבוצת תרגום<select id="fbAdminBatch" class="input-glass" disabled><option value="20">20</option><option value="35" selected>35</option><option value="50">50</option></select></label>
+                  </div>
+                  <label class="toggle-card compact-toggle"><input type="checkbox" id="fbAdminFollow" checked disabled /><span>עקוב אחרי הכתובית המתנגנת</span></label>
+                  <button id="fbAdminSaveDefaults" type="button" class="btn btn-xs btn-primary" disabled>פרסם תבנית מוצעת</button>
+                </section>
+              </div>
+            </details>
+          </section>
+          <details id="cloudBox" class="full-backup-box">
+            <summary>גיבוי נוסף: Google Drive (אופציונלי)</summary>
+            <p class="small-note muted">כבוי כברירת מחדל. שומר ב-Drive באזור פרטי של האפליקציה את הפרויקט הפעיל, נקודת הצפייה וההעדפות. לא מועלים הסרטון, מפתחות API, גופנים מקומיים, גרסאות בשם או הארכיון המקומי. הנתונים אינם מוצפנים מקצה לקצה.</p>
+            <p class="small-note muted">כשהכרטיסייה פתוחה ומחוברת, האתר בודק ומעלה עדכונים בערך כל 15 שניות. שינוי שהגיע ממכשיר אחר יוצג לשחזור, ולא יחליף עבודה פתוחה לבד. בחוסר חיבור העבודה נשמרת מקומית.</p>
+            <p class="small-note muted">נכנסים עם חשבון Google ומאשרים גישה לתיקיית האפליקציה הפרטית בלבד, בלי להזין פרטי הגדרה.</p>
+            <p class="small-note muted" id="cloudSetupHint" hidden><a href="./GOOGLE-DRIVE-SETUP.md" target="_blank" rel="noopener">הוראות הפעלה לבעל האתר</a></p>
+            <div class="btn-row">
+              <button id="cloudConnect" type="button" class="btn btn-xs btn-glass" hidden disabled>התחבר ל־Drive</button>
+              <button id="cloudSwitch" type="button" class="btn btn-xs btn-glass" hidden>החלף חשבון</button>
+              <button id="cloudDisconnect" type="button" class="btn btn-xs btn-glass" hidden>עצור סנכרון</button>
+              <button id="cloudSyncNow" type="button" class="btn btn-xs btn-glass" hidden>בדוק עכשיו</button>
+            </div>
+            <p class="qa-notice" id="cloudStatus" role="status"></p>
+            <div id="cloudChoices" hidden class="group-form">
+              <p class="small-note muted">עד שבוחרים, העבודה המקומית והעותקים בענן נשמרים בנפרד.</p>
+              <div id="cloudHeads" class="group-preview"></div>
+              <section id="cloudRemotePreview" hidden aria-label="השוואת עותק בענן">
+                <h5 id="cloudRemoteTitle"></h5>
+                <p id="cloudRemoteMeta" class="small-note muted"></p>
+                <div id="cloudRemoteDiff" class="group-preview"></div>
+                <div class="btn-row">
+                  <button id="cloudApplyRemote" type="button" class="btn btn-xs btn-primary">שחזר את העותק שנבדק</button>
+                  <button id="cloudCancelRemote" type="button" class="btn btn-xs btn-glass">סגור השוואה</button>
+                </div>
+              </section>
+              <div class="btn-row"><button id="cloudUseLocal" type="button" class="btn btn-xs btn-glass">השתמש בעבודה מהמכשיר</button></div>
+            </div>
+            <details id="cloudRecovery" hidden>
+              <summary>עותקי בטיחות מקומיים מלפני שחזור</summary>
+              <div id="cloudRecoveryList" class="group-preview"></div>
+            </details>
+          </details>
+    </div>
+  </dialog>
+
   <!-- אזור העבודה הראשי -->
   <div class="workspace-shell">
     <!-- במה מרכזית: נגן הווידאו + עריכה חיה על הווידאו -->
@@ -50,6 +172,10 @@
       <div id="playingFile" class="playing-file" hidden>
         <span class="playing-file-icon" aria-hidden="true"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/></svg></span>
         <div class="playing-file-body"><span class="playing-file-kicker">קובץ הווידאו בנגן</span><bdi id="playingFileName" dir="auto" class="playing-file-name"></bdi></div>
+      </div>
+      <div id="theaterBar" class="theater-bar" hidden>
+        <span class="theater-label">מצב קולנוע בתוך הדף</span>
+        <button id="btnExitTheater" type="button" class="btn btn-xs btn-glass" title="יציאה ממצב קולנוע (Esc)">צא ממצב קולנוע <kbd dir="ltr">Esc</kbd></button>
       </div>
       <div id="videoStage" class="video-stage">
         <!-- מסך פתיחה / גרירה כשאין וידאו -->
@@ -266,6 +392,7 @@
               <option value="2">2.0x</option>
             </select>
             <button type="button" id="btnToggleSubVisible" class="icon-btn active-soft" title="הצג / הסתר כתוביות על המסך">💬</button>
+            <button type="button" id="btnTheater" class="btn btn-xs btn-glass" aria-pressed="false" title="הגדלת הנגן בתוך הדף, בלי להפעיל מסך מלא של הדפדפן">מצב קולנוע</button>
             <button type="button" id="btnFullscreen" class="icon-btn" aria-label="מסך מלא" aria-pressed="false" title="מסך מלא (F). לחץ על כתובית שמוצגת כדי לערוך.">⛶</button>
           </div>
         </div>
@@ -448,7 +575,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.33</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.34</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -912,79 +1039,10 @@
             <button type="button" id="btnImportProjectJson" class="btn btn-sm btn-glass">📥 ייבוא גיבוי</button>
           </div>
 
-          <details id="fbBox" class="full-backup-box">
-            <summary>☁️ גיבוי ראשי: Firebase עם Google</summary>
-            <p class="small-note muted">גיבוי פרטי של הכתוביות, ההגדרות, הארכיון והגופנים. הווידאו, מפתחות AI וטיוטות עריכה אינם נשלחים.</p>
-            <p id="fbSetup" class="small-note"><a href="./FIREBASE-SETUP.md" target="_blank" rel="noopener">הוראות הגדרת Firebase לבעל האתר</a></p>
-            <div id="fbLoginChoices" hidden>
-              <div class="btn-row">
-                <button id="fbGoogleSignIn" type="button" class="btn btn-sm btn-primary" disabled>התחבר עם Google</button>
-              </div>
-              <p class="small-note muted">הכניסה מזהה את החשבון. גיבוי מתחיל רק אחרי שתבחר להפעיל אותו. לא נדרשת הרשאה ל־Google Drive.</p>
-              <details id="fbPasswordOptions" class="fb-password-options">
-                <summary>כניסה עם דוא״ל וסיסמה לחשבון Firebase קיים</summary>
-            <form id="fbSignIn" class="fb-signin" hidden>
-              <label class="form-group">דוא״ל של חשבון Firebase<input id="fbEmail" class="input-glass" type="email" dir="ltr" autocomplete="username" required maxlength="254"></label>
-              <label class="form-group">סיסמת Firebase<input id="fbPassword" class="input-glass" type="password" dir="ltr" autocomplete="current-password" required maxlength="256"></label>
-              <div><button id="fbSignInButton" type="submit" class="btn btn-xs btn-primary">התחבר ל-Firebase</button></div>
-            </form>
-              </details>
-            </div>
-            <div id="fbActions" hidden>
-              <p class="small-note"><span>חשבון: </span><bdi id="fbAccount"></bdi></p>
-              <p class="small-note fb-uid-row"><span>מזהה חשבון (UID):</span> <bdi id="fbUid" dir="ltr"></bdi>
-                <button id="fbCopyUid" type="button" class="btn btn-xs btn-glass">העתק UID</button>
-              </p>
-              <div class="btn-row">
-                <button id="fbSave" type="button" class="btn btn-xs btn-primary">הפעל גיבוי אוטומטי</button>
-                <button id="fbRestore" type="button" class="btn btn-xs btn-glass">שחזר מענן</button>
-                <button id="fbCheck" type="button" class="btn btn-xs btn-glass">בדוק את העותק בענן</button>
-                <button id="fbSignOut" type="button" class="btn btn-xs btn-glass">התנתק ועצור</button>
-              </div>
-            </div>
-            <p id="fbStatus" class="qa-notice" role="status"></p>
-            <p id="fbLast" class="small-note muted"></p>
-            <button id="fbRecovery" type="button" class="btn btn-xs btn-glass" hidden>הורד את עותק הבטיחות מלפני השחזור</button>
-            <details id="fbAdminBox" class="full-backup-box" hidden>
-              <summary>ניהול SubStudio</summary>
-              <p class="small-note muted">ניהול הגישה לגיבוי ועריכת תבנית מוצעת. אין כאן גישה לכתוביות, פרויקטים או גיבויים של אחרים.</p>
-              <p id="fbAdminStatus" class="qa-notice" role="status"></p>
-              <div class="btn-row">
-                <button id="fbAdminRefresh" type="button" class="btn btn-xs btn-glass">רענן הרשאת ניהול</button>
-              </div>
-              <div id="fbAdminControls" class="fb-admin-controls" hidden>
-                <section class="panel-section" aria-labelledby="fbAdminAccessTitle">
-                  <h4 id="fbAdminAccessTitle">גישה לגיבוי לפי חשבון</h4>
-                  <p class="small-note muted">בקש מהמשתמש להעתיק את ה־UID שמוצג לו אחרי התחברות, או העתק אותו מ־Authentication. הקלדה של UID לא בודקת אם החשבון קיים.</p>
-                  <label class="form-group" for="fbAdminUid">מזהה חשבון (UID)</label>
-                  <input id="fbAdminUid" class="input-glass" type="text" maxlength="128" dir="ltr" spellcheck="false" autocomplete="off" />
-                  <div class="btn-row">
-                    <button id="fbAdminLookup" type="button" class="btn btn-xs btn-glass">בדוק גישה</button>
-                    <button id="fbAdminApprove" type="button" class="btn btn-xs btn-primary" disabled>אשר גישה</button>
-                    <button id="fbAdminSuspend" type="button" class="btn btn-xs btn-glass" disabled>השעה גישה</button>
-                  </div>
-                  <p class="small-note fb-uid-row" id="fbAdminSelectedUidRow" hidden><span>מזהה שנבדק:</span> <bdi dir="ltr" id="fbAdminSelectedUid"></bdi></p>
-                  <p id="fbAdminAccessStatus" class="small-note" role="status"></p>
-                </section>
-                <section class="panel-section" aria-labelledby="fbAdminPolicyTitle">
-                  <h4 id="fbAdminPolicyTitle">מדיניות גיבוי</h4>
-                  <p class="small-note muted">אישור מראש חוסם קריאה ושמירה בענן לחשבונות שלא אושרו. לפני ההפעלה, אשר מי שצריך להמשיך לגבות. שינוי לא מוחק נתונים ולא עוצר עריכה מקומית.</p>
-                  <label class="toggle-card compact-toggle"><input type="checkbox" id="fbAdminRequire" disabled /><span>דרוש אישור מראש לכל חשבון Firebase</span></label>
-                  <button id="fbAdminSavePolicy" type="button" class="btn btn-xs btn-glass" disabled>שמור מדיניות</button>
-                </section>
-                <section class="panel-section" aria-labelledby="fbAdminDefaultsTitle">
-                  <h4 id="fbAdminDefaultsTitle">תבנית הגדרות מוצעת</h4>
-                  <p class="small-note muted">התבנית גלויה לכולם. היא אינה מכילה טקסט, כתוביות או מפתחות, ואינה משנה הגדרות עד שמשתמש בוחר להחיל אותה.</p>
-                  <div class="form-grid-2">
-                    <label class="form-group">עיצוב ASS<select id="fbAdminPreset" class="input-glass" disabled><option value="custom">עיצוב מותאם אישית</option><option value="source">עיצוב מקור</option><option value="may">תבנית מאי</option><option value="april">תבנית אפריל</option></select></label>
-                    <label class="form-group">שורות בכל קבוצת תרגום<select id="fbAdminBatch" class="input-glass" disabled><option value="20">20</option><option value="35" selected>35</option><option value="50">50</option></select></label>
-                  </div>
-                  <label class="toggle-card compact-toggle"><input type="checkbox" id="fbAdminFollow" checked disabled /><span>עקוב אחרי הכתובית המתנגנת</span></label>
-                  <button id="fbAdminSaveDefaults" type="button" class="btn btn-xs btn-primary" disabled>פרסם תבנית מוצעת</button>
-                </section>
-              </div>
-            </details>
-          </details>
+          <div class="account-settings-link">
+            <span class="small-note muted">כניסה עם Google, גיבוי ענן וניהול חשבון</span>
+            <button type="button" id="btnSettingsAccount" class="btn btn-sm btn-glass" aria-haspopup="dialog" aria-controls="accountDialog">פתח את מסך החשבון</button>
+          </div>
           <details id="fbSharedBox" class="full-backup-box" hidden>
             <summary>תבנית הגדרות מוצעת של SubStudio</summary>
             <p class="small-note muted">אפשר לבדוק ולהחיל בלי להתחבר. שום דבר לא משתנה לפני אישור.</p>
@@ -993,38 +1051,6 @@
               <button id="fbSharedApply" type="button" class="btn btn-xs btn-primary" hidden>החל הגדרות</button>
             </div>
             <p id="fbSharedStatus" class="small-note" role="status"></p>
-          </details>
-          <details id="cloudBox" class="full-backup-box">
-            <summary>גיבוי נוסף: Google Drive (אופציונלי)</summary>
-            <p class="small-note muted">כבוי כברירת מחדל. שומר ב-Drive באזור פרטי של האפליקציה את הפרויקט הפעיל, נקודת הצפייה וההעדפות. לא מועלים הסרטון, מפתחות API, גופנים מקומיים, גרסאות בשם או הארכיון המקומי. הנתונים אינם מוצפנים מקצה לקצה.</p>
-            <p class="small-note muted">כשהכרטיסייה פתוחה ומחוברת, האתר בודק ומעלה עדכונים בערך כל 15 שניות. שינוי שהגיע ממכשיר אחר יוצג לשחזור, ולא יחליף עבודה פתוחה לבד. בחוסר חיבור העבודה נשמרת מקומית.</p>
-            <p class="small-note muted">נכנסים עם חשבון Google ומאשרים גישה לתיקיית האפליקציה הפרטית בלבד, בלי להזין פרטי הגדרה.</p>
-            <p class="small-note muted" id="cloudSetupHint" hidden><a href="./GOOGLE-DRIVE-SETUP.md" target="_blank" rel="noopener">הוראות הפעלה לבעל האתר</a></p>
-            <div class="btn-row">
-              <button id="cloudConnect" type="button" class="btn btn-xs btn-glass" hidden disabled>התחבר עם Google</button>
-              <button id="cloudSwitch" type="button" class="btn btn-xs btn-glass" hidden>החלף חשבון</button>
-              <button id="cloudDisconnect" type="button" class="btn btn-xs btn-glass" hidden>עצור סנכרון</button>
-              <button id="cloudSyncNow" type="button" class="btn btn-xs btn-glass" hidden>בדוק עכשיו</button>
-            </div>
-            <p class="qa-notice" id="cloudStatus" role="status"></p>
-            <div id="cloudChoices" hidden class="group-form">
-              <p class="small-note muted">עד שבוחרים, העבודה המקומית והעותקים בענן נשמרים בנפרד.</p>
-              <div id="cloudHeads" class="group-preview"></div>
-              <section id="cloudRemotePreview" hidden aria-label="השוואת עותק בענן">
-                <h5 id="cloudRemoteTitle"></h5>
-                <p id="cloudRemoteMeta" class="small-note muted"></p>
-                <div id="cloudRemoteDiff" class="group-preview"></div>
-                <div class="btn-row">
-                  <button id="cloudApplyRemote" type="button" class="btn btn-xs btn-primary">שחזר את העותק שנבדק</button>
-                  <button id="cloudCancelRemote" type="button" class="btn btn-xs btn-glass">סגור השוואה</button>
-                </div>
-              </section>
-              <div class="btn-row"><button id="cloudUseLocal" type="button" class="btn btn-xs btn-glass">השתמש בעבודה מהמכשיר</button></div>
-            </div>
-            <details id="cloudRecovery" hidden>
-              <summary>עותקי בטיחות מקומיים מלפני שחזור</summary>
-              <div id="cloudRecoveryList" class="group-preview"></div>
-            </details>
           </details>
           <details id="versionsBox" class="full-backup-box">
             <summary>גרסאות בשם של הפרויקט</summary>
@@ -1104,6 +1130,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.33"></script>
+  <script type="module" src="./app.js?v=1.8.34"></script>
 </body>
 </html>

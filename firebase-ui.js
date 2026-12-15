@@ -34,7 +34,7 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
   const configured = configuredFirebase(config);
   const supported = window.isSecureContext && !!crypto.subtle && !!navigator.locks?.request
     && typeof CompressionStream === 'function' && typeof DecompressionStream === 'function' && !!AbortSignal.any;
-  let account = null, head = null, enabled = false, inspected = false, attempted = '', status = '', tone = 'info';
+  let account = null, provider = '', head = null, enabled = false, inspected = false, attempted = '', status = '', tone = 'info';
   let busy = false, online = navigator.onLine, controller, lockRelease, timer, scheduledAt = 0, backoff = 0, rev = 0, pending = false, priorityPending = false;
   const namespace = () => `${config.projectId}:${account?.uid}`;
   const canUse = () => configured && supported;
@@ -50,14 +50,20 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
     try {
       if (!account) sessionStorage.removeItem(SESSION_KEY);
       else sessionStorage.setItem(SESSION_KEY, JSON.stringify({project:config.projectId,account,
-        continue:enabled, base:head?.digest || '', attempted}));
+        continue:enabled, base:head?.digest || '', attempted, provider}));
     } catch { /* Backup works while the page is open even if session persistence is disabled. */ }
   }
+  const dialog = $('accountDialog'), headerAccount = $('btnOpenAccount');
   function render() {
-    $('fbLoginChoices').hidden = !!account || !canUse();
+    headerAccount.dataset.connected = String(!!account);
+    headerAccount.setAttribute('aria-label', account ? 'חשבון, מחובר' : 'חשבון');
+    headerAccount.querySelector('.account-dot').hidden = !account;
+    $('fbLoginChoices').hidden = !!account;
+    $('fbPasswordOptions').hidden = !canUse();
     $('fbSignIn').hidden = !!account || !canUse();
-    $('fbGoogleSignIn').disabled = busy || (!googleLogin && !googleLoadFailed);
-    $('fbGoogleSignIn').textContent = googleLoadFailed ? 'נסה שוב להתחבר עם Google' : 'התחבר עם Google';
+    $('fbGoogleSignIn').disabled = !canUse() || busy || (!googleLogin && !googleLoadFailed);
+    $('fbGoogleLabel').textContent = busy && !account ? 'מתחבר…' : googleLoadFailed ? 'נסה שוב עם Google' : googleLoading ? 'טוען כניסה עם Google…' : 'התחבר עם Google';
+    $('fbSignedLabel').textContent = provider === 'google' ? 'מחובר עם Google' : 'מחובר ל־Firebase';
     $('fbActions').hidden = !account;
     $('fbSignInButton').disabled = busy;
     $('fbSave').disabled = busy || !inspected;
@@ -85,7 +91,7 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
   function end(text) {
     controller?.abort(); controller = null; lockRelease?.(); lockRelease = null;
     clearTimeout(timer); scheduledAt = 0; pending = false; priorityPending = false; backoff = 0;
-    account = null; head = null; enabled = false; inspected = false; attempted = '';
+    account = null; provider = ''; head = null; enabled = false; inspected = false; attempted = '';
     manager.reset(); saveSession(); note(text);
   }
   function takeLock() {
@@ -160,6 +166,7 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
       await takeLock(); held = true;
       controller = new AbortController();
       account = resume?.account || (credential.google ? await googleLogin(controller.signal) : await signInFirebase(config,credential.email,credential.password,controller.signal));
+      provider = resume ? (resume.provider === 'google' ? 'google' : '') : (credential.google ? 'google' : '');
       let owner;
       try { owner = localStorage.getItem(OWNER_KEY); } catch { throw new Error('לא ניתן לוודא את שיוך החשבון במכשיר. הגיבוי לא הופעל.'); }
       if (owner && owner !== namespace()) throw new Error('המכשיר משויך לחשבון Firebase אחר. כדי שלא לערבב פרויקטים, פתח פרופיל דפדפן נפרד.');
@@ -236,7 +243,20 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
     if (previous && previous !== namespace()) throw new Error('התגלה חשבון Firebase אחר במכשיר. דבר לא הועלה.');
     localStorage.setItem(OWNER_KEY, namespace());
   }
-  $('fbBox').addEventListener('toggle',() => { if ($('fbBox').open) prepareGoogle(); });
+  function showAccount() {
+    if (dialog.open) return;
+    dialog.showModal();
+    dialog.querySelector('.modal-body').scrollTop = 0;
+    if (!account) prepareGoogle();
+    else void manager.probe();
+  }
+  headerAccount.onclick = showAccount;
+  $('btnSettingsAccount').onclick = () => {
+    $('settingsModal').classList.add('hidden');
+    headerAccount.focus({preventScroll:true});
+    showAccount();
+  };
+  $('btnCloseAccount').onclick = () => dialog.close();
   $('fbGoogleSignIn').onclick = () => {
     if (!googleLogin) { note('טוען את אפשרות הכניסה עם Google…'); prepareGoogle(); return; }
     void open(null,{google:true});
@@ -314,9 +334,8 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
   void loadFirebaseRecovery().then(saved => { $('fbRecovery').hidden = !saved; }).catch(() => {});
   window.addEventListener('online', () => { online = true; if (enabled) { backoff = 0; schedule(NOW); } });
   window.addEventListener('offline', () => { online = false; if (enabled) note('אין חיבור. גיבוי Firebase יחכה; העריכה ממשיכה מקומית.'); });
-  $('fbSetup').hidden = canUse();
+  $('fbSetup').hidden = configured;
   note(canUse() ? 'גיבוי Firebase כבוי עד להתחברות והפעלה.' : configured ? 'הדפדפן אינו תומך בגיבוי Firebase. העריכה המקומית זמינה.' : 'Firebase עדיין לא הוגדר באתר. עריכה וגיבוי מקומי ממשיכים כרגיל.');
-  if ($('fbBox').open) prepareGoogle();
   const resume = canUse() && readSession();
   if (resume) void open(resume);
   return {
