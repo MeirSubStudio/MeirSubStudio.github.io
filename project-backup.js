@@ -86,7 +86,8 @@ export function encodeBackupFonts(fonts) {
 // Per-cue QA restore marks: optional, strictly typed, dropped silently if malformed.
 function qaRestoreMarks(raw) {
   if (!isRecord(raw)) return null;
-  const aiOk = (v) => v === null || (isRecord(v) && typeof v.before === "string" && typeof v.applied === "string");
+  const plain = v => typeof v === "string" && v.length <= 32768;
+  const aiOk = (v) => v === null || (isRecord(v) && plain(v.before) && plain(v.applied));
   const prevOk = (v) => v === null || (Array.isArray(v) && v.length <= 6 && v.every((x) => typeof x === "string" && x.length <= 32768));
   const textOk = (a) => Array.isArray(a) && a.length === 3 && typeof a[0] === "string" && a[0].length <= 32768 && aiOk(a[1]) && prevOk(a[2]);
   const timeOk = (a) => Array.isArray(a) && a.length === 1 && Number.isFinite(a[0]) && a[0] >= 0 && a[0] <= MAX_TIME;
@@ -94,7 +95,8 @@ function qaRestoreMarks(raw) {
   for (const [group, ok] of [["text", textOk], ["time", timeOk]]) {
     const m = raw[group];
     if (isRecord(m) && ok(m.before) && ok(m.applied)) {
-      marks[group] = { before: JSON.parse(JSON.stringify(m.before)), applied: JSON.parse(JSON.stringify(m.applied)),
+      const clean = a => group === 'time' ? [a[0]] : [a[0], a[1] && {before:a[1].before,applied:a[1].applied}, a[2]?.slice() ?? null];
+      marks[group] = { before: clean(m.before), applied: clean(m.applied),
         kinds: Array.isArray(m.kinds) ? m.kinds.filter((k) => typeof k === "string").slice(0, 4).map((k) => k.slice(0, 40)) : [] };
     }
   }

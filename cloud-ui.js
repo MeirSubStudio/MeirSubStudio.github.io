@@ -14,7 +14,7 @@ const LEGEND = {
   'project-changed':'עברת לפרויקט אחר. הפרויקט האחרון עדיין נשמר בענן. בחר מה להמשיך לסנכרן.'
 };
 
-export async function bindCloudUi({capture, providers, canReplace, apply, isProjectBusy}) {
+export async function bindCloudUi({capture, providers, canReplace, apply, isProjectBusy, canConnect = () => true}) {
   const $ = id => document.getElementById(id), field = $('cloudClientId');
   let local = {}, reading = false, pendingAuth = false, supported = true, loaded = false, auth = null, epoch = 0, controller = null;
   let review = null;
@@ -99,7 +99,7 @@ export async function bindCloudUi({capture, providers, canReplace, apply, isProj
       restore.onclick = () => void recoverLocal(row.id);
       download.onclick = () => {
         const raw = JSON.parse(row.text);
-        const portable = buildFullBackup({project:raw.project,settings:raw.settings,archives:[],appVersion:'1.8.29'});
+        const portable = buildFullBackup({project:raw.project,settings:raw.settings,archives:[],appVersion:'1.8.30'});
         const url = URL.createObjectURL(new Blob([JSON.stringify(portable)],{type:'application/json'})), link = document.createElement('a');
         link.href = url; link.download = `substudio-recovery-${row.id}.json`; link.click();
         setTimeout(() => URL.revokeObjectURL(url), 30000);
@@ -279,6 +279,7 @@ export async function bindCloudUi({capture, providers, canReplace, apply, isProj
     statusCurrent(); updateView('current', [], '');
   });
   async function connect(switchAccount) {
+    if (!canConnect()) { note("כבה תחילה את גיבוי Firebase כדי להתחבר ל-Google Drive."); return; }
     if (pendingAuth) return;
     block();
     const clientId = isClientId(GOOGLE_DRIVE_CLIENT_ID) ? GOOGLE_DRIVE_CLIENT_ID : field.value.trim();
@@ -366,7 +367,7 @@ export async function bindCloudUi({capture, providers, canReplace, apply, isProj
   window.addEventListener('offline', () => { if (auth) note('אין חיבור. השינויים נשמרים במכשיר.'); });
   document.addEventListener('visibilitychange', () => { if (auth && !document.hidden) void sync(); });
   setInterval(() => { if (auth) { updateButtons(); void sync(); } }, POLL_MS);
-  return { dirty() {
+  return { active: () => Boolean(auth || pendingAuth), dirty() {
     if (!auth || document.hidden) return;
     // At most one normal scan per interval; while actively editing, drafts remain local.
     if (dirtyTimer) clearTimeout(dirtyTimer);

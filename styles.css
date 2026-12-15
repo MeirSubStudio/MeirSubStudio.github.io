@@ -865,3 +865,18 @@ button.qa-stat:hover { background: rgba(99,102,241,.30); }
 #cloudRemotePreview { border:1px solid var(--border); border-radius:.55rem; display:grid; gap:.4rem; padding:.6rem; }
 #cloudRemotePreview h5 { margin:0; font-size:.95rem; }
 #cloudRemoteDiff .before-after { min-width:0; }
+
+/* Dedicated, readable filename. Never use the subtitle name as a video label. */
+.playing-file { display:flex; align-items:flex-start; gap:11px; flex:0 0 auto; min-width:0; padding:8px 12px; border:1px solid #35415d; border-inline-start:3px solid #f2b655; border-radius:13px; background:linear-gradient(130deg,#212641,#151d2d 76%); }
+.playing-file-icon { display:grid; width:33px; height:33px; place-items:center; flex:0 0 auto; margin-block-start:3px; color:#ffd98f; border:1px solid #5e4d3e; border-radius:9px; background:#353044; }
+.playing-file-body { display:flex; flex:1; flex-direction:column; min-width:0; gap:2px; }
+.playing-file-kicker { color:#f6cb83; font-weight:700; font-size:.73rem; line-height:1.22; }
+.playing-file-name { color:#f5f7ff; font-size:clamp(.92rem,1.7vw,1.16rem); font-weight:800; line-height:1.24; align-self:flex-start; max-width:100%; overflow-wrap:anywhere; text-align:start; unicode-bidi:isolate; }
+#playerShell.is-full-view > .playing-file { display:none; }
+.fb-signin { display:grid; gap:6px 10px; grid-template-columns:repeat(auto-fit,minmax(min(12rem,100%),1fr)); }
+.fb-signin .form-group { min-width:0; }
+.fb-signin > div { grid-column:1 / -1; }
+#fbActions p { margin:.35rem 0; }
+#fbStatus[data-tone="error"], #fbAiStatus[data-tone="error"] { color:#fecaca; }
+#fbStatus[data-tone="error"] { border-color:#8d505b; background:#482733; }
+#fbLast:empty { display:none; }

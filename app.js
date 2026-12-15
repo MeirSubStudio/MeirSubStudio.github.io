@@ -6,7 +6,7 @@ import {
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit, countSubtitleChars,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, QA_LINE_LIMIT, QA_MIN_DURATION, QA_MAX_DURATION, QA_MAX_AUTO_OVERLAP, qaLineWrap
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.29";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.30";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -15,7 +15,7 @@ import {
   requestPersistentStorage, saveActiveSession, loadActiveSession,
   saveVideoSource, loadVideoSource, clearVideoHandle,
   saveProjectArchive, listProjectArchives, deleteProjectArchive,
-  savePreviewFonts, loadPreviewFonts, clearPreviewFonts
+  savePreviewFonts, loadPreviewFonts, clearPreviewFonts, saveFirebaseRestore
 } from "./storage-db.js";
 
 import { assTemplateMode, isSpokenAssStyle } from "./ass-template.js";
@@ -26,11 +26,14 @@ import { bindMediaControls, japaneseAudioIndex, isEditableSubCodec } from "./med
 import { applyAiTranslation, hasAiTranslation, removeAiTranslation, setManualCueText, previousAiTranslation, restorePreviousAiTranslation } from "./ai-cue-history.js";
 
 import { bindCloudUi } from './cloud-ui.js';
+import { bindFirebaseUi } from './firebase-ui.js';
+import { captureFirebase, firebaseSession } from './firebase-backup.js';
 import { serializeCloud } from './cloud-backup.js';
 import { protectedCue, timingTransform, timingPatch, textReplacement, copyStyle } from './group-edit.js';
 
 const migrateInstructions = migrateAiInstructions;
 const ASS_TEMPLATE_KEY = "meir_substudio_ass_typography_v184";
+const EXPORT_PREFS_KEY = "meir_substudio_export_prefs_v1";
 const ASS_LEGACY_RTL_KEY = "meir_substudio_ass_legacy_visual_rtl_v184";
 
 
@@ -223,8 +226,11 @@ function buildSessionSnapshot() {
   };
 }
 
-let saveTimer = null, cloudSync = null, initCloud;
-function persistAutosave(immediate = false) {
+let saveTimer = null, cloudSync = null, firebaseSync = null, initCloud, firebaseRestoring = false;
+function persistAutosave(immediate = false, {playbackTick = false} = {}) {
+  if (firebaseRestoring) return;
+  // Continuous playback is local; Firebase saves the position along with other changes, or on pause/seek.
+  if (!playbackTick) firebaseSync?.dirty();
   const runSave = () => {
     const snap = buildSessionSnapshot();
     saveActiveSession(snap).catch(() => {});
@@ -369,6 +375,7 @@ async function forgetVideoSource() {
   try {
     await queueVideoWrite(async () => { await saveVideoSource(null, null); await clearVideoHandle(); });
     await saveActiveSession(buildSessionSnapshot());
+    firebaseSync?.dirty();
     $("reconnectVideoBanner").classList.add("hidden");
     setVideoMemoryStatus("הווידאו לא ישוחזר ברענון. הכתוביות נשמרו.");
     showToast("העותק המקומי וקישור הווידאו הוסרו. הכתוביות נשמרו.", "success");
@@ -421,6 +428,13 @@ async function pickVideoFileWithHandle() {
   $("fileInputVideo").click();
 }
 
+function updatePlayingFilename() {
+  const name = state.videoFile?.name || '';
+  const label = $('playingFileName');
+  if (label.textContent !== name) { label.textContent = name; label.title = name; }
+  $('playingFile').hidden = !name;
+}
+
 async function loadVideoFile(file, handle = null, isAutoRestore = false, hasSidecar = false) {
   if (!file) return;
   const revision = ++state.mediaRevision;
@@ -438,6 +452,7 @@ async function loadVideoFile(file, handle = null, isAutoRestore = false, hasSide
   state.videoTracks = [];
   if (state.videoObjectUrl) URL.revokeObjectURL(state.videoObjectUrl);
   state.videoFile = file;
+  updatePlayingFilename();
   state.videoHandle = handle || null;
   state.videoObjectUrl = URL.createObjectURL(file);
 
@@ -660,6 +675,7 @@ function applyLocalPreviewFonts(fonts, note) {
   syncPreviewFonts();
   if (note) setPreviewFontStatus(note);
   savePreviewFonts(fonts).catch(() => {});
+  firebaseSync?.dirty();
   renderActiveSubtitleOnVideo();
 }
 const PLAYBACK_FONTS = new Set(["Heebo", "Narkisim", "David", "FrankRuehl", "Rubik", "Assistant", "Arial"]);
@@ -2243,6 +2259,7 @@ async function runBatchAiTranslation({ resume = false } = {}) {
           });
           updateProgress();
           persistAutosave(true);
+          firebaseSync?.dirty(true); // Queue the committed rows during the run, not at the end.
           refreshAllViews();
         }
       }
@@ -3138,7 +3155,7 @@ function bindEvents() {
     if (!$("videoStage").classList.contains("is-scrubbing") && Date.now() - lastSavedTimeTick > 2500) {
       lastSavedTimeTick = Date.now();
       savePlaybackPosition();
-      persistAutosave(false);
+      persistAutosave(false, {playbackTick:true});
     }
   });
   video.addEventListener("loadedmetadata", () => {
@@ -4541,7 +4558,21 @@ function bindEvents() {
   $("mkvDefaultAudioSel").onchange = (e) => { e.currentTarget.dataset.changed = "yes"; };
 
   const profile = $("expAssTypography"), legacyRtl = $("expAssLegacyRtl");
-  $("expCleanRomaji").onchange = () => renderActiveSubtitleOnVideo();
+  const exportOptions = () => ({cleanRomaji: $('expCleanRomaji').checked, fixRtl: $('expFixRtlMarks').checked,
+    muxFormat: $('mkvSubFormatSel').value, includeOrigEn: $('mkvIncludeOrigEn').checked});
+  const applyExportOptions = (prefs = {}) => {
+    $('expCleanRomaji').checked = prefs.cleanRomaji === true;
+    $('expFixRtlMarks').checked = prefs.fixRtl !== false;
+    $('mkvSubFormatSel').value = prefs.muxFormat === 'srt' ? 'srt' : 'ass';
+    $('mkvIncludeOrigEn').checked = prefs.includeOrigEn !== false;
+  };
+  const saveExportOptions = () => {
+    try { localStorage.setItem(EXPORT_PREFS_KEY, JSON.stringify(exportOptions())); } catch {}
+    firebaseSync?.dirty();
+  };
+  try { applyExportOptions(JSON.parse(localStorage.getItem(EXPORT_PREFS_KEY) || '{}') || {}); } catch {}
+  $('expCleanRomaji').onchange = () => { saveExportOptions(); renderActiveSubtitleOnVideo(); };
+  for (const id of ['expFixRtlMarks','mkvSubFormatSel','mkvIncludeOrigEn']) $(id).addEventListener('change', saveExportOptions);
   let fontSelection = 0;
   $("fileAssPreviewFonts").onchange = async (event) => {
     const selection = ++fontSelection;
@@ -4554,7 +4585,7 @@ function bindEvents() {
       const fonts = await Promise.all(files.map(async (file) => new Uint8Array(await file.arrayBuffer())));
       if (!fonts.every(isSupportedFontBytes)) throw new Error();
       if (selection !== fontSelection) return;
-      applyLocalPreviewFonts(fonts, `נטענו ${fonts.length} קובצי גופן. נשמרו במכשיר זה לתצוגה בלבד; לא נשלחים ולא מצורפים לקובץ המיוצא.`);
+      applyLocalPreviewFonts(fonts, `נטענו ${fonts.length} קובצי גופן. נשמרו לתצוגה. אם הפעלת גיבוי Firebase הם נכללים בו, אך לא בכתוביות המיוצאות.`);
     } catch {
       if (selection === fontSelection) setPreviewFontStatus("לא נטענו גופנים. בחר עד 16 קובצי גופן תקינים, עד 24 MB בסך הכול.");
     }
@@ -4579,7 +4610,7 @@ function bindEvents() {
           const fonts = [];
           for (const meta of unique.slice(0, 16)) fonts.push(new Uint8Array(await (await meta.blob()).arrayBuffer()));
           if (!fonts.length || !fonts.every(isSupportedFontBytes) || fonts.reduce((n, b) => n + b.length, 0) > 24 * 1024 * 1024) throw new Error("unsupported");
-          applyLocalPreviewFonts(fonts, `נמצאו ונטענו ${fonts.length} גופני Narkisim מהמחשב. נשמרו במכשיר זה לתצוגה בלבד; לא נשלחים ולא מצורפים לקובץ המיוצא.`);
+          applyLocalPreviewFonts(fonts, `נמצאו ונטענו ${fonts.length} גופני Narkisim מהמחשב. נשמרו לתצוגה. אם הפעלת גיבוי Firebase הם נכללים בו, אך לא בכתוביות המיוצאות.`);
         } catch (err) {
           setPreviewFontStatus(err?.name === "NotAllowedError"
             ? "הגישה לגופנים המותקנים לא אושרה. אשר בדפדפן, או טען קובץ גופן מקומי."
@@ -4594,6 +4625,7 @@ function bindEvents() {
       fontSelection++;
       localAssFonts = [];
       try { await clearPreviewFonts(); } catch {}
+      firebaseSync?.dirty();
       syncPreviewFonts();
       setPreviewFontStatus("הגופנים שנטענו הוסרו מהמכשיר. גופנים שמגיעים מקובץ ASS או מגיבוי פרויקט לא הושפעו.");
       renderActiveSubtitleOnVideo();
@@ -4607,6 +4639,7 @@ function bindEvents() {
     $("quickAssTypography").value = selectedAssTypography();
     updateSubtitleStyleLabels();
     try { localStorage.setItem(ASS_TEMPLATE_KEY, selectedAssTypography()); } catch {}
+    if (!firebaseRestoring) firebaseSync?.dirty();
     syncFontAvailability();
     syncPlaybackFontStatus();
     renderActiveSubtitleOnVideo();
@@ -4624,6 +4657,7 @@ function bindEvents() {
   syncFontAvailability();
   legacyRtl.onchange = () => {
     try { localStorage.setItem(ASS_LEGACY_RTL_KEY, String(legacyRtl.checked)); } catch {}
+    firebaseSync?.dirty();
   };
   $("btnExportAss").onclick = () => {
     if (!state.cues.length) return showToast("אין כתוביות לייצוא", "error");
@@ -4861,6 +4895,8 @@ function bindEvents() {
     showToast("🗑️ הקשר ומילון ה-AI נוקו", "info");
   };
   $("btnOpenSettings").onclick = openSettingsModal;
+  window.addEventListener('substudio:ai-prefs', () => { if (!firebaseRestoring) firebaseSync?.dirty(); });
+  window.addEventListener('substudio:archives', () => { if (!firebaseRestoring) firebaseSync?.dirty(); });
   $("btnResetRecommended").onclick = () => {
     if (state.aiAbortCtrl || state.singleAiController || comparisonController) {
       $("aiBatchNotice").textContent = "המתן לסיום התרגום או ההשוואה לפני איפוס ההגדרות.";
@@ -4971,21 +5007,24 @@ function bindEvents() {
     return Object.fromEntries(KEY_PROVIDERS.map((p) => [p, settings[`${p}Keys`] || []]).filter(([, list]) => list.length));
   };
   initCloud = async () => {
-    const capture = (opts = {}) => {
-      if (opts.identityOnly) return {projectId:state.projectId};
+    const preferences = () => {
       const settings = loadAiSettings();
       let player = {};
       try { player = JSON.parse(localStorage.getItem(PLAYER_PREFS_KEY) || '{}') || {}; } catch {}
       let typography = 'custom', legacyRtl = false;
       try { typography = assTemplateMode(localStorage.getItem(ASS_TEMPLATE_KEY) || 'custom'); legacyRtl = localStorage.getItem(ASS_LEGACY_RTL_KEY) === 'true'; } catch {}
-      // Serialize only the explicit preference and project schema; validate and reject accidental embedded keys.
+      return {ai:settings,ass:{typography,legacyRtl},player,playbackRate:Number($('playbackRateSel').value) || 1};
+    };
+    const knownSecrets = () => Object.values(currentKeys()).flat();
+    const capture = (opts = {}) => {
+      if (opts.identityOnly) return {projectId:state.projectId};
       const snap = buildSessionSnapshot();
-      const text = serializeCloud(snap, {ai:settings,ass:{typography,legacyRtl},player,playbackRate:Number($('playbackRateSel').value) || 1}, AI_CLOUD_PROVIDERS, Object.values(currentKeys()).flat());
+      const text = serializeCloud(snap, preferences(), AI_CLOUD_PROVIDERS, knownSecrets());
       return {text,projectId:snap.projectId,title:snap.subFileName || snap.videoMeta?.name || ''};
     };
-    const canReplace = () => !groupBusy() && !state.editingCueId && !state.editorDrafts.size && video.paused && !video.seeking && $('globalLoader').classList.contains('hidden');
-    const apply = async ({project, settings, media, ui}, isCurrent) => {
-      if (!canReplace() || !isCurrent()) throw new Error('הפרויקט אינו זמין לשחזור כעת. דבר לא שונה.');
+    const canReplace = () => !firebaseRestoring && !groupBusy() && !comparisonController && !state.editingCueId && !state.editorDrafts.size && video.paused && !video.seeking && $('globalLoader').classList.contains('hidden');
+    const apply = async ({project, settings, media, ui}, isCurrent, firebaseCommit = false) => {
+      if ((!firebaseCommit && !canReplace()) || !isCurrent()) throw new Error('הפרויקט אינו זמין לשחזור כעת. דבר לא שונה.');
       // Prevent a late embedded import from crossing the project replacement boundary.
       ++subLoadRevision;
       mediaControls.cancelSubtitleImport();
@@ -5025,6 +5064,7 @@ function bindEvents() {
         if (state.videoFile) {
           state.mediaRevision++;
           state.videoFile = null; state.videoHandle = null; state.videoTracks = [];
+          updatePlayingFilename();
           if (state.videoObjectUrl) URL.revokeObjectURL(state.videoObjectUrl);
           state.videoObjectUrl = null; video.removeAttribute('src'); video.load();
           mediaControls.reset(null, {}, false);
@@ -5038,10 +5078,54 @@ function bindEvents() {
       }
       $('projectStatusSub').textContent = [state.videoFile?.name, state.subFileName].filter(Boolean).join(' • ') || 'פרויקט כתוביות';
       $('subtitleOverlayLayer').classList.toggle('hidden', !state.cues.length && !state.videoFile);
-      persistAutosave(true); refreshAllViews();
-      await saveActiveSession(buildSessionSnapshot());
+      if (firebaseCommit) {
+        // Keep deferred autosaves from overwriting the atomically persisted cloud session.
+        refreshAllViews();
+      } else {
+        persistAutosave(true); refreshAllViews();
+        await saveActiveSession(buildSessionSnapshot());
+      }
     };
-    cloudSync = await bindCloudUi({capture, providers:AI_CLOUD_PROVIDERS, canReplace, apply, isProjectBusy:() => Boolean(groupBusy() || state.editingCueId || !$('globalLoader').classList.contains('hidden'))});
+    // Keep the two backups as independent destinations. Explicitly stop one before connecting the other.
+    firebaseSync = bindFirebaseUi({providers:AI_CLOUD_PROVIDERS, canConnect:() => !cloudSync?.active(), canReplace,
+      capture:async () => captureFirebase(buildSessionSnapshot(),{...preferences(),player:mediaControls.soundPreferences(),export:exportOptions()}, AI_CLOUD_PROVIDERS,
+        await listProjectArchives(), localAssFonts, knownSecrets()),
+      apply:async (data, current) => {
+        const prefs = preferences();
+        const archives = (await listProjectArchives()).map(row => ({id:row.id, kind:row.kind, name:row.name, updatedAt:row.updatedAt, snapshot:projectBackupObject(row.snapshot)}));
+        if (!canReplace() || !current()) throw new Error('העבודה השתנתה לפני השחזור. דבר לא שוחזר.');
+        // Use a downloadable copy of the pre-restore work; it contains no keys and is never synced.
+        const {ai,ass} = prefs;
+        const safeAi = Object.fromEntries(['provider','autoFallback','rankedMode','modelOrder','localLast',...AI_CLOUD_PROVIDERS.map(p => `${p}Model`)].map(k => [k,ai[k]]));
+        const recovery = JSON.stringify(buildFullBackup({project:projectBackupObject(buildSessionSnapshot()),
+          archives, settings:{ai:safeAi,ass,player:mediaControls.soundPreferences(),export:exportOptions(),playbackRate:prefs.playbackRate}, previewFontsBase64:encodeBackupFonts(localAssFonts).data, sealedKeys:null, appVersion:'1.8.30'}));
+        assertNoPlainSecrets(recovery, knownSecrets());
+        if (archives.length > 60 || new Blob([recovery]).size > SITE_BACKUP_LIMIT) throw new Error('עותק הבטיחות המקומי גדול מדי. לא בוצע שחזור.');
+        clearTimeout(saveTimer);
+        firebaseRestoring = true;
+        const panels = [document.querySelector('.top-header'),document.querySelector('.workspace-shell'),$('settingsModal')];
+        for (const panel of panels) panel.inert = true;
+        try {
+          await saveFirebaseRestore({session:firebaseSession(data),archives:data.archives,previewFonts:data.previewFonts,recovery});
+          localAssFonts = data.previewFonts;
+          applyExportOptions(data.export);
+          try {
+            localStorage.setItem(EXPORT_PREFS_KEY, JSON.stringify(data.export));
+            localStorage.removeItem(AUTOSAVE_KEY);
+          } catch {}
+          setDrawerOpen(data.drawerOpen);
+          await apply(data.active, () => true, true);
+          await renderSavedProjectsList().catch(() => {});
+          if ($('versionsBox').open) void renderNamedVersions();
+          setPreviewFontStatus(localAssFonts.length ? `שוחזרו ${localAssFonts.length} גופנים מגיבוי Firebase.` : 'אין גופנים אישיים בעותק Firebase.');
+        } finally {
+          firebaseRestoring = false;
+          for (const panel of panels) panel.inert = false;
+        }
+      },
+      downloadRecovery:text => triggerBlobDownload(new Blob([text],{type:'application/json'}),'meir-substudio-before-firebase-restore.json')
+    });
+    cloudSync = await bindCloudUi({capture, providers:AI_CLOUD_PROVIDERS, canReplace, apply, canConnect:() => !firebaseSync?.active(), isProjectBusy:() => Boolean(groupBusy() || state.editingCueId || !$('globalLoader').classList.contains('hidden'))});
   };
 
   $("fullBackupKeys").onchange = (event) => { $("fullBackupPassBox").hidden = !event.target.checked; };
@@ -5070,8 +5154,8 @@ function bindEvents() {
       const archives = (await listProjectArchives().catch(() => [])).filter((row) => row?.snapshot && typeof row.id === "string")
         .map((row) => ({ id: row.id, kind: row.kind, name: row.name || "", cueCount: row.cueCount || 0, updatedAt: row.updatedAt || "", snapshot: projectBackupObject(row.snapshot) }));
       if (archives.length > 60) throw new BackupError("יש יותר מ-60 פריטים בארכיון ובגרסאות בשם. אפשר לייצא את הפרויקט הפתוח בנפרד; דבר לא נמחק.");
-      const backup = buildFullBackup({ project: projectBackupObject(buildSessionSnapshot()), settings: { ai, ass: { typography, legacyRtl }, player },
-        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.29" });
+      const backup = buildFullBackup({ project: projectBackupObject(buildSessionSnapshot()), settings: { ai, ass: { typography, legacyRtl }, player, export:exportOptions(), playbackRate:Number($("playbackRateSel").value) || 1 },
+        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.30" });
       const textOut = JSON.stringify(backup);
       assertNoPlainSecrets(textOut, Object.values(keys).flat());
       if (textOut.length > SITE_BACKUP_LIMIT) throw new BackupError("הגיבוי גדול מהמגבלה (192 MB). ייצא את הפרויקט והארכיון בנפרד.");
@@ -5109,7 +5193,15 @@ function bindEvents() {
         if (parsed.settings.ass.typography !== undefined) localStorage.setItem(ASS_TEMPLATE_KEY, assTemplateMode(parsed.settings.ass.typography));
         if (parsed.settings.ass.legacyRtl !== undefined) localStorage.setItem(ASS_LEGACY_RTL_KEY, String(parsed.settings.ass.legacyRtl));
         if (Object.keys(parsed.settings.player).length) localStorage.setItem(PLAYER_PREFS_KEY, JSON.stringify(parsed.settings.player));
+        if (parsed.settings.export) {
+          applyExportOptions(parsed.settings.export);
+          localStorage.setItem(EXPORT_PREFS_KEY, JSON.stringify(parsed.settings.export));
+        }
       } catch {}
+      if (parsed.settings.playbackRate) {
+        $('playbackRateSel').value = String(parsed.settings.playbackRate);
+        video.playbackRate = parsed.settings.playbackRate;
+      }
       for (const row of parsed.archives) await saveProjectArchive({ id: row.id, kind: row.kind, name: row.name, cueCount: row.cueCount, snapshot: row.snapshot });
       if (parsed.previewFonts.length) await savePreviewFonts(parsed.previewFonts);
       applyProjectBackup(parsed.project, parsed.project.subFileName || file.name);

@@ -1,0 +1,37 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Meir SubStudio only. No access to any other collection is granted here.
+    function substudioOwner(uid) {
+      return request.auth != null && request.auth.uid == uid
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && !('tenant' in request.auth.token.firebase);
+    }
+    function substudioFields(names) {
+      return request.resource.data.keys().hasAll(names)
+        && request.resource.data.keys().hasOnly(names);
+    }
+    function substudioDigest(s) {
+      return s is string && s.matches('^[a-f0-9]{64}$');
+    }
+    match /meirSubStudioBackupV1/{uid} {
+      allow get: if substudioOwner(uid);
+      allow create, update: if substudioOwner(uid)
+        && substudioFields(['version', 'digest', 'count', 'savedAt'])
+        && request.resource.data.version is int && request.resource.data.version == 1
+        && substudioDigest(request.resource.data.digest)
+        && request.resource.data.count is int
+        && request.resource.data.count >= 1 && request.resource.data.count <= 7
+        && request.resource.data.savedAt == request.time;
+      // Bounded slots. Rules do not attempt to inspect the contents of compressed bytes.
+      match /substudioChunks/{slot} {
+        allow get, delete: if substudioOwner(uid) && slot.matches('^[0-6]$');
+        allow create, update: if substudioOwner(uid) && slot.matches('^[0-6]$')
+          && substudioFields(['digest', 'data'])
+          && substudioDigest(request.resource.data.digest)
+          && request.resource.data.data is bytes
+          && request.resource.data.data.size() > 0 && request.resource.data.data.size() <= 640000;
+      }
+    }
+  }
+}

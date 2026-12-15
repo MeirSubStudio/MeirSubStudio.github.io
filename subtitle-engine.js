@@ -348,6 +348,7 @@ function assPlainText(text, spaced = false) {
 
 // Resolve only strong upper-lyric collisions with bounded, predictable geometry.
 // Source rows are untouched. Translated English of the song and signs are not moved.
+const isSyllableFragment = text => String(text).trim().split(/\s+/).length <= 1 && String(text).trim().length <= 5;
 function layoutUpperRomaji(doc, romaji, typography) {
   const result = new Map();
   const height = Number(doc.playResY) || 288;
@@ -359,7 +360,7 @@ function layoutUpperRomaji(doc, romaji, typography) {
     if (!cue.ass || (cue.text ?? cue.original) !== cue.ass.plain) continue;
     const raw = cue.ass.raw;
     const evidence = assRomajiEvidence(cue, height);
-    if (!evidence.top || evidence.fx || /\\(?:move\s*\(|t\s*\(|org\s*\(|i?clip\s*\(|fr[xyz]?\s*[-\d]|p[1-9])/i.test(raw)) continue;
+    if (!evidence.top || evidence.fx || evidence.karaoke || isSyllableFragment(cue.ass.plain) || /\\(?:move\s*\(|t\s*\(|org\s*\(|i?clip\s*\(|fr[xyz]?\s*[-\d]|p[1-9])/i.test(raw)) continue;
     const sig = JSON.stringify([cue.start, cue.end, cue.ass.fields.map((value, i) => /^(?:start|end)$/i.test(cue.ass.columns[i]) ? "" : value), cue.style]);
     if (seen.has(sig)) { result.set(cue, { duplicate: true }); continue; }
     seen.add(sig);
@@ -414,11 +415,8 @@ export function customSubtitleStyle(raw = {}, height = 1080, width = height * 16
 export function usesCustomSubtitleStyle(cue, scriptHeight, preserved) {
   if (!cue?.ass) return true;
   const evidence = assRomajiEvidence(cue, scriptHeight);
-  // Upper lanes keep their authored look and are never restyled. Lower opening
-  // and ending lyrics follow the chosen style like ordinary dialogue; only FX
-  // art keeps the source typography because it relies on exact glyph measurements.
-  const lowerHebrewSong = evidence.song && isHebrewDialogue(cue.text) && subtitlePositionGroup(cue) === 'bottom';
-  if (evidence.fx || evidence.top || ((preserved || evidence.song || evidence.karaoke) && !lowerHebrewSong)) return false;
+  // Keep the authored ASS palette and layout for songs, karaoke, and upper lanes.
+  if (evidence.fx || evidence.top || preserved || evidence.song || evidence.karaoke) return false;
   const raw = cue.ass.raw || "";
   return !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(cue.text ?? cue.original ?? "") &&
     !/\{[^}]*\\(?:p[1-9]|pos\s*\(|move\s*\(|org\s*\(|i?clip\s*\(|t\s*\(|fad(?:e)?\s*\(|(?:alpha|[1-4]a)\s*&H)/i.test(raw);

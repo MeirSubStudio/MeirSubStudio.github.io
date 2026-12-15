@@ -957,7 +957,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.29'),
+        k.endsWith(':v1.8.30'),
       ),
     );
     await cc.unrouteAll();
@@ -2329,19 +2329,19 @@ async function qaImmediateFixes() {
     await click(p,'btnUndo');
     await click(p,'btnOpenExportModal');
     assert.equal(await exportFile('btnExportSrt'), baseline, 'undo restores the exact baseline');
-    // Lower lyric follows the custom style on screen and in ASS; the upper karaoke line is untouched.
+    // Both lyric lanes keep their ASS style; global palette still affects normal dialogue.
     await p.locator('#expAssTypography').evaluate((n) => { n.value = 'custom'; n.dispatchEvent(new Event('change')); });
     const ass = await exportFile('btnExportAss');
     await p.locator('#exportModal [data-close-modal="exportModal"]').first().click();
     assert(ass.includes('Dialogue: 0,0:00:01.00,0:00:03.40,Default,TopRomaji,0,0,0,,{\\an8\\k50}kimi no kokoro'), 'upper karaoke line is byte-preserved');
-    assert.match(ass, /SubStudio_Custom,HebLyric,0,0,0,,[^\r\n]*אני יכולה/, 'lower lyric takes the custom style');
+    assert.match(ass, /Default,HebLyric,0,0,0,,[^\r\n]*אני יכולה/, 'lower lyric retains the source palette');
     await p.locator('#globalTextColor').fill('#33ff66');
     await check(p, () => document.querySelector('#quickAssTypography').value === 'custom');
     await seek(2);
-    await paint({ rgb: [0x33, 0xff, 0x66], side: 'bottom' });
+    await paint({ rgb: [0xff, 0xff, 0xff], side: 'bottom' });
     await paint({ rgb: [0x33, 0xff, 0x66], side: 'top' });
-    await shots(p,'qanow-lower-styled');
-    console.log('PASS immediate per-row QA fixes (wrap/extension/delete), manual reasons and AI route for non-deletable rows, exact undo, lower lyric custom style with byte-preserved upper karaoke');
+    await shots(p,'qanow-lower-source-palette');
+    console.log('PASS immediate per-row QA fixes (wrap/extension/delete), manual reasons and AI route for non-deletable rows, exact undo, lower lyric source palette with byte-preserved upper karaoke');
   } finally { await c.close(); }
 }
 async function qaAll() {
@@ -3582,6 +3582,189 @@ async function googleCloudSync() {
     console.log('PASS mocked UI: minimal scopes, same-account project/settings/resume, ongoing upload, offline and simultaneous edit conflicts, local safety copies, account switch isolation, disconnect without losing local edits');
   } finally { await a.close();await b.close(); }
 }
+async function firebaseBrowser() {
+  const {seed} = await import('./firebase-emulator.mjs');
+  const {firebaseStore} = await import('../firebase-store.js');
+  const {parseFirebase} = await import('../firebase-backup.js');
+  const identity = await seed('active-test'), other = await seed('second-test');
+  const config = {projectId:'demo-substudio',apiKey:'AIza000000000000000000000000000000000000'};
+  const service = firebaseStore(config,identity.uid,identity.token,AbortSignal.timeout(110000),'http://127.0.0.1:8087');
+  const pass = 'local-test-pass-only-2026';
+  const setup = async (c,p) => {
+    p.on('dialog',d=>d.accept());
+    await c.route('**/firebase-config.js',r=>r.fulfill({contentType:'text/javascript',body:`export const FIREBASE_CONFIG=${JSON.stringify(config)}` }));
+    await c.route(/https:\/\/(?:firestore|securetoken|identitytoolkit)\.googleapis\.com\//,async r=>{
+      const req=r.request(), url=new URL(req.url());
+      const store = url.hostname === 'firestore.googleapis.com';
+      const dest = store ? 'http://127.0.0.1:8087' : `http://127.0.0.1:9099/${url.hostname}`;
+      const headers=Object.fromEntries(Object.entries(await req.allHeaders()).filter(([k])=>['content-type','authorization'].includes(k)));
+      try {
+        const response=await fetch(dest+url.pathname+url.search,{method:req.method(),headers,...(req.postData() ? {body:req.postData()} : {})});
+        await r.fulfill({status:response.status,headers:{'access-control-allow-origin':'*'},contentType:'application/json',body:await response.text()});
+      } catch { await r.abort().catch(()=>{}); }
+    });
+    await p.reload();
+    await check(p,()=>document.querySelector('#fbSignIn').onsubmit);
+  };
+  const openSettings = async p=> {
+    await click(p,'btnOpenSettings');
+    if (!await p.locator('#fbBox').evaluate(n=>n.open)) await p.locator('#fbBox > summary').click();
+  };
+  const closeSettings = p=>p.locator('#settingsModal [data-close-modal]').first().click();
+  const login = async (p,who) => {
+    await p.locator('#fbEmail').fill(who.email);
+    await p.locator('#fbPassword').fill(pass);
+    await click(p,'fbSignInButton');
+  };
+  const sequence = n=>`${n+1}\n00:00:${String(n).padStart(2,'0')},000 --> 00:00:${String(n).padStart(2,'0')},900\nOrdinary English sample sentence ${n+1} for this test.`;
+  const srt = Array.from({length:22},(_,i)=>sequence(i)).join('\n\n');
+  const a = await aiPage({provider:'modelscope',modelscopeKeys:[dummy], rankedMode:true,crossCloudV182:false,autoFallback:false,modelOrder:[{provider:'modelscope',model:ms[0]}]});
+  let release;
+  try {
+    await setup(a.c,a.p);
+    await a.p.locator('#fileInputSubs').setInputFiles({name:'progress.srt',mimeType:'text/plain',buffer:Buffer.from(srt)});
+    await check(a.p,()=>document.querySelector('#cueCountBadge').textContent==='22');
+    await a.p.locator('#globalTextColor').fill('#a3e32b');
+    await a.p.locator('#playerVolume').fill('29');
+    await openSettings(a.p);
+    await click(a.p,'btnSaveArchiveNow');
+    await a.p.locator('#utilArchiveName').fill('Synthetic archive');
+    await click(a.p,'btnUtilApply');
+    await login(a.p,identity);
+    await a.p.locator('#fbStatus').getByText(/אין עותק בחשבון/).waitFor({timeout:10000});
+    assert.equal(await service.head(),null,'sign-in alone does not upload');
+    await click(a.p,'fbSave');
+    await a.p.locator('#fbStatus').getByText(/אישר את שמירת/).waitFor({timeout:12000});
+    const first = await service.head();
+    await closeSettings(a.p);
+    // Hold the second real translation HTTP request open; no second group gets committed.
+    let waiting = false;
+    await a.c.route(`https://${msHost}/v1/chat/completions`, async r=>{
+      const request=JSON.parse(r.request().postDataJSON().messages[1].content);
+      if (request.translate_these_lines.some(row=>row.en.includes('sentence 21'))) {
+        waiting = true;
+        await new Promise(resolve=>{release=resolve;});
+        return r.abort().catch(()=>{});
+      }
+      return r.fallback();
+    });
+    await click(a.p,'btnOpenAiModal');
+    await a.p.locator('#aiInstructionsSection > summary').click();
+    await a.p.locator('#aiBatchSize').selectOption('20');
+    await click(a.p,'btnAiStartRun');
+    const deadline=Date.now()+17000;
+    let latest;
+    while (Date.now()<deadline) {
+      const head=await service.head();
+      if (head.digest!==first.digest && waiting) {
+        const text=await service.get(head);
+        assert(!text.includes(dummy));
+        const p=parseFirebase(text,['modelscope']);
+        if (p.active.project.cues.filter(c=>c.aiTranslation).length===20) { latest=p; break; }
+      }
+      await new Promise(resolve=>setTimeout(resolve,125));
+    }
+    assert(latest && waiting,'first group saved during active translation while second provider request was pending');
+    assert.equal(latest.active.project.cues[20].text,latest.active.project.cues[20].original);
+    assert.equal(latest.active.settings.player.volume,.29);
+    assert.equal(latest.active.project.globalStyle.color,'#a3e32b');
+    assert.equal(latest.archives[0].name,'Synthetic archive');
+    await shots(a.p,'firebase-confirmed-during-translation');
+    release?.();
+    // Closing the first page is the interruption. Reopen on a fresh profile and choose remote restore.
+    await a.c.close();
+    const b = await aiPage({provider:'modelscope',modelscopeKeys:[dummy],rankedMode:true,crossCloudV182:false,autoFallback:false,modelOrder:[{provider:'modelscope',model:ms[0]}]});
+    try {
+      await setup(b.c,b.p);
+      await openSettings(b.p); await login(b.p,identity);
+      await b.p.locator('#fbStatus').getByText(/יש עותק בענן/).waitFor({timeout:10000});
+      assert.equal(await b.p.locator('#cueCountBadge').textContent(),'0');
+      await click(b.p,'fbRestore');
+      await b.p.locator('#fbStatus').getByText(/העותק שוחזר/).waitFor({timeout:12000});
+      assert.equal(await b.p.locator('#cueCountBadge').textContent(),'22');
+      assert.equal(await b.p.locator('#playerVolume').inputValue(),'29');
+      assert.equal(await b.p.locator('#globalTextColor').inputValue(),'#a3e32b');
+      assert.equal(await b.p.locator('#playingFile').isVisible(),false);
+      const download=b.p.waitForEvent('download');
+      await click(b.p,'fbRecovery');
+      assert.match((await download).suggestedFilename(), /before-firebase-restore/);
+      await shots(b.p,'firebase-restored-settings');
+      // Only the untranslated group must be sent on resume.
+      await closeSettings(b.p); await click(b.p,'btnOpenAiModal');
+      await click(b.p,'btnAiResumeRun');
+      await b.p.locator('#aiProgressLog').getByText(/תורגמו 2 שורות/).waitFor({timeout:12000});
+      assert.equal(b.calls.length,1);
+      assert.deepEqual(b.calls[0].payload.translate_these_lines.map(r=>r.en),['Ordinary English sample sentence 21 for this test.','Ordinary English sample sentence 22 for this test.']);
+      await b.p.locator('#fbAiStatus').getByText(/אישר את שמירת/).waitFor({timeout:12000});
+      await b.p.reload(); await check(b.p,()=>document.querySelector('#fbSignOut').onclick && !document.querySelector('#fbActions').hidden);
+      await openSettings(b.p);
+      await b.p.locator('#fbLast').getByText(/עותק אחרון שאומת/).waitFor();
+      await click(b.p,'fbSignOut'); await login(b.p,other);
+      await b.p.locator('#fbStatus').getByText(/משויך לחשבון Firebase אחר/).waitFor({timeout:10000});
+      assert.equal(await b.p.locator('#cueCountBadge').textContent(),'22');
+    } finally { await b.c.close(); }
+  } finally { release?.(); await a.c.close(); }
+  console.log('PASS actual browser Firebase app: explicit enable, settings and archive backup, committed first group during translation, new-device restore, resume only missing rows, refresh and same-browser account switch guard');
+}
+
+async function filenameAndKaraoke() {
+  const [c,p]=await openContext(true);
+  await p.setViewportSize({width:1100,height:930});
+  try {
+    const name='Demo Project - Episode 04 - A Complete Filename for Synthetic Video • דוגמת נגן.webm';
+    const webm=await fs.readFile(path.join(fixtures,'test-wide.webm'));
+    const style = (n,primary,align) => `Style: ${n},Liberation Sans,52,${primary},${primary},&H000D0718,&H80000000,-1,0,0,0,100,100,0,0,1,3,0,${align},18,18,28,1`;
+    const fixture=`[Script Info]\nScriptType: v4.00+\nPlayResX: 960\nPlayResY: 408\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n${style('OP-Karaoke','&H00C254EF',8)}\n${style('OP English','&H004ED2FF',2)}\n${style('Default','&H00FFFFFF',2)}\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n` +
+      [['Ho',405,30],['ra',475,37],['gyu',548,43]].map(([text,x,y],i)=>`Dialogue: ${i+1},0:00:00.10,0:00:03.50,OP-Karaoke,,0,0,0,,{\\pos(${x},${y})\\k20}${text}`).join('\n') +
+      '\nDialogue: 0,0:00:00.10,0:00:03.50,OP English,HebLyric,0,0,0,,{\\k20}עיצוב השיר מהמקור\n';
+    assert.equal(await p.locator('#playingFile').isVisible(),false);
+    await p.locator('#fileInputSubs').setInputFiles({name:'Karaoke Source.ass',mimeType:'text/plain',buffer:Buffer.from(fixture)});
+    await check(p,()=>document.querySelector('#cueCountBadge').textContent==='4');
+    assert.equal(await p.locator('#playingFile').isVisible(),false);
+    await p.locator('#fileInputVideo').setInputFiles({name,mimeType:'video/webm',buffer:webm});
+    await check(p,()=>document.querySelector('video').readyState>=2);
+    const seek = () => p.locator('video').evaluate(v=>{v.pause();v.currentTime=1.9;});
+    await seek();
+    await p.locator('#globalTextColor').fill('#3bffd8');
+    const pixels = () => p.evaluate(()=>{
+      const canvas=document.querySelector('.JASSUB:not(.ass-hidden) canvas');
+      if (!canvas) return false;
+      const {width:w,height:h}=canvas, data=canvas.getContext('2d').getImageData(0,0,w,h).data;
+      let pinkUpper=0,pinkVertical=0,goldLower=0,turquoiseLower=0;
+      for (let i=0;i<data.length;i+=4) {
+        const x=(i/4)%w,y=Math.floor(i/(w*4));
+        if (data[i+3]<190) continue;
+        const near = (r,g,b) => Math.abs(r-data[i])<17 && Math.abs(g-data[i+1])<17 && Math.abs(b-data[i+2])<17;
+        if (near(239,84,194)) { if (y<h*.32 && x>w*.32 && x<w*.68) pinkUpper++; if (y>h*.4) pinkVertical++; }
+        if (y>h*.57 && near(255,210,78)) goldLower++;
+        if (y>h*.57 && near(59,255,216)) turquoiseLower++;
+      }
+      return pinkUpper>35 && !pinkVertical && goldLower>35 && !turquoiseLower;
+    });
+    await p.waitForFunction(async()=>{
+      const c=document.querySelector('.JASSUB:not(.ass-hidden) canvas');
+      return c?.width>200 && c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(v=>v>0);
+    });
+    let stable = false;
+    for (let i=0;i<25 && !stable;i++) { stable = await pixels(); if (!stable) await p.waitForTimeout(110); }
+    assert(stable,'source pink stays above, source gold stays below, custom turquoise does not replace the lyric');
+    assert.equal(await p.locator('#playingFileName').textContent(),name);
+    await p.locator('#toastContainer .toast').first().waitFor({state:'hidden',timeout:8000});
+    await shots(p,'filename-and-authored-karaoke-desktop');
+    await p.setViewportSize({width:390,height:830});
+    await p.waitForTimeout(350);
+    const mobile = await p.locator('#playingFileName').evaluate(el=>({fits:el.scrollWidth<=el.clientWidth+1,w:el.getBoundingClientRect().width,bounds:el.getBoundingClientRect().right<=window.innerWidth,full:el.title}));
+    assert(mobile.fits && mobile.bounds && mobile.full===name);
+    assert(await pixels());
+    await shots(p,'filename-and-authored-karaoke-mobile');
+    await p.reload(); await check(p,()=>!document.querySelector('#playingFile').hidden);
+    assert.equal(await p.locator('#playingFileName').textContent(),name);
+    assert.equal(await p.locator('#globalTextColor').inputValue(),'#3bffd8');
+    assert.equal(await p.locator('#expCleanRomaji').isChecked(),false);
+  } finally { await c.close(); }
+  console.log('PASS filename/no-video/long mobile/reload with real JASSUB pixels; source upper karaoke layout and lower palette unaffected by global style');
+}
+
 const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qanow,qacue,qaall,fullbackup,openrouter,orretry,style,drag,qawidth,livestyle,qaactions,cuelayout').split(
   ',',
 );
@@ -3597,6 +3780,8 @@ try {
         await c.close();
       }
     }
+  if (tasksToRun.includes('filenamekaraoke')) await filenameAndKaraoke();
+  if (tasksToRun.includes('firebase')) await firebaseBrowser();
   if (tasksToRun.includes('group')) await groupEditing();
   if (tasksToRun.includes('groupass')) await groupAssExport();
   if (tasksToRun.includes('cloud')) await googleCloudSync();

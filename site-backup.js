@@ -106,6 +106,12 @@ export function parseFullBackup(json, providers) {
     try { previewFonts = readProjectBackup({ app: "Meir SubStudio", version: 4, cues: [], assFontsBase64: json.previewFonts }).assFonts; } catch (err) { fail(`גופנים: ${err.message}`); }
   }
   const settings = cleanBackupSettings(json.settings, providers);
+  if (isRecord(json.settings?.export)) {
+    const ex = json.settings.export;
+    settings.export = {cleanRomaji:ex.cleanRomaji === true,fixRtl:ex.fixRtl !== false,
+      muxFormat:ex.muxFormat === 'srt' ? 'srt' : 'ass',includeOrigEn:ex.includeOrigEn !== false};
+  }
+  if ([.5,.75,1,1.25,1.5,2].includes(json.settings?.playbackRate)) settings.playbackRate = json.settings.playbackRate;
   const keys = json.keys == null ? null : json.keys;
   if (keys !== null && !isRecord(keys)) fail("מבנה המפתחות בקובץ אינו תקין.");
   return { project, archives, previewFonts, settings, sealedKeys: keys, appVersion: typeof json.appVersion === "string" ? json.appVersion.slice(0, 20) : "" };

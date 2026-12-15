@@ -345,6 +345,7 @@ export function saveAiSettings(patch = {}) {
   const merged = cleanSettings({ ...loadAiSettings(), ...patch });
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged)); memorySettings = undefined; }
   catch { memorySettings = merged; }
+  globalThis.dispatchEvent?.(new Event("substudio:ai-prefs"));
   return loadAiSettings();
 }
 export function resetRecommendedAiSettings() {

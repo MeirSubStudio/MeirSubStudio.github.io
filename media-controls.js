@@ -66,6 +66,7 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference, shouldAu
     pct.textContent = canSetVolume ? `${slider.value}%` : "";
     if (save) {
       try { localStorage.setItem(prefsKey, JSON.stringify({ volume, muted, restoreVolume })); } catch {}
+      onPreference?.();
     }
   }
   function setVolume(next) {
@@ -354,6 +355,7 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference, shouldAu
       setSubStatus("החילוץ בוטל כדי לטעון את קובץ הכתוביות שבחרת.");
       paint();
     },
+    soundPreferences: () => ({volume, muted, restoreVolume}),
     adjustVolume: (delta) => { if (canSetVolume) setVolume(volume + delta); },
     resetSound: () => { muted = false; restoreVolume = 1; setVolume(1); },
     restoreSound: (prefs) => {

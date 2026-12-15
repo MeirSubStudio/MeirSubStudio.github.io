@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://accounts.google.com/gsi/client 'wasm-unsafe-eval'; connect-src 'self' https://api-inference.modelscope.cn https://openrouter.ai https://gen.pollinations.ai https://text.pollinations.ai https://oai.endpoints.kepler.ai.cloud.ovh.net https://catalog.endpoints.ai.ovh.net https://cdn.jsdelivr.net https://accounts.google.com/gsi/ https://openidconnect.googleapis.com/v1/userinfo https://www.googleapis.com/drive/v3/ https://www.googleapis.com/upload/drive/v3/; frame-src https://accounts.google.com/gsi/; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: blob: https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://accounts.google.com/gsi/client 'wasm-unsafe-eval'; connect-src 'self' https://api-inference.modelscope.cn https://openrouter.ai https://gen.pollinations.ai https://text.pollinations.ai https://oai.endpoints.kepler.ai.cloud.ovh.net https://catalog.endpoints.ai.ovh.net https://cdn.jsdelivr.net https://accounts.google.com/gsi/ https://openidconnect.googleapis.com/v1/userinfo https://www.googleapis.com/drive/v3/ https://www.googleapis.com/upload/drive/v3/ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; frame-src https://accounts.google.com/gsi/; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: blob: https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'" />
   <meta name="theme-color" content="#090d16" />
   <meta name="description" content="Meir SubStudio — סטודיו מקצועי לתרגום, עריכה, עיצוב ואיחוד כתוביות לסרטים וסדרות מאנגלית לעברית תקנית." />
   <meta name="author" content="מאיר חדד (Meir Hadad)" />
@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.29" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.30" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -47,6 +47,10 @@
   <div class="workspace-shell">
     <!-- במה מרכזית: נגן הווידאו + עריכה חיה על הווידאו -->
     <main class="stage-column" id="playerShell">
+      <div id="playingFile" class="playing-file" hidden>
+        <span class="playing-file-icon" aria-hidden="true"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/></svg></span>
+        <div class="playing-file-body"><span class="playing-file-kicker">קובץ הווידאו בנגן</span><bdi id="playingFileName" dir="auto" class="playing-file-name"></bdi></div>
+      </div>
       <div id="videoStage" class="video-stage">
         <!-- מסך פתיחה / גרירה כשאין וידאו -->
         <div id="emptyDropZone" class="drop-zone">
@@ -443,7 +447,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.29</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.30</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -463,6 +467,7 @@
           </div>
           <div class="progress-track"><div id="aiProgressFill" class="progress-fill"></div></div>
           <div id="aiProgressLog" class="muted small-note" role="status"></div>
+          <p id="fbAiStatus" class="small-note muted" hidden></p>
           <ul id="aiFallbackList" class="fallback-list hidden"></ul>
         </div>
         <p id="aiBatchNotice" class="small-note" role="status"></p>
@@ -779,7 +784,7 @@
             </div>
             <label class="toggle-card compact-toggle"><input type="checkbox" id="expAssLegacyRtl" /><span>RTL חזותי ל-ASS בנגן ישן בלבד (לא לנגנים מודרניים)</span></label>
           </div>
-          <label class="toggle-card compact-toggle"><input type="checkbox" id="expCleanRomaji" checked /><span>הפרד שורות רומאג'י עליונות שחופפות והסתר כפילויות זהות (ASS)</span></label>
+          <label class="toggle-card compact-toggle"><input type="checkbox" id="expCleanRomaji" /><span>הפרד שורות רומאג׳י פשוטות והסתר כפילויות (לא מזיז קריוקי מתוזמן)</span></label>
           <p class="small-note muted" id="exportStyleHint">להורדה עם עיצוב בחר ASS, או ASS כרצועת הכתוביות ב-MKV. העיצוב לא נכתב ל-SRT או VTT. בנגן חיצוני הגופן צריך להיות זמין והנגן צריך לתמוך בעיצוב ASS.</p>
           <button type="button" id="btnEditExportStyle" class="btn btn-xs btn-glass">ערוך עיצוב בנגן</button>
           <div class="form-group">
@@ -789,7 +794,7 @@
               <button type="button" id="btnUseInstalledFonts" class="btn btn-sm btn-glass">🔡 השתמש ב-Narkisim שמותקן במחשב</button>
               <button type="button" id="btnClearPreviewFonts" class="btn btn-sm btn-glass">🗑️ הסר גופנים שנטענו</button>
             </div>
-            <p id="assPreviewFontStatus" class="small-note muted" role="status">נשמרים במכשיר זה בלבד לתצוגה; לא נשלחים ולא מצורפים לקובץ המיוצא.</p>
+            <p id="assPreviewFontStatus" class="small-note muted" role="status">גופנים אלה משמשים לתצוגה. אם הפעלת גיבוי Firebase, הם נכללים בגיבוי שלך. הם לא מצורפים לקובץ הכתוביות המיוצא.</p>
             <p id="assFontAvailability" class="small-note" role="status" hidden></p>
           </div>
           <div class="btn-row">
@@ -906,6 +911,28 @@
             <button type="button" id="btnImportProjectJson" class="btn btn-sm btn-glass">📥 ייבוא גיבוי</button>
           </div>
 
+          <details id="fbBox" class="full-backup-box">
+            <summary>☁️ גיבוי אוטומטי ב-Firebase</summary>
+            <p class="small-note muted">גיבוי פרטי של הכתוביות, ההגדרות, הארכיון והגופנים. הווידאו, מפתחות AI וטיוטות עריכה אינם נשלחים.</p>
+            <p id="fbSetup" class="small-note"><a href="./FIREBASE-SETUP.md" target="_blank" rel="noopener">הוראות הגדרת Firebase לבעל האתר</a></p>
+            <form id="fbSignIn" class="fb-signin" hidden>
+              <label class="form-group">דוא״ל של חשבון Firebase<input id="fbEmail" class="input-glass" type="email" dir="ltr" autocomplete="username" required maxlength="254"></label>
+              <label class="form-group">סיסמת Firebase<input id="fbPassword" class="input-glass" type="password" dir="ltr" autocomplete="current-password" required maxlength="256"></label>
+              <div><button id="fbSignInButton" type="submit" class="btn btn-xs btn-primary">התחבר ל-Firebase</button></div>
+            </form>
+            <div id="fbActions" hidden>
+              <p class="small-note"><span>חשבון: </span><bdi id="fbAccount"></bdi></p>
+              <div class="btn-row">
+                <button id="fbSave" type="button" class="btn btn-xs btn-primary">הפעל גיבוי אוטומטי</button>
+                <button id="fbRestore" type="button" class="btn btn-xs btn-glass">שחזר מענן</button>
+                <button id="fbCheck" type="button" class="btn btn-xs btn-glass">בדוק את העותק בענן</button>
+                <button id="fbSignOut" type="button" class="btn btn-xs btn-glass">התנתק ועצור</button>
+              </div>
+            </div>
+            <p id="fbStatus" class="qa-notice" role="status"></p>
+            <p id="fbLast" class="small-note muted"></p>
+            <button id="fbRecovery" type="button" class="btn btn-xs btn-glass" hidden>הורד את עותק הבטיחות מלפני השחזור</button>
+          </details>
           <details id="cloudBox" class="full-backup-box">
             <summary>גיבוי וסנכרון בחשבון Google</summary>
             <p class="small-note muted">כבוי כברירת מחדל. שומר ב-Drive באזור פרטי של האפליקציה את הפרויקט הפעיל, נקודת הצפייה וההעדפות. לא מועלים הסרטון, מפתחות API, גופנים מקומיים, גרסאות בשם או הארכיון המקומי. הנתונים אינם מוצפנים מקצה לקצה.</p>
@@ -1018,6 +1045,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.29"></script>
+  <script type="module" src="./app.js?v=1.8.30"></script>
 </body>
 </html>

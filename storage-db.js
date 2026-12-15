@@ -99,7 +99,7 @@ export async function saveProjectArchive(projectObj) {
       ...projectObj,
       updatedAt: new Date().toISOString()
     });
-    tx.oncomplete = () => resolve(true);
+    tx.oncomplete = () => { globalThis.dispatchEvent?.(new Event("substudio:archives")); resolve(true); };
     tx.onerror = tx.onabort = () => reject(tx.error || new Error("Local storage transaction aborted"));
   });
 }
@@ -124,13 +124,13 @@ export async function deleteProjectArchive(id) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_PROJECTS, "readwrite");
     tx.objectStore(STORE_PROJECTS).delete(id);
-    tx.oncomplete = () => resolve(true);
+    tx.oncomplete = () => { globalThis.dispatchEvent?.(new Event("substudio:archives")); resolve(true); };
     tx.onerror = tx.onabort = () => reject(tx.error || new Error("Local storage transaction aborted"));
   });
 }
 
-// גופנים שהמשתמש טען לתצוגה בלבד נשמרים כאן, במכשיר בלבד. אין שליחה לשרת
-// ואין צירוף לקובץ מיוצא; שמירת גופן שהמשתמש בחר בעצמו מהמחשב שלו.
+// Local source of preview-only fonts. The opt-in Firebase backup may include them;
+// they never get added to exported subtitle files.
 export async function savePreviewFonts(fonts) {
   if (!fonts?.length) return kvDelete("preview_fonts");
   return kvSet("preview_fonts", fonts);
@@ -162,3 +162,19 @@ export const loadCloudLocal = () => kvGet('cloud_sync_v1');
 export const saveCloudLocal = (payload) => kvSet('cloud_sync_v1', payload);
 export const loadCloudRecovery = () => kvGet('cloud_recovery_v1');
 export const saveCloudRecovery = (payload) => kvSet('cloud_recovery_v1', payload);
+
+// One IndexedDB transaction for Firebase restore. Never sends local recovery material upstream.
+export async function saveFirebaseRestore({session, archives, previewFonts, recovery}) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_KV, STORE_PROJECTS], 'readwrite');
+    tx.oncomplete = () => resolve();
+    tx.onerror = tx.onabort = () => reject(tx.error || new Error('Firebase restore storage failed'));
+    const kv = tx.objectStore(STORE_KV), projects = tx.objectStore(STORE_PROJECTS);
+    kv.put(recovery, 'firebase_recovery_v1');
+    kv.put({...session,savedAt:new Date().toISOString()}, 'active_session');
+    if (previewFonts.length) kv.put(previewFonts, 'preview_fonts'); else kv.delete('preview_fonts');
+    for (const row of archives) projects.put(row);
+  });
+}
+export const loadFirebaseRecovery = () => kvGet('firebase_recovery_v1');
