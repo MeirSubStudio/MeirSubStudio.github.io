@@ -1,7 +1,7 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Meir SubStudio 1.8.31 (Cloud Firestore). All other paths are denied by default.
+    // Meir SubStudio 1.8.33 (Cloud Firestore). All other paths are denied by default.
     // Backups are private to their owner; there is no app-level admin bypass.
     function substudioSignedIn() {
       return request.auth != null && !('tenant' in request.auth.token.firebase)
@@ -14,12 +14,18 @@ service cloud.firestore {
     function substudioValidUid(uid) {
       return uid.matches('^[a-zA-Z0-9_-]{1,128}$');
     }
-    function substudioAdmin(database) {
-      let path = /databases/$(database)/documents/meirSubStudioAdminsV1/$(request.auth.uid);
-      return exists(path) && get(path).data.keys().hasOnly(['enabled']) && get(path).data.enabled == true;
-    }
-    function substudioCanManage(database) {
-      return substudioSignedIn() && request.auth.token.email_verified == true && substudioAdmin(database);
+    // App admins, not Google Cloud IAM. Exact, verified Google sign-ins only.
+    // To revoke an app admin, remove the email here and publish the revised rules.
+    function substudioCanManage() {
+      return request.auth != null
+        && !('tenant' in request.auth.token.firebase)
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'meirhadad74@gmail.com',
+          'meirhadad75@gmail.com'
+        ];
     }
     function substudioDefaultBackupAllowed(database) {
       let path = /databases/$(database)/documents/meirSubStudioConfigV1/backupPolicy;
@@ -76,21 +82,22 @@ service cloud.firestore {
       let head = getAfter(/databases/$(database)/documents/meirSubStudioBackupV1/$(uid)).data;
       return substudioHeadOk(head) && int(slot) >= head.count;
     }
-    // Role markers are provisioned outside the client by a trusted project operator.
-    match /meirSubStudioAdminsV1/{uid} {
-      allow get: if substudioOwner(uid);
+    // Permission probe. An authorized batchGet may report this document
+    // missing. There is no need to create it. Unauthorized reads are denied.
+    match /meirSubStudioConfigV1/adminProbe {
+      allow get: if substudioCanManage();
     }
     // Metadata only. UID is the path; no email, subtitles, project or backup data here.
     match /meirSubStudioCloudAccessV1/{uid} {
-      allow get: if substudioOwner(uid) || substudioCanManage(database);
-      allow create, update: if substudioValidUid(uid) && substudioCanManage(database)
+      allow get: if substudioOwner(uid) || substudioCanManage();
+      allow create, update: if substudioValidUid(uid) && substudioCanManage()
         && substudioFields(request.resource.data, ['status', 'updatedAt'])
         && request.resource.data.status in ['approved', 'suspended']
         && request.resource.data.updatedAt == request.time;
     }
     match /meirSubStudioConfigV1/backupPolicy {
       allow get: if substudioSignedIn();
-      allow create, update: if substudioCanManage(database)
+      allow create, update: if substudioCanManage()
         && substudioFields(request.resource.data, ['requireApproval', 'updatedAt'])
         && request.resource.data.requireApproval is bool
         && request.resource.data.updatedAt == request.time;
@@ -98,7 +105,7 @@ service cloud.firestore {
     // A single public, opt-in settings template. No text, scripts, links, or credentials.
     match /meirSubStudioConfigV1/sharedDefaults {
       allow get: if true;
-      allow create, update: if substudioCanManage(database)
+      allow create, update: if substudioCanManage()
         && substudioFields(request.resource.data, ['assPreset', 'batchSize', 'autoFollow', 'updatedAt'])
         && request.resource.data.assPreset in ['custom', 'source', 'may', 'april']
         && request.resource.data.batchSize is int && request.resource.data.batchSize in [20, 35, 50]

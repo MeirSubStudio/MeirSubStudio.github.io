@@ -75,7 +75,7 @@ const click = async (p, id) => p.locator('#' + id).click({ timeout: 4000 });
 const ff = (p) => p.locator('#fullscreenSubtitleDialog');
 const shots = (p, n) =>
   p.screenshot({ path: path.join(out, n + '.png'), timeout: 4000 });
-async function openContext(appMode = false, mobile = false) {
+async function openContext(appMode = false, mobile = false, overrides = {}) {
   const c = await browser.newContext({
     ...flags,
     ...(mobile
@@ -85,6 +85,7 @@ async function openContext(appMode = false, mobile = false) {
           viewport: { width: 870, height: 450 },
         }
       : {}),
+    ...overrides,
   });
   await c.route('**/*', (r) =>
     r.request().url().startsWith(origin) ? r.continue() : r.abort(),
@@ -957,7 +958,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.32'),
+        k.endsWith(':v1.8.33'),
       ),
     );
     await cc.unrouteAll();
@@ -3877,26 +3878,42 @@ async function firebaseGoogleBrowser() {
 async function firebaseAdminBrowser() {
   assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,'127.0.0.1:9099');
   assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8087');
-  const {seed} = await import('./firebase-emulator.mjs');
+  const {seedLocalGoogle,publishLocalRules,originalRules,approvedEmails} = await import('./firebase-admin-fixture.mjs');
   const {initializeApp,deleteApp} = await import('firebase-admin/app');
   const {getFirestore} = await import('firebase-admin/firestore');
   const {firebaseStore} = await import('../firebase-store.js');
-  const projectId = 'demo-substudio', pass = 'local-test-pass-only-2026';
+  const projectId = 'demo-substudio';
   const config = {projectId,apiKey:'AIza000000000000000000000000000000000000'};
   const a = initializeApp({projectId});
-  const db = getFirestore(a), [operator,user] = await Promise.all([seed('ui-manager'),seed('ui-member')]);
-  const doc = db.doc(`meirSubStudioAdminsV1/${operator.uid}`);
+  const synthetic = ['fixture-admin-one@example.test','fixture-admin-two@example.test'];
+  const uiRules = approvedEmails.reduce((rules,email,index)=>rules.replace(email,synthetic[index]),originalRules);
+  await publishLocalRules(uiRules);
+  const db = getFirestore(a);
+  const [operator,alternate,user] = await Promise.all([...synthetic,'fixture-regular@example.test'].map(email=>seedLocalGoogle(email,origin)));
+  const bridge = (ctx,account) => ctx.route('**/firebase-google.js',r=>r.fulfill({contentType:'text/javascript',
+    body:`export const createFirebaseGoogleSignin = () => async () => (${JSON.stringify(account)});`
+  }));
   const store = (acct,uid=acct.uid) => firebaseStore(config,uid,acct.token,AbortSignal.timeout(100000),'http://127.0.0.1:8087');
   const label = (p,id,pattern) => p.locator('#'+id).getByText(pattern).waitFor({timeout:10000});
   const visible = (p,id) => p.locator('#'+id).waitFor({state:'visible',timeout:10000});
-  const [c,p] = await openContext();
-  const [member,m] = await openContext();
-  const [guest,g] = await openContext();
+  const openIsolated = () => openContext(false,false,{serviceWorkers:'block'});
+  const [c,p] = await openIsolated();
+  const [member,m] = await openIsolated();
+  const [guest,g] = await openIsolated();
+  const [other,q] = await openIsolated();
   try {
-    await doc.set({enabled:true});
-    await Promise.all([[c,p],[member,m],[guest,g]].map(([browser,page])=>setupFirebaseBrowser(browser,page,config)));
-    await Promise.all([p,m,g].map(openFirebaseSettings));
-    await Promise.all([[p,operator],[m,user]].map(([page,who])=>loginFirebaseBrowser(page,who,pass)));
+    await Promise.all([[c,operator],[member,user],[other,alternate]].map(([browser,who])=>bridge(browser,who)));
+    await Promise.all([[c,p],[member,m],[guest,g],[other,q]].map(([browser,page])=>setupFirebaseBrowser(browser,page,config)));
+    await Promise.all([p,m,g,q].map(openFirebaseSettings));
+    const loginGoogle = async page => {
+      await check(page,()=>!document.getElementById('fbGoogleSignIn').disabled);
+      const result = page.waitForResponse(r=>r.url().endsWith('/documents:batchGet'));
+      await click(page,'fbGoogleSignIn');
+      return result;
+    };
+    const statuses = await Promise.all([p,q,m].map(loginGoogle));
+    assert.deepEqual(statuses.map(r=>r.status()),[200,200,403]);
+    await visible(q,'fbAdminBox');
     await label(m,'fbStatus',/אין עותק בחשבון/);
     assert.equal(await m.locator('#fbUid').textContent(),user.uid);
     assert.equal(await m.locator('#fbAdminBox').isVisible(),false);
@@ -3906,17 +3923,6 @@ async function firebaseAdminBrowser() {
     const original = await store(user).head();
     await visible(p,'fbAdminBox');
     await p.locator('#fbAdminBox > summary').click();
-    await visible(p,'fbAdminVerify');
-    assert.equal(await p.locator('#fbAdminControls').isVisible(),false);
-    await click(p,'fbAdminVerify');
-    await label(p,'fbAdminStatus',/קיבל את הבקשה/);
-    const {oobCodes} = await fetch(`http://127.0.0.1:9099/emulator/v1/projects/${projectId}/oobCodes`).then(r=>r.json());
-    const code = oobCodes.find(row=>row.email === operator.email && row.requestType === 'VERIFY_EMAIL');
-    assert(code?.oobCode);
-    const verify = new URL('/emulator/action','http://127.0.0.1:9099');
-    verify.search = new URLSearchParams({apiKey:config.apiKey,mode:'verifyEmail',oobCode:code.oobCode});
-    assert((await fetch(verify)).ok);
-    await click(p,'fbAdminRefresh');
     await label(p,'fbAdminStatus',/הרשאת הניהול נבדקה/);
     await visible(p,'fbAdminControls');
     await p.locator('#fbAdminUid').fill(user.uid);
@@ -3960,12 +3966,14 @@ async function firebaseAdminBrowser() {
     assert.equal(await g.locator('#expAssTypography').inputValue(),'april');
     assert.equal(await g.locator('#aiBatchSize').inputValue(),'20');
     assert.equal(await g.locator('#btnDrawerAutoFollow').evaluate(n=>n.classList.contains('active-soft')),false);
-    await doc.delete();
+    await publishLocalRules(uiRules.replace(`'${synthetic[0]}'`,"'revoked-fixture@example.test'"));
     await click(p,'fbAdminRefresh');
     await p.locator('#fbAdminBox').waitFor({state:'hidden',timeout:10000});
-    console.log('PASS actual desktop/mobile admin: verification email and refresh, UID lookup/approve/suspend, backup preserved, explicit shared template use, role removal');
+    await visible(q,'fbAdminBox');
+    console.log('PASS desktop/mobile: both synthetic Google admins, nonadmin hidden, backup access controls, opt-in defaults and rule revocation');
   } finally {
-    await Promise.all([c.close(),member.close(),guest.close()]);
+    await Promise.all([c.close(),member.close(),guest.close(),other.close()]);
+    await publishLocalRules(originalRules);
     await db.doc('meirSubStudioConfigV1/backupPolicy').delete();
     await db.doc('meirSubStudioConfigV1/sharedDefaults').delete();
     await db.terminate(); await deleteApp(a);

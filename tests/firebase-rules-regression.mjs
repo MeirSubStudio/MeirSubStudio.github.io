@@ -5,8 +5,9 @@ import {initializeApp, deleteApp} from 'firebase-admin/app';
 import {getAuth} from 'firebase-admin/auth';
 import {getFirestore, Timestamp} from 'firebase-admin/firestore';
 import {seed} from './firebase-emulator.mjs';
+import {approvedEmails, originalRules, publishLocalRules, seedLocalGoogle} from './firebase-admin-fixture.mjs';
 import {packFirebase} from '../firebase-backup.js';
-import {firebaseStore, signInFirebase, firebaseAdminStore, readPublicSubstudioDefaults, firebaseEmailVerified} from '../firebase-store.js';
+import {firebaseStore, signInFirebase, firebaseAdminStore, readPublicSubstudioDefaults} from '../firebase-store.js';
 
 const projectId = 'demo-substudio';
 assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, '127.0.0.1:9099');
@@ -42,7 +43,9 @@ const denied = async response => {
 };
 
 try {
-  const [owner, other, manager, unverified] = await Promise.all([seed('legacy-owner'),seed('regular'),seed('synthetic-admin'),seed('unverified-admin')]);
+  const [owner, other, signedManager, secondManager, unrelatedGoogle] = await Promise.all([
+    seed('legacy-owner'),seed('regular'),...approvedEmails.map(email=>seedLocalGoogle(email)),seedLocalGoogle('not-an-admin@example.test')
+  ]);
   const ownerStore = store(owner);
   const smallText = JSON.stringify({fixture:'preexisting 1.8.30 sample'});
   const small = await packFirebase(smallText);
@@ -54,31 +57,37 @@ try {
   const previous = await ownerStore.head();
   assert.equal(await ownerStore.get(previous),smallText);
 
-  // A legitimately issued role token is deliberately not entitled to private data.
-  await adminAuth.updateUser(manager.uid,{emailVerified:true});
-  await adminAuth.setCustomUserClaims(manager.uid,{admin:true,substudioAdmin:true});
-  const signedManager = await signInFirebase(config,manager.email,'local-test-pass-only-2026',signal,authRoot);
-  const claims = await adminAuth.verifyIdToken(signedManager.token);
-  assert.equal(claims.admin,true);
-  assert.equal(claims.substudioAdmin,true);
-  assert.equal(claims.email_verified,true);
-  assert.equal(firebaseEmailVerified(signedManager),true);
+  // Exercise verified Google authorization with exactly the two preconfigured identities.
   const management = managerStore(signedManager);
-  assert.equal(await management.admin(),false,'signed claims do not appoint a manager');
-  await noPermission(management.setPolicy(null,false));
-  await adminDb.doc(adminMarker(manager.uid)).set({enabled:true});
-  await adminDb.doc(adminMarker(unverified.uid)).set({enabled:true});
+  const second = managerStore(secondManager);
   assert.equal(await management.admin(),true);
-  assert.equal(await managerStore(unverified).admin(),true);
-  await noPermission(managerStore(unverified).setPolicy(null,false));
-  await noPermission(managerStore(unverified).access(owner.uid));
-  await noPermission(managerStore(owner).setPolicy(null,false));
+  assert.equal(await second.admin(),true);
+  assert.equal((await request(configPath('adminProbe'),signedManager)).status,404);
+  await denied(request(configPath('adminProbe'),null));
+  await denied(request(configPath('adminProbe'),unrelatedGoogle));
+  await denied(commit(signedManager,{update:{name:`${docs}/${configPath('adminProbe')}`,fields:{enabled:{booleanValue:true}}}}));
+  // Old marker and signed custom claims are not alternative ways to appoint an admin.
+  await adminDb.doc(adminMarker(other.uid)).set({enabled:true});
+  await adminAuth.updateUser(other.uid,{emailVerified:true});
+  await adminAuth.setCustomUserClaims(other.uid,{admin:true,substudioAdmin:true});
+  const legacyManager = await signInFirebase(config,other.email,'local-test-pass-only-2026',signal,authRoot);
+  assert.equal(await managerStore(legacyManager).admin(),false);
+  await noPermission(managerStore(legacyManager).setPolicy(null,false));
+  await adminAuth.updateUser(signedManager.uid,{password:'local-test-pass-only-2026'});
+  const passwordSignIn = await signInFirebase(config,signedManager.email,'local-test-pass-only-2026',signal,authRoot);
+  const claims = await adminAuth.verifyIdToken(passwordSignIn.token);
+  assert.equal(claims.email_verified,true);
+  assert.equal(claims.firebase.sign_in_provider,'password');
+  assert.equal(await managerStore(passwordSignIn).admin(),false);
+  assert.equal(await managerStore(unrelatedGoogle).admin(),false);
+  await noPermission(managerStore(passwordSignIn).setPolicy(null,false));
+  await noPermission(managerStore(unrelatedGoogle).setPolicy(null,false));
   await noPermission(managerStore(owner).setAccess(owner.uid,null,'approved'));
   assert.equal(await readPublicSubstudioDefaults(config,signal,dbRoot),null);
   const publicValue = {assPreset:'april',batchSize:50,autoFollow:false};
   await noPermission(managerStore(owner).setDefaults(null,publicValue));
-  await noPermission(managerStore(unverified).setDefaults(null,publicValue));
-  await management.setDefaults(null,publicValue);
+  await noPermission(managerStore(unrelatedGoogle).setDefaults(null,publicValue));
+  await second.setDefaults(null,publicValue);
   assert.deepEqual((await readPublicSubstudioDefaults(config,signal,dbRoot)).value,publicValue);
   await assert.rejects(management.setDefaults(null,publicValue),e=>[400,409,412].includes(e.status));
   await denied(request('meirSubStudioConfigV1',null));
@@ -99,7 +108,7 @@ try {
   await store(signedManager).put(null,small); // Has the ordinary owner's access, no more.
   assert.equal(await store(signedManager).get(await store(signedManager).head()),smallText);
 
-  for (const account of [null,other,signedManager]) {
+  for (const account of [null,other,signedManager,secondManager]) {
     await denied(request(at(owner.uid),account));
     await denied(request(atSlot(owner.uid,0),account));
     await denied(request('meirSubStudioBackupV1',account));
@@ -150,11 +159,17 @@ try {
   await noPermission(ownerStore.head());
   await management.setAccess(owner.uid,await management.access(owner.uid),'approved');
   assert.equal(await ownerStore.get(await ownerStore.head()),largeText);
-  await adminDb.doc(adminMarker(manager.uid)).delete();
-  assert.equal(await management.admin(),false);
-  await noPermission(management.setPolicy(await management.policy(),true));
-  await noPermission(management.access(owner.uid));
-  console.log('PASS: verified admin marker, no client role writes, public template, private backups, approval and suspension, live role revocation');
+  const revokedRules = originalRules.replace(`'${approvedEmails[0]}'`,"'revoked-fixture@example.test'");
+  assert.notEqual(revokedRules,originalRules);
+  try {
+    await publishLocalRules(revokedRules);
+    assert.equal(await management.admin(),false);
+    assert.equal(await second.admin(),true);
+    await noPermission(management.setPolicy(await management.policy(),true));
+    await noPermission(management.access(owner.uid));
+    assert.equal(await store(signedManager).get(await store(signedManager).head()),smallText);
+  } finally { await publishLocalRules(originalRules); }
+  console.log('PASS: both verified Google admins, password and other Google accounts denied, no legacy marker or client role writes, same-token revocation, other admin still active');
   console.log('PASS: 1.8.30 legacy restore, 7-chunk and shrink roundtrip, complete manifest and slot guards, owner isolation and no admin/role escalation');
 } finally {
   await adminDb.terminate();

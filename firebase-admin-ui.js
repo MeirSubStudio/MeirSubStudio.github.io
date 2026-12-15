@@ -1,20 +1,18 @@
-import {ASS_PRESETS, BUILTIN_DEFAULTS, firebaseAdminStore, firebaseEmailVerified, readPublicSubstudioDefaults, requestFirebaseEmailVerification} from './firebase-store.js';
+import {ASS_PRESETS, BUILTIN_DEFAULTS, firebaseAdminStore, readPublicSubstudioDefaults} from './firebase-store.js';
 
 const details = p => `${ASS_PRESETS[p.assPreset]} · ${p.batchSize} שורות לקבוצה · מעקב כתוביות ${p.autoFollow?'פעיל':'כבוי'}`;
 const uidOk = /^[a-zA-Z0-9_-]{1,128}$/;
 
 export function bindFirebaseAdminUi({$,config,available,current,credentials,applyShared,notify}) {
-  let marker = false, verified = false, busy = false, policy, defaults, target, epoch = 0, editorLoaded = false;
+  let authorized = false, busy = false, policy, defaults, target, epoch = 0, editorLoaded = false;
   const note = (text,tone='info') => { $('fbAdminStatus').textContent = text; $('fbAdminStatus').dataset.tone = tone; };
   const targetNote = text => { $('fbAdminAccessStatus').textContent = text; };
   const hideEditor = () => { editorLoaded = false; policy = undefined; defaults = undefined; target = undefined; };
   const acct = () => current()?.account;
-  const manager = () => marker && verified && !!acct();
+  const manager = () => authorized && !!acct();
   const knownUid = () => $('fbAdminUid').value.trim();
   function render() {
-    $('fbAdminBox').hidden = !acct() || !marker;
-    $('fbAdminVerify').hidden = !marker || verified;
-    $('fbAdminVerify').disabled = busy;
+    $('fbAdminBox').hidden = !manager();
     $('fbAdminRefresh').disabled = busy;
     $('fbAdminControls').hidden = !manager();
     const locked = busy || !manager();
@@ -28,16 +26,16 @@ export function bindFirebaseAdminUi({$,config,available,current,credentials,appl
     for (const id of ['fbAdminRequire','fbAdminSavePolicy','fbAdminPreset','fbAdminBatch','fbAdminFollow','fbAdminSaveDefaults']) $(id).disabled = locked || !editorLoaded;
   }
   function reset() {
-    ++epoch; marker = false; verified = false; busy = false; hideEditor();
+    ++epoch; authorized = false; busy = false; hideEditor();
     $('fbAdminBox').open = false;
     $('fbAdminUid').value = '';
     targetNote(''); note(''); render();
   }
   function reportError(error) {
     const conflict = [400,409,412].includes(error.status);
-    if (error.status === 403) {
-      verified = false; hideEditor();
-      note('Firebase דחה את הרשאת הניהול. בדוק את אימות הדוא״ל והרשאת המנהל, ואז רענן הרשאה.','error');
+    if ([401,403].includes(error.status)) {
+      authorized = false; hideEditor(); $('fbAdminBox').open = false;
+      notify('Firebase לא אישר את הרשאת הניהול. בדוק שנכנסת עם חשבון Google מורשה ובדוק שוב.');
     } else if (conflict) {
       hideEditor();
       note('השמירה נדחתה. ייתכן שהנתונים השתנו מאז הטעינה. רענן ובדוק את הערכים לפני ניסיון נוסף.','error');
@@ -73,15 +71,13 @@ export function bindFirebaseAdminUi({$,config,available,current,credentials,appl
     note('הרשאת הניהול נבדקה.');
   }
   function probe(force = false) {
-    return run(async (service,ctx,still) => {
-      const hasMarker = await service.admin();
+    return run(async (service,_ctx,still) => {
+      const allowed = await service.admin();
       if (!still()) return;
-      marker = hasMarker; verified = hasMarker && firebaseEmailVerified(ctx.account);
-      if (!hasMarker) {
+      authorized = allowed;
+      if (!allowed) {
         $('fbAdminBox').open = false; hideEditor();
-        if (force) notify('הרשאת הניהול כבר לא פעילה.');
-      } else if (!verified) {
-        hideEditor(); note('כדי לפתוח ניהול, אמת את כתובת הדוא״ל ואז רענן הרשאה.');
+        if (force) notify('הרשאת הניהול אינה פעילה בחשבון הזה.');
       } else if ($('fbAdminBox').open) {
         hideEditor(); await loadEditor(service,still);
       }
@@ -91,11 +87,6 @@ export function bindFirebaseAdminUi({$,config,available,current,credentials,appl
   $('fbAdminBox').ontoggle = () => {
     if ($('fbAdminBox').open && !editorLoaded) void run((service,_ctx,still) => loadEditor(service,still));
   };
-  $('fbAdminVerify').onclick = () => void run(async (_service,ctx,still) => {
-    if (!marker || verified || !confirm(`לבקש מ-Firebase לשלוח קישור אימות אל ${ctx.account.email}?`)) return;
-    await requestFirebaseEmailVerification(config,ctx.account,ctx.signal);
-    if (still()) note('Firebase קיבל את הבקשה. אחרי לחיצה על הקישור בדוא״ל, לחץ ״רענן הרשאת ניהול״.','success');
-  },{requireAdmin:false});
   function showTarget(uid,entry) {
     target = {uid,entry};
     targetNote(entry?.value === 'approved' ? 'נמצא אישור מפורש לחשבון הזה.' : entry?.value === 'suspended'

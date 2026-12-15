@@ -84,7 +84,6 @@ export function firebaseStore(config, uid, token, signal, root = 'https://firest
   };
 }
 
-const AUTH_API = 'https://identitytoolkit.googleapis.com';
 const FIRESTORE_API = 'https://firestore.googleapis.com';
 const UID = /^[a-zA-Z0-9_-]{1,128}$/;
 export const ASS_PRESETS = Object.freeze({custom:'עיצוב מותאם אישית',source:'עיצוב מקור',may:'תבנית מאי',april:'תבנית אפריל'});
@@ -92,16 +91,6 @@ export const BUILTIN_DEFAULTS = Object.freeze({assPreset:'custom',batchSize:35,a
 export const validSharedDefaults = d => !!d && Object.hasOwn(ASS_PRESETS,d.assPreset)
   && [20,35,50].includes(d.batchSize) && typeof d.autoFollow === 'boolean';
 
-export function firebaseEmailVerified(account) {
-  try {
-    const encoded = account.token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');
-    return JSON.parse(atob(encoded)).email_verified === true;
-  } catch { return false; } // Hides client controls. All authority is enforced by Firestore Rules.
-}
-export async function requestFirebaseEmailVerification(config, account, signal, root = AUTH_API) {
-  await json(`${root}/v1/accounts:sendOobCode?key=${encodeURIComponent(config.apiKey)}`,{
-    body:{requestType:'VERIFY_EMAIL',idToken:account.token},method:'POST',signal});
-}
 function metaStore(config, token, signal, root) {
   const docs = `projects/${config.projectId}/databases/(default)/documents`;
   return {
@@ -144,9 +133,19 @@ export function readPublicSubstudioDefaults(config, signal, root = FIRESTORE_API
 export function firebaseAdminStore(config, account, signal, root = FIRESTORE_API) {
   const store = metaStore(config,account.token,signal,root);
   const admin = async () => {
-    if (!UID.test(account.uid)) return false;
-    const doc = await store.read(`meirSubStudioAdminsV1/${account.uid}`);
-    return doc?.fields.enabled?.booleanValue === true && Object.keys(doc.fields).length === 1;
+    const docs = `projects/${config.projectId}/databases/(default)/documents`;
+    const name = `${docs}/meirSubStudioConfigV1/adminProbe`;
+    try {
+      // batchGet explicitly distinguishes an authorized read of a missing
+      // document from unrelated 404s (e.g. a misconfigured database).
+      const reply = await json(`${root}/v1/${docs}:batchGet`,{
+        method:'POST',body:{documents:[name]},signal,token:account.token});
+      if (reply?.length === 1 && (reply[0]?.missing === name || reply[0]?.found?.name === name)) return true;
+      throw new FirebaseError(502,'INVALID_ADMIN_PROBE');
+    } catch (e) {
+      if (e.status === 403 && e.code === 'PERMISSION_DENIED') return false;
+      throw e;
+    }
   };
   return {
     admin,

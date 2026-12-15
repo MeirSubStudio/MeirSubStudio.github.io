@@ -40,7 +40,7 @@ The browser test checks caption selection in actual native fullscreen and the in
 - `firebase emulators:exec --project demo-substudio --config firebase.emulator.json --only auth,firestore 'xvfb-run -a node tests/browser.mjs firebase'` checks the real Chrome app. The browser routes the Firebase requests to the local emulators; AI replies are mocked. The first completed group reaches Firestore while the second is still waiting, then a fresh browser restores and resumes only the two missing lines. Also checks archive/settings recovery, no implicit upload on first sign-in, same-tab reload, and account binding.
 - `xvfb-run -a node tests/browser.mjs filenamekaraoke,qanow,cloud,fullbackup` checks long mixed-direction filename layout at desktop and mobile widths, filename persistence, actual libass pixels of both authored lanes, and existing Drive and local backup paths. No production site is used.
 
-### Firestore authorization regression and admin UI (1.8.31)
+### Firestore authorization regression and admin UI (1.8.33)
 
 Install `firebase-admin` and `playwright-core@1.66.0` in the development environment and run with the Firebase CLI using **demo-substudio only**:
 
@@ -48,7 +48,7 @@ Install `firebase-admin` and `playwright-core@1.66.0` in the development environ
 firebase emulators:exec --project demo-substudio --config firebase.emulator.json --only auth,firestore 'node tests/firebase-emulator.mjs && node tests/firebase-rules-regression.mjs && xvfb-run -a node tests/browser.mjs firebase,firebasegoogle,firebaseadmin'
 ```
 
-The auth-role and admin browser tests abort unless both Auth and Firestore target the configured loopback emulator addresses. Tests cover a signed but unprovisioned account, a provisioned account before email verification, role revocation, no role writes from the client, scoped UID access changes, independent template visibility, stale administrative writes, existing V1 saves and restores, policy gates, and full-size-model seven-chunk writes. The admin browser tests verify email via the emulator only. The application does not need any of these tooling packages to run.
+The tests abort unless both emulators target the configured loopback addresses. They cover both allowlisted identities using emulator-issued Google sign-in claims, a non-allowlisted Google account and same-email password sign-in, legacy markers and custom claims granting nothing, revocation with an existing session, denial of cross-account backup access, the approval policy, and public opt-in templates. The desktop/mobile panel test uses test-only addresses and a synthetic Google credential bridge.
 
 `firebasegoogle` opens the Chrome Google chooser with the official SDK against the Auth emulator and tests the rest of the flow with a synthetic Google-provider token issued by that emulator. It does not test the production Google consent return for Meir’s project. With `FFMPEG_CORE_DIR` set, `audioquality` tests the actual original video Blob, unmodified 960×408 decode, and 44.1 kHz six-channel 24-bit FLAC/48 kHz mono alternate playback. The generated quality fixture contains only color bars and synthetic audio.
 
