@@ -957,7 +957,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.31'),
+        k.endsWith(':v1.8.32'),
       ),
     );
     await cc.unrouteAll();
@@ -3462,9 +3462,11 @@ async function googleCloudSync() {
   const profile = async (p,s='A') => p.evaluate(s=>{window.__fakeGoogle=s;},s);
   const cloudContext = async () => {
     const [c,p] = await openContext(true);
-    await c.route('https://accounts.google.com/gsi/client',route=>route.fulfill({contentType:'application/javascript',body:`window.google={accounts:{oauth2:{initTokenClient(config){if(config.include_granted_scopes!==false||config.scope!=='https://www.googleapis.com/auth/drive.appdata openid email') throw Error('invalid scope');return {requestAccessToken(){queueMicrotask(()=>config.callback({access_token:'cloud-'+window.__fakeGoogle,expires_in:'3600',scope:'https://www.googleapis.com/auth/drive.appdata openid https://www.googleapis.com/auth/userinfo.email'}));}};}}}};`}));
+    await c.route('https://accounts.google.com/gsi/client',route=>route.fulfill({contentType:'application/javascript',body:`window.google={accounts:{oauth2:{initTokenClient(config){if(config.client_id!=='synthetic-for-tests.apps.googleusercontent.com'||config.include_granted_scopes!==false||config.scope!=='https://www.googleapis.com/auth/drive.appdata openid email') throw Error('invalid scope');return {requestAccessToken(){queueMicrotask(()=>config.callback({access_token:'cloud-'+window.__fakeGoogle,expires_in:'3600',scope:'https://www.googleapis.com/auth/drive.appdata openid https://www.googleapis.com/auth/userinfo.email'}));}};}}}};`}));
     await c.route('https://openidconnect.googleapis.com/**',onDrive);
     await c.route('https://www.googleapis.com/**',onDrive);
+    await c.route('**/cloud-config.js',route=>route.fulfill({contentType:'application/javascript',body:"export const GOOGLE_DRIVE_CLIENT_ID = 'synthetic-for-tests.apps.googleusercontent.com'"}));
+    await p.reload();
     await profile(p);
     return [c,p];
   };
@@ -3477,9 +3479,7 @@ async function googleCloudSync() {
   };
   const connect = async p => {
     await open(p);
-    await p.locator('#cloudClientId').fill('synthetic-for-tests.apps.googleusercontent.com');
-    await click(p,'cloudConnect');
-    await p.locator('#cloudStatus').getByText(/מוכן/).waitFor();
+    assert.equal(await p.locator('#cloudBox input[type=text]').count(),0);
     await click(p,'cloudConnect');
     await p.locator('#cloudUseLocal').waitFor({state:'visible'});
   };
@@ -4018,6 +4018,157 @@ async function audioQuality() {
   } finally { await c.close(); }
 }
 
+async function stableVideoViewport() {
+  for (const [name, viewport] of [['desktop', {width: 1440, height: 950}], ['mobile', {width: 390, height: 844}]]) {
+    const mobile = name === 'mobile';
+    const context = await browser.newContext({...flags, viewport, isMobile: mobile, hasTouch: mobile});
+    try {
+      await context.route('**/*', (r) => r.request().url().startsWith(origin) ? r.continue() : r.abort());
+      const p = await context.newPage();
+      watch(p);
+      await p.goto(origin);
+      await check(p, () => document.getElementById('btnFullscreen').onclick);
+      const video = p.locator('#videoPlayer');
+      const dimensions = () => p.evaluate(() => {
+        const stage = document.getElementById('videoStage'), video = document.getElementById('videoPlayer');
+        const read = (el) => { const { x, y, width, height } = el.getBoundingClientRect(); return [x + scrollX, y + scrollY, width, height]; };
+        const bounds = read(video);
+        const scale = Math.min(bounds[2] / video.videoWidth, bounds[3] / video.videoHeight);
+        const w = video.videoWidth * scale, h = video.videoHeight * scale;
+        const picture = [bounds[0] + (bounds[2]-w)/2, bounds[1] + (bounds[3]-h)/2, w, h];
+        return {stage: read(stage), video: bounds, picture, fit: getComputedStyle(video).objectFit};
+      });
+      const load = (id, file) => p.locator('#' + id).setInputFiles(path.join(fixtures, file));
+      await load('fileInputVideo', 'test-wide.webm');
+      await check(p, () => document.getElementById('videoPlayer').readyState >= 2 && document.fonts.status === 'loaded');
+      const noTrack = await dimensions();
+      assert.equal(noTrack.fit, 'contain');
+      assert(noTrack.picture[2] > 0 && noTrack.picture[3] > 0);
+      for (const kind of ['srt', 'ass']) {
+        await load('fileInputSubs', `hits.${kind}`);
+        const painted = () => {
+          const wrapper = document.querySelector('.JASSUB:not(.ass-hidden)');
+          const canvas = wrapper?.querySelector('canvas');
+          if (canvas?.width && canvas?.height && canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data.some((v,i) => i % 4 === 3 && v > 100)) return true;
+          return false;
+        };
+        await video.evaluate((v) => { v.currentTime = 4; });
+        await check(p, painted);
+        const loaded = await dimensions();
+        for (const field of ['stage', 'video', 'picture']) assert.deepEqual(loaded[field].slice(2), noTrack[field].slice(2), `${name} size after ${kind} loaded`);
+        if (kind === 'srt') {
+          await p.locator('#toastContainer .toast').first().waitFor({state:'hidden',timeout:6000});
+          await shots(p, `viewport-${name}-with-captions`);
+        }
+        await click(p, 'btnPlayPause');
+        const before = await video.evaluate(v => v.currentTime);
+        await click(p, 'btnToggleSubVisible');
+        await check(p, () => !document.getElementById('videoPlayer').paused && !document.querySelector('.JASSUB:not(.ass-hidden), #activeSubDisplay:not(.hidden)'));
+        assert.deepEqual(await dimensions(), loaded, `${name} ${kind} toggle off during playback`);
+        if (kind === 'srt') await shots(p, `viewport-${name}-without-captions`);
+        await click(p, 'btnToggleSubVisible');
+        await check(p, painted);
+        await p.waitForFunction(time => { const v = document.getElementById('videoPlayer'); return !v.paused && v.currentTime > time + .2; }, before);
+        assert.deepEqual(await dimensions(), loaded, `${name} ${kind} toggle on during playback`);
+        await video.evaluate(v => { v.currentTime = 14; });
+        await check(p, () => document.getElementById('subtitleStylePreviewStatus').textContent.startsWith('אין כתובית'));
+        assert.deepEqual(await dimensions(), loaded, `${name} ${kind} gap during playback`);
+        await click(p, 'btnPlayPause');
+      }
+      console.log('PASS fixed player/picture bounds on', name, noTrack);
+    } finally { await context.close(); }
+  }
+}
+
+async function japaneseAudioPlayback() {
+  if (!process.env.FFMPEG_CORE_DIR) throw new Error('Set FFMPEG_CORE_DIR to test real audio playback.');
+  const [c,p] = await openContext(true);
+  try {
+    const value = () => p.locator('#audioTrackSelect').inputValue();
+    const stars = () => p.locator('#audioTrackSelect option').allTextContents().then(a => a.filter(x => x.includes('★')));
+    const load = name => p.locator('#fileInputVideo').setInputFiles(path.join(fixtures,name));
+    await load('audio-japanese-preferred.mkv');
+    await p.locator('#mediaTrackStatus').getByText(/רצועה פעילה: 2. יפנית/).waitFor({timeout:22000});
+    assert.equal(await value(),'1');
+    assert.deepEqual(await stars(),['2. יפנית ★ · מועדפת']);
+    await click(p,'btnPlayPause');
+    await check(p, () => {
+      const v=document.getElementById('videoPlayer'), a=document.getElementById('previewAudio');
+      return v.muted && !v.paused && a.currentTime > .14 && !a.paused && Math.abs(v.currentTime-a.currentTime)<.28;
+    });
+    await shots(p,'audio-japanese-preferred');
+    await click(p,'btnPlayPause');
+    await p.locator('#audioTrackSelect').selectOption('0');
+    await p.locator('#mediaTrackStatus').getByText(/רצועה פעילה: 1. אנגלית/).waitFor({timeout:22000});
+    assert.equal(await value(),'0');
+    assert.deepEqual(await stars(),['2. יפנית ★ · מועדפת']);
+    await p.waitForFunction(()=>JSON.parse(localStorage.getItem('meir_substudio_position_v1'))?.preferences?.audio?.lang==='eng');
+    await p.reload();
+    await p.locator('#mediaTrackStatus').getByText(/רצועה פעילה: 1. אנגלית/).waitFor({timeout:22000});
+    assert.equal(await value(),'0','manual choice remains after reopening same file');
+    await load('audio-container-default.mkv');
+    await p.locator('#audioTrackSelect option').getByText(/צרפתית|FRA/).waitFor({state:'attached'});
+    await check(p,()=>document.querySelector('video').readyState>=2);
+    assert.equal(await value(),'original');
+    assert.deepEqual(await stars(),['1. אנגלית ★']);
+    await click(p,'btnPlayPause');
+    await check(p,()=>{const v=document.querySelector('video'),a=document.getElementById('previewAudio');return !v.paused && !v.muted && v.currentTime > .15 && !a.getAttribute('src');});
+    console.log('PASS real Japanese track autoplay preference with English container default, Japanese star, manual English and reload, non-Japanese container fallback');
+  } finally { await c.close(); }
+}
+
+async function completeHeader() {
+  const [c,p] = await openContext();
+  try {
+    const videoName = 'Synthetic-long-video-name--' + 'FallSeason_Demo01_'.repeat(7) + '.webm';
+    const subName = 'כתוביות בדיקה ארוכות במיוחד ' + 'מילה נוספת '.repeat(10) + '.srt';
+    await p.locator('#fileInputVideo').setInputFiles({name:videoName,mimeType:'video/webm',buffer:await fs.readFile(path.join(fixtures,'test-wide.webm'))});
+    await p.locator('#fileInputSubs').setInputFiles({name:subName,mimeType:'text/plain',buffer:await fs.readFile(path.join(fixtures,'hits.srt'))});
+    await p.waitForFunction((name) => document.getElementById('projectStatusSub').textContent.includes(name),subName);
+    await p.locator('#toastContainer .toast').first().waitFor({state:'hidden',timeout:6000});
+    for (const [name,width,height] of [['desktop',1440,950],['mobile',390,844],['small-mobile',320,720]]) {
+      await p.setViewportSize({width,height});
+      await p.evaluate(()=>scrollTo(0,0));
+      const state=await p.locator('.top-header').evaluate(header=>{
+        const title=header.querySelector('.brand-title'), line=header.querySelector('.brand-sub');
+        const buttons=[...header.querySelectorAll('button')];
+        const fits=(r)=>r.left>=0 && r.right<=document.documentElement.clientWidth+1 && r.top>=-1 && r.bottom<=innerHeight+1;
+        const range=document.createRange(); range.selectNodeContents(line);
+        const textRects=[...range.getClientRects()];
+        const own=line.getBoundingClientRect();
+        return { complete:textRects.every(r=>fits(r)&&r.left>=own.left-1&&r.right<=own.right+1&&r.top>=own.top-1&&r.bottom<=own.bottom+1),
+          title:fits(title.getBoundingClientRect()), status:line.textContent,
+          actions:buttons.every(b=>{const r=b.getBoundingClientRect(); return fits(r) && b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));}), count:buttons.length };
+      });
+      assert(state.complete && state.title && state.actions && state.count===7 && state.status.includes(videoName) && state.status.includes(subName), JSON.stringify(state));
+      await p.locator('.top-header').screenshot({path:path.join(out,`header-${name}.png`)});
+    }
+    console.log('PASS complete mixed-direction long filenames and all 7 header controls at desktop, 390px and 320px');
+  } finally { await c.close(); }
+}
+
+async function cloudSetupStates() {
+  const [c,p] = await openContext();
+  try {
+    let oauth = '';
+    await c.route('https://accounts.google.com/gsi/client',r=>r.fulfill({contentType:'application/javascript',body:`window.google={accounts:{oauth2:{initTokenClient(config){window.__legacyId=config.client_id;return {requestAccessToken(){config.callback({error:'access_denied'});}};}}}};`}));
+    await openFirebaseSettings(p);
+    await p.locator('#cloudBox > summary').click();
+    assert.match(await p.locator('#fbStatus').innerText(),/לא הוגדר/);
+    assert.match(await p.locator('#cloudStatus').innerText(),/לא הופעל/);
+    assert.equal(await p.locator('#cloudBox input').count(),0);
+    assert.equal(await p.locator('#cloudConnect').isVisible(),false);
+    await p.evaluate(async()=>{const {saveCloudLocal}=await import('/storage-db.js'); await saveCloudLocal({clientId:'legacy-qa.apps.googleusercontent.com'});});
+    await p.reload(); await openFirebaseSettings(p);
+    await p.locator('#cloudBox > summary').click();
+    await click(p,'cloudConnect');
+    oauth = await p.evaluate(()=>window.__legacyId);
+    assert.equal(oauth,'legacy-qa.apps.googleusercontent.com');
+    assert.equal(await p.locator('#cloudBox input').count(),0);
+    console.log('PASS truthful unconfigured UI, no visitor ID field, preserved legacy Drive client without re-entry');
+  } finally { await c.close(); }
+}
+
 const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qanow,qacue,qaall,fullbackup,openrouter,orretry,style,drag,qawidth,livestyle,qaactions,cuelayout').split(
   ',',
 );
@@ -4033,6 +4184,10 @@ try {
         await c.close();
       }
     }
+  if (tasksToRun.includes('japaneseaudio')) await japaneseAudioPlayback();
+  if (tasksToRun.includes('completeheader')) await completeHeader();
+  if (tasksToRun.includes('cloudsetup')) await cloudSetupStates();
+  if (tasksToRun.includes('stableviewport')) await stableVideoViewport();
   if (tasksToRun.includes('audioquality')) await audioQuality();
   if (tasksToRun.includes('filenamekaraoke')) await filenameAndKaraoke();
   if (tasksToRun.includes('firebase')) await firebaseBrowser();

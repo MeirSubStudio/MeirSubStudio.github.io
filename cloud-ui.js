@@ -15,7 +15,8 @@ const LEGEND = {
 };
 
 export async function bindCloudUi({capture, providers, canReplace, apply, isProjectBusy, canConnect = () => true}) {
-  const $ = id => document.getElementById(id), field = $('cloudClientId');
+  const $ = id => document.getElementById(id);
+  let loadingGoogle = null;
   let local = {}, reading = false, pendingAuth = false, supported = true, loaded = false, auth = null, epoch = 0, controller = null;
   let review = null;
   let lastScan = 0, lastPrune = 0, backoff = 0, dirtyTimer, recovery = [], view = null, desired = '';
@@ -52,11 +53,15 @@ export async function bindCloudUi({capture, providers, canReplace, apply, isProj
   };
   const rememberHint = () => { if (auth) desired = auth.email; };
   const clearAuth = () => { epoch++; controller?.abort(); controller = null; auth = null; lastScan = 0; lastPrune = 0; view = null; clearReview(); clearTimeout(dirtyTimer); };
+  // Reuse a successfully connected older client on its original device.
+  // A new visitor always uses the site owner's deployment configuration.
+  const effectiveClient = () => isClientId(local.clientId) ? local.clientId
+    : isClientId(GOOGLE_DRIVE_CLIENT_ID) ? GOOGLE_DRIVE_CLIENT_ID : '';
   function updateButtons() {
-    $('cloudClientRow').hidden = !!(isClientId(GOOGLE_DRIVE_CLIENT_ID) || auth);
-    $('cloudSetupHint').hidden = !!(isClientId(GOOGLE_DRIVE_CLIENT_ID) || auth);
-    $('cloudConnect').hidden = !!auth;
-    $('cloudConnect').disabled = !supported || pendingAuth;
+    $('cloudSetupHint').hidden = !!effectiveClient();
+    $('cloudConnect').hidden = !!auth || !effectiveClient();
+    $('cloudConnect').disabled = !supported || pendingAuth || !!loadingGoogle;
+    $('cloudConnect').textContent = loadingGoogle ? 'טוען התחברות עם Google…' : 'התחבר עם Google';
     $('cloudSwitch').hidden = !auth;
     $('cloudSwitch').disabled = pendingAuth || reading;
     $('cloudDisconnect').hidden = !auth;
@@ -278,15 +283,24 @@ export async function bindCloudUi({capture, providers, canReplace, apply, isProj
     if (!alive(key)) return;
     statusCurrent(); updateView('current', [], '');
   });
+  function prepareGoogle() {
+    if (!supported || !effectiveClient() || loaded) return Promise.resolve();
+    if (!loadingGoogle) {
+      loadingGoogle = loadGoogleIdentity().then(() => { loaded = true; })
+        .finally(() => { loadingGoogle = null; updateButtons(); });
+      updateButtons();
+    }
+    return loadingGoogle;
+  }
   async function connect(switchAccount) {
     if (!canConnect()) { note("כבה תחילה את גיבוי Firebase כדי להתחבר ל-Google Drive."); return; }
     if (pendingAuth) return;
     block();
-    const clientId = isClientId(GOOGLE_DRIVE_CLIENT_ID) ? GOOGLE_DRIVE_CLIENT_ID : field.value.trim();
-    if (!isClientId(clientId)) { note('הזן מזהה OAuth ציבורי תקין של אתר אינטרנט, לפי הוראות ההגדרה.', 'error'); return; }
+    const clientId = effectiveClient();
+    if (!clientId) { note('גיבוי Drive עדיין לא הופעל על ידי בעל האתר.'); return; }
     if (!loaded) {
       note('טוען את חלון ההתחברות של Google…');
-      await loadGoogleIdentity(); loaded = true;
+      await prepareGoogle();
       note('חלון ההתחברות מוכן. לחץ שוב על התחבר.');
       return;
     }
@@ -358,9 +372,12 @@ export async function bindCloudUi({capture, providers, canReplace, apply, isProj
   try { local = await loadCloudLocal() || {}; recovery = await getRecovery(); }
   catch { supported = false; }
   if (!supported) note('הדפדפן אינו תומך בסנכרון בטוח, או אינו מאפשר אחסון מקומי. עריכה מקומית נשארת זמינה.');
+  else if (!effectiveClient()) note('גיבוי Drive עדיין לא הופעל על ידי בעל האתר. העבודה נשמרת במכשיר.');
   else if (local.binding) note('יש גיבוי משויך. התחבר שוב ל-Google כדי להמשיך; עד אז עובדים מקומית.');
-  else note('גיבוי Google כבוי. השינויים נשמרים במכשיר.');
-  field.value = isClientId(GOOGLE_DRIVE_CLIENT_ID) ? GOOGLE_DRIVE_CLIENT_ID : (local.clientId || '');
+  else note('גיבוי Drive כבוי עד להתחברות ובחירה להפעיל אותו.');
+  const opening = () => { if ($('cloudBox').open) void prepareGoogle().catch(err); };
+  $('cloudBox').addEventListener('toggle', opening);
+  opening();
   desired = local.hint || '';
   renderRecovery();
   window.addEventListener('online', () => { if (auth) void sync(true); });

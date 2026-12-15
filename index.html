@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.31" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.32" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -23,10 +23,10 @@
   <!-- כותרת עליונה -->
   <header class="top-header glass">
     <div class="header-brand">
-      <div class="brand-badge">🎬</div>
+      <div class="brand-badge" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h16v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 9 3 5l15-3 1 4L4 9zm4-5 3 3m3-4 3 3"/><path d="m10 12 5 3-5 3z"/></svg></div>
       <div class="brand-meta">
         <span class="brand-title" dir="ltr">MEIR SUBSTUDIO</span>
-        <span id="projectStatusSub" class="brand-sub">גרור סרטון (גם 4GB+) וקובץ כתוביות (SRT / ASS / VTT)</span>
+        <span id="projectStatusSub" class="brand-sub" dir="auto">גרור סרטון (גם 4GB+) וקובץ כתוביות (SRT / ASS / VTT)</span>
       </div>
     </div>
 
@@ -448,7 +448,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.31</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.32</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -913,7 +913,7 @@
           </div>
 
           <details id="fbBox" class="full-backup-box">
-            <summary>☁️ גיבוי מלא בענן עם Google (Firebase)</summary>
+            <summary>☁️ גיבוי ראשי: Firebase עם Google</summary>
             <p class="small-note muted">גיבוי פרטי של הכתוביות, ההגדרות, הארכיון והגופנים. הווידאו, מפתחות AI וטיוטות עריכה אינם נשלחים.</p>
             <p id="fbSetup" class="small-note"><a href="./FIREBASE-SETUP.md" target="_blank" rel="noopener">הוראות הגדרת Firebase לבעל האתר</a></p>
             <div id="fbLoginChoices" hidden>
@@ -996,15 +996,13 @@
             <p id="fbSharedStatus" class="small-note" role="status"></p>
           </details>
           <details id="cloudBox" class="full-backup-box">
-            <summary>גיבוי Google Drive קודם (אופציונלי)</summary>
+            <summary>גיבוי נוסף: Google Drive (אופציונלי)</summary>
             <p class="small-note muted">כבוי כברירת מחדל. שומר ב-Drive באזור פרטי של האפליקציה את הפרויקט הפעיל, נקודת הצפייה וההעדפות. לא מועלים הסרטון, מפתחות API, גופנים מקומיים, גרסאות בשם או הארכיון המקומי. הנתונים אינם מוצפנים מקצה לקצה.</p>
             <p class="small-note muted">כשהכרטיסייה פתוחה ומחוברת, האתר בודק ומעלה עדכונים בערך כל 15 שניות. שינוי שהגיע ממכשיר אחר יוצג לשחזור, ולא יחליף עבודה פתוחה לבד. בחוסר חיבור העבודה נשמרת מקומית.</p>
-            <label class="form-group" id="cloudClientRow">הגדרה מתקדמת לשחזור או סנכרון Drive קודם: מזהה OAuth המקורי
-              <input id="cloudClientId" class="input-glass" type="text" maxlength="190" dir="ltr" autocomplete="off" placeholder="…apps.googleusercontent.com">
-            </label>
-            <p class="small-note muted" id="cloudSetupHint"><a href="./GOOGLE-DRIVE-SETUP.md" target="_blank" rel="noopener">הוראות הגדרה של הלקוח ב-Google Cloud</a></p>
+            <p class="small-note muted">נכנסים עם חשבון Google ומאשרים גישה לתיקיית האפליקציה הפרטית בלבד, בלי להזין פרטי הגדרה.</p>
+            <p class="small-note muted" id="cloudSetupHint" hidden><a href="./GOOGLE-DRIVE-SETUP.md" target="_blank" rel="noopener">הוראות הפעלה לבעל האתר</a></p>
             <div class="btn-row">
-              <button id="cloudConnect" type="button" class="btn btn-xs btn-glass">התחבר ל-Google</button>
+              <button id="cloudConnect" type="button" class="btn btn-xs btn-glass" hidden disabled>התחבר עם Google</button>
               <button id="cloudSwitch" type="button" class="btn btn-xs btn-glass" hidden>החלף חשבון</button>
               <button id="cloudDisconnect" type="button" class="btn btn-xs btn-glass" hidden>עצור סנכרון</button>
               <button id="cloudSyncNow" type="button" class="btn btn-xs btn-glass" hidden>בדוק עכשיו</button>
@@ -1107,6 +1105,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.31"></script>
+  <script type="module" src="./app.js?v=1.8.32"></script>
 </body>
 </html>

@@ -3,7 +3,14 @@ import { prepareAudioPreview, probeMediaTracks, extractEmbeddedSubtitle } from "
 
 const $ = (id) => document.getElementById(id);
 const isJapanese = (t) => /^(ja|jpn)(?:[-_]|$)/i.test(t?.lang || "") || /(?:japanese|日本語|יפנית)/i.test(t?.name || "");
-export const japaneseAudioIndex = (tracks) => tracks.findIndex(isJapanese);
+export const japaneseAudioIndex = (tracks) => {
+  const originalJapanese = tracks.findIndex(t => isJapanese(t) && t.isDefault);
+  return originalJapanese >= 0 ? originalJapanese : tracks.findIndex(isJapanese);
+};
+const preferredAudioIndex = (tracks) => {
+  const japanese = japaneseAudioIndex(tracks);
+  return japanese >= 0 ? japanese : tracks.findIndex(t => t.isDefault);
+};
 
 // כתובית טקסט שאפשר לחלץ ולערוך. כתוביות תמונה (PGS/VobSub וכדומה) לא ניתנות לעריכה כאן.
 export const isEditableSubCodec = (codec) => /^(?:S_TEXT\/(?:ASS|SSA|UTF8|WEBVTT)|D_WEBVTT\/(?:SUBTITLES|CAPTIONS|DESCRIPTIONS)|ass|ssa|subrip|mov_text|webvtt|text)$/i.test(codec || "");
@@ -22,10 +29,10 @@ export function chooseFullSubtitleIndex(list) {
   return best;
 }
 const langs = new Map(Object.entries({ ja: "יפנית", jpn: "יפנית", eng: "אנגלית", en: "אנגלית", heb: "עברית", he: "עברית", und: "שפה לא מסומנת" }));
-const trackLabel = (t, i) => {
+const trackLabel = (t, i, mark = t.isDefault) => {
   const code = (t.lang || "und").toLowerCase();
   const language = langs.get(code) || langs.get(code.split(/[-_]/)[0]) || code.toUpperCase();
-  return `${i + 1}. ${language}${t.name ? ` · ${t.name}` : ""}${t.isDefault ? " ★" : ""}`;
+  return `${i + 1}. ${language}${t.name ? ` · ${t.name}` : ""}${mark ? " ★" : ""}`;
 };
 
 export function bindMediaControls({ onTracks, onSubtitle, onPreference, shouldAutoImport }) {
@@ -103,7 +110,9 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference, shouldAu
   const eligibleSub = (t) => isEditableSubCodec(t?.codec);
   function paint() {
     const a = audios(), all = subs(), s = all.filter(eligibleSub);
-    select.replaceChildren(new Option(origOption, "original"), ...a.map((t, i) => new Option(trackLabel(t, i), String(i))));
+    const preferred = preferredAudioIndex(a), japanese = japaneseAudioIndex(a);
+    select.replaceChildren(new Option(origOption, "original"), ...a.map((t, i) => new Option(
+      `${trackLabel(t, i, i === preferred)}${i === japanese ? " · מועדפת" : ""}`, String(i))));
     select.value = pending || selection;
     select.disabled = !a.length;
     subSelect.replaceChildren(...all.map((t) => {
@@ -198,7 +207,14 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference, shouldAu
     }
     const idx = Number(value), chosen = audios()[idx];
     if (!Number.isInteger(idx) || !chosen) return;
-    const label = trackLabel(chosen, idx);
+    const label = trackLabel(chosen, idx, false);
+    if (audios().length === 1 && !video.error) {
+      pending = "";
+      stopPreview(); restoreNative();
+      selection = value;
+      paint(); setStatus(`שמע יחיד בקובץ: ${label}.`);
+      return;
+    }
     if (video.error) {
       pending = ""; paint(); setStatus("הדפדפן לא מצליח לפתוח את הווידאו הזה. אפשר לבחור את רצועת השמע ב-VLC או בייצוא MKV.");
       return;
@@ -255,7 +271,9 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference, shouldAu
     }
     if (selection === String(idx) || (!wantedAudio && selection !== "original")) return;
     if (audios().length === 1) {
-      setStatus(`שמע יחיד בקובץ: ${trackLabel(audios()[idx], idx)}.`);
+      selection = String(idx);
+      paint();
+      setStatus(`שמע יחיד בקובץ: ${trackLabel(audios()[idx], idx, false)}.`);
       return;
     }
     restoringAudio = true;

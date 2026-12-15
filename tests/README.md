@@ -51,3 +51,12 @@ firebase emulators:exec --project demo-substudio --config firebase.emulator.json
 The auth-role and admin browser tests abort unless both Auth and Firestore target the configured loopback emulator addresses. Tests cover a signed but unprovisioned account, a provisioned account before email verification, role revocation, no role writes from the client, scoped UID access changes, independent template visibility, stale administrative writes, existing V1 saves and restores, policy gates, and full-size-model seven-chunk writes. The admin browser tests verify email via the emulator only. The application does not need any of these tooling packages to run.
 
 `firebasegoogle` opens the Chrome Google chooser with the official SDK against the Auth emulator and tests the rest of the flow with a synthetic Google-provider token issued by that emulator. It does not test the production Google consent return for Meir’s project. With `FFMPEG_CORE_DIR` set, `audioquality` tests the actual original video Blob, unmodified 960×408 decode, and 44.1 kHz six-channel 24-bit FLAC/48 kHz mono alternate playback. The generated quality fixture contains only color bars and synthetic audio.
+
+
+### Player, header, and no-input sign-in (1.8.32)
+
+Run `node tests/browser.mjs stableviewport` with Chrome as above. It measures both the stage and the aspect-ratio-preserving picture on desktop and mobile before loading captions, after loading SRT and ASS, during toggles while playing, and in gaps between cues. It requires real rendered caption pixels and saves with/without screenshots.
+
+`node tests/browser.mjs completeheader` loads long mixed-direction video/subtitle names and verifies that all rendered text and seven toolbar buttons fit and remain clickable at 1440, 390 and 320 CSS pixels. `node tests/browser.mjs japaneseaudio` uses the same synthetic media as `audioquality`, remuxed without changes to video/audio with English container default and a Japanese (or French) variant. It verifies actual alternate audio playback, Japanese-only preference marking, manual override persistence and fallback to container audio. Set `FFMPEG_CORE_DIR` as for `audioquality`.
+
+`node tests/browser.mjs cloudsetup,cloud` tests owner-configured Drive sign-in, the no-config presentation with no input field, and legacy client recognition without re-entry using fake Google responses. Run `firebasegoogle` as above for the independent Firebase sign-in. Neither uses a real user's backup.
