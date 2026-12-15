@@ -57,7 +57,7 @@ export async function openKeys(envelope, password) {
 }
 
 const ASS_TYPOGRAPHY = new Set(["may", "april", "source", "custom"]);
-function cleanSettings(raw, providers) {
+export function cleanBackupSettings(raw, providers) {
   const s = isRecord(raw) ? raw : {};
   const ai = isRecord(s.ai) ? s.ai : {};
   const str = (v, n = 200) => typeof v === "string" && v.length <= n && !v.includes("\0") ? v : undefined;
@@ -98,14 +98,14 @@ export function parseFullBackup(json, providers) {
       let snapshot;
       try { snapshot = readProjectBackup(row.snapshot); } catch (err) { fail(`פריט ארכיון: ${err.message}`); }
       const name = typeof row.name === "string" ? row.name.slice(0, 255) : "";
-      archives.push({ id: row.id, name, cueCount: snapshot.cues.length, updatedAt: typeof row.updatedAt === "string" ? row.updatedAt.slice(0, 40) : "", snapshot });
+      archives.push({ id: row.id, ...(row.kind === "named-version" && snapshot.projectId ? {kind: "named-version"} : {}), name, cueCount: snapshot.cues.length, updatedAt: typeof row.updatedAt === "string" ? row.updatedAt.slice(0, 40) : "", snapshot });
     }
   }
   let previewFonts = [];
   if (Array.isArray(json.previewFonts) && json.previewFonts.length) {
     try { previewFonts = readProjectBackup({ app: "Meir SubStudio", version: 4, cues: [], assFontsBase64: json.previewFonts }).assFonts; } catch (err) { fail(`גופנים: ${err.message}`); }
   }
-  const settings = cleanSettings(json.settings, providers);
+  const settings = cleanBackupSettings(json.settings, providers);
   const keys = json.keys == null ? null : json.keys;
   if (keys !== null && !isRecord(keys)) fail("מבנה המפתחות בקובץ אינו תקין.");
   return { project, archives, previewFonts, settings, sealedKeys: keys, appVersion: typeof json.appVersion === "string" ? json.appVersion.slice(0, 20) : "" };

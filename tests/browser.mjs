@@ -1,6 +1,7 @@
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import {gunzipSync} from 'node:zlib';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -956,7 +957,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.26'),
+        k.endsWith(':v1.8.29'),
       ),
     );
     await cc.unrouteAll();
@@ -968,7 +969,7 @@ async function extras() {
         typeof document.querySelector('#btnOpenAiModal').onclick === 'function',
     );
     await click(pp, 'btnOpenAiModal');
-    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.26/);
+    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.29/);
     console.log(
       'PASS ordinary transparent padding miss, Escape close, installed service worker and offline reload',
     );
@@ -2163,8 +2164,7 @@ async function qaCueEditor() {
     await p.locator('#qaIssueFilter').selectOption('punctuation');
     assert.equal(await p.locator('#qaIssueList .qa-row').count(),141);
     const earlyRow = await reportAt(14);
-    await earlyRow.locator('[data-qa-proposal="punctuation"]').click();
-    await click(p,'btnQaApplyFixes');
+    await earlyRow.locator('[data-qa-apply-kind="punctuation"]').click();
     assert.equal(await rowAt(14).evaluate((el) => el.classList.contains('qa-row-fixed')),true,'fixed row is marked green');
     await rowAt(14).evaluate((el) => { el.open = true; });
     assert.match(await rowAt(14).innerText(), /תוקן בדוח הזה: פיסוק ורווחים/);
@@ -2179,8 +2179,7 @@ async function qaCueEditor() {
     await click(p,'btnQaUndoFix');
     assert.equal(await rowAt(14).evaluate((el) => el.classList.contains('qa-row-fixed')),false,'undo returns the row to a regular issue');
     const batchRow = await reportAt(270);
-    await batchRow.locator('[data-qa-proposal="punctuation"]').click();
-    await click(p,'btnQaApplyFixes');
+    await batchRow.locator('[data-qa-apply-kind="punctuation"]').click();
     assert.equal(await rowAt(270).count(),1,'fixed row stays in the report');
     assert.equal(await rowAt(270).evaluate((el) => el.classList.contains('qa-row-fixed')),true,'fixed row is marked green in place');
     await staysNear(273);
@@ -2222,6 +2221,129 @@ async function qaCueEditor() {
   } finally { await c.close(); }
 }
 
+async function qaImmediateFixes() {
+  const [c,p] = await openContext(true);
+  await p.setViewportSize({ width: 1280, height: 970 });
+  const template = (await fs.readFile(path.join(fixtures,'hits.ass'),'utf8')).split('[Events]')[0];
+  const lyric = 'אני יכולה להגיע אפילו לקצהו של עולם לא מוכר.';
+  const lines = [
+    'Dialogue: 0,0:00:01.00,0:00:03.40,Default,TopRomaji,0,0,0,,{\\an8\\k50}kimi no kokoro',
+    'Dialogue: 0,0:00:01.00,0:00:03.40,Default,HebLyric,0,0,0,,{\\k50}I could even go',
+    'Dialogue: 0,0:00:04.00,0:00:06.00,Default,,0,0,0,,',
+    'Dialogue: 0,0:00:06.00,0:00:08.00,Default,,0,0,0,,{\\k50}',
+    'Dialogue: 0,0:00:09.00,0:00:11.00,Default,,0,0,0,,Stay with me.',
+    'Dialogue: 0,0:00:12.00,0:00:12.30,Default,,0,0,0,,כתובית מהירה מאוד לבדיקה',
+    'Dialogue: 0,0:00:15.00,0:00:17.00,Default,,0,0,0,,שורה רגילה לבדיקה.'];
+  const buffer = Buffer.from(`${template}\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${lines.join('\n')}`);
+  const exportFile = async (btn) => {
+    const pending = p.waitForEvent('download');
+    await click(p, btn);
+    return fs.readFile(await (await pending).path(), 'utf8');
+  };
+  const seek = async (t) => {
+    await p.locator('video').evaluate((v,t) => { v.pause(); v.currentTime = t; }, t);
+    await check(p, () => !document.querySelector('video').seeking);
+  };
+  const paint = (query) => p.waitForFunction(({ rgb, side }) => {
+    const canvas = document.querySelector('.JASSUB:not(.ass-hidden) canvas');
+    if (!canvas || canvas.width < 200) return false;
+    const data = canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+    let count = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i+3] < 170 || rgb.some((v, k) => Math.abs(v - data[i+k]) > 12)) continue;
+      const y = Math.floor(i / (4 * canvas.width));
+      if (side === 'bottom' && y < canvas.height / 2 || side === 'top' && y >= canvas.height / 2) continue;
+      count++;
+    }
+    return side === 'top' ? count === 0 : count > 30;
+  }, query, { timeout: 7500 });
+  try {
+    await p.locator('#fileInputVideo').setInputFiles(path.join(fixtures, 'test-wide.webm'));
+    await check(p, () => document.querySelector('video').readyState >= 2);
+    await p.locator('#fileInputSubs').setInputFiles({ name: 'qa-now.ass', mimeType: 'text/plain', buffer });
+    await check(p, () => document.querySelector('#cueCountBadge').textContent === '7');
+    // Translate the lower lyric line and clear the translated text of one dialogue line (via the drawer).
+    await click(p,'btnToggleDrawer');
+    const editCue = async (name, value) => {
+      await p.locator('#drawerSearchInput').fill(name);
+      await p.locator('#drawerCueList .cue-card').filter({hasText: name}).first().locator('[data-open-ove]').click();
+      await p.locator('#oveTextInput').fill(value);
+      await click(p,'btnOveSaveResume');
+      await p.locator('video').evaluate((v) => v.pause());
+      await p.locator('#drawerSearchInput').fill('');
+    };
+    await editCue('I could even go', lyric);
+    await editCue('Stay with me', '');
+    await click(p,'btnOpenExportModal');
+    const baseline = await exportFile('btnExportSrt');
+    await p.locator('#exportModal [data-close-modal="exportModal"]').first().click();
+    await click(p,'btnOpenQaModal');
+    // Empty rows: only the truly inert one is deletable; tagged and source rows are not.
+    await p.locator('#qaIssueFilter').selectOption('empty');
+    const emptyRows = p.locator('#qaIssueList .qa-row');
+    assert.equal(await emptyRows.count(), 3);
+    const inert = p.locator('.qa-row[data-qa-start="4"]').first();
+    await inert.locator('summary').click();
+    assert.equal(await inert.locator('[data-qa-apply-kind="empty"]').count(), 1, 'inert empty row has a delete fix');
+    const tagged = p.locator('.qa-row[data-qa-start="6"]').first();
+    await tagged.locator('summary').click();
+    assert.equal(await tagged.locator('[data-qa-apply-kind="empty"]').count(), 0, 'tag-only event is never disposable');
+    assert.match(await tagged.innerText(), /תגי עיצוב או אפקט/);
+    const sourced = p.locator('.qa-row[data-qa-start="9"]').first();
+    await sourced.locator('summary').click();
+    assert.equal(await sourced.locator('[data-qa-apply-kind="empty"]').count(), 0, 'a row with source text is never deleted');
+    assert.equal(await sourced.locator('[data-qa-ai]').count(), 1, 'one-click AI translation is offered');
+    assert.match(await sourced.innerText(), /טקסט מקור/);
+    await shots(p,'qanow-empty-rows');
+    // Immediate fixes: wrap the translated lyric, extend the fast cue, delete the inert row.
+    await p.locator('#qaIssueFilter').selectOption('all');
+    const lyricRow = p.locator('#qaIssueList .qa-row', { hasText: 'אני יכולה' }).first();
+    if (!await lyricRow.evaluate((el) => el.open)) await lyricRow.locator('summary').click();
+    assert.match(await lyricRow.innerText(), /תיקון מומלץ: שבירת שורה/);
+    await lyricRow.locator('[data-qa-apply-kind="width"]').click();
+    assert.match(await lyricRow.locator('.badge-ok').innerText(), /תוקן/);
+    const fastRow = p.locator('#qaIssueList .qa-row', { hasText: 'כתובית מהירה' }).first();
+    if (!await fastRow.evaluate((el) => el.open)) await fastRow.locator('summary').click();
+    assert.match(await fastRow.innerText(), /תיקון מומלץ: הארכת זמן תצוגה/);
+    assert.match(await fastRow.innerText(), /12,300/);
+    assert.match(await fastRow.innerText(), /13,420/);
+    await shots(p,'qanow-speed-fix');
+    await fastRow.locator('[data-qa-apply-kind="speed"]').click();
+    await inert.locator('[data-qa-apply-kind="empty"]').click();
+    await check(p, () => document.querySelector('#cueCountBadge').textContent === '6');
+    await p.locator('#qaModal [data-close-modal="qaModal"]').first().click();
+    await click(p,'btnOpenExportModal');
+    const fixed = await exportFile('btnExportSrt');
+    await p.locator('#exportModal [data-close-modal="exportModal"]').first().click();
+    assert.match(fixed, /00:00:12,000 --> 00:00:13,420/);
+    const wrapped = fixed.split(/\r?\n\r?\n/).find((block) => block.includes('אני יכולה'));
+    assert.equal(wrapped.split(/\r?\n/).length - 2, 2, 'lyric wraps to two lines in the export');
+    assert(!/00:00:04,000 --> 00:00:06,000/.test(fixed), 'inert empty row deleted');
+    // Undo of every fix restores the baseline exactly: the report's undo button
+    // covers the latest fix, and the global undo covers the earlier ones.
+    await click(p,'btnOpenQaModal');
+    await click(p,'btnQaUndoFix');
+    await check(p, () => document.querySelector('#cueCountBadge').textContent === '7');
+    await p.locator('#qaModal [data-close-modal="qaModal"]').first().click();
+    await click(p,'btnUndo');
+    await click(p,'btnUndo');
+    await click(p,'btnOpenExportModal');
+    assert.equal(await exportFile('btnExportSrt'), baseline, 'undo restores the exact baseline');
+    // Lower lyric follows the custom style on screen and in ASS; the upper karaoke line is untouched.
+    await p.locator('#expAssTypography').evaluate((n) => { n.value = 'custom'; n.dispatchEvent(new Event('change')); });
+    const ass = await exportFile('btnExportAss');
+    await p.locator('#exportModal [data-close-modal="exportModal"]').first().click();
+    assert(ass.includes('Dialogue: 0,0:00:01.00,0:00:03.40,Default,TopRomaji,0,0,0,,{\\an8\\k50}kimi no kokoro'), 'upper karaoke line is byte-preserved');
+    assert.match(ass, /SubStudio_Custom,HebLyric,0,0,0,,[^\r\n]*אני יכולה/, 'lower lyric takes the custom style');
+    await p.locator('#globalTextColor').fill('#33ff66');
+    await check(p, () => document.querySelector('#quickAssTypography').value === 'custom');
+    await seek(2);
+    await paint({ rgb: [0x33, 0xff, 0x66], side: 'bottom' });
+    await paint({ rgb: [0x33, 0xff, 0x66], side: 'top' });
+    await shots(p,'qanow-lower-styled');
+    console.log('PASS immediate per-row QA fixes (wrap/extension/delete), manual reasons and AI route for non-deletable rows, exact undo, lower lyric custom style with byte-preserved upper karaoke');
+  } finally { await c.close(); }
+}
 async function qaAll() {
   const [c,p] = await openContext();
   try {
@@ -2247,30 +2369,31 @@ async function qaAll() {
       if (!(await p.locator('#oveQa').evaluate((n) => n.open))) await click(p,'oveQaSummary');
     };
     await click(p,'btnOpenQaModal');
-    assert.match(await p.locator('#btnQaFixAll').innerText(), /כל התיקונים הבטוחים · 6/);
+    assert.match(await p.locator('#btnQaFixAll').innerText(), /כל התיקונים הבטוחים · 7/);
     await click(p,'btnQaFixAll');
-    assert.equal(await p.locator('#qaFixList [data-qa-choice]').count(), 6);
-    assert.equal(await p.locator('#qaFixList [data-qa-choice]:checked').count(), 6, 'all selected by default');
-    assert.match(await p.locator('#btnQaApplyFixes').innerText(), /החל את כל 6 התיקונים/);
+    assert.equal(await p.locator('#qaFixList [data-qa-choice]').count(), 7);
+    assert.equal(await p.locator('#qaFixList [data-qa-choice]:checked').count(), 7, 'all selected by default');
+    assert.match(await p.locator('#btnQaApplyFixes').innerText(), /החל את כל 7 התיקונים/);
     const rows = await p.locator('#qaFixList .qa-fix-row').allInnerTexts();
     assert(rows.some((t) => /פיסוק ורווחים · שבירת שורה/.test(t) && /שתי שורות/.test(t)), 'punctuation and wrap combined in one entry');
     assert(rows.some((t) => /קיצור הסיום/.test(t) && /03,090/.test(t) && /02,960/.test(t)), 'overlap trim shown with before/after times');
+    assert(rows.some((t) => /הארכה למשך מינימלי/.test(t) && /03,670/.test(t) && /03,700/.test(t)), 'minimum-duration extension shown with before/after times');
     await shots(p,'qa-all-preview');
     await click(p,'btnQaToggleAll');
     assert.equal(await p.locator('#btnQaApplyFixes').isDisabled(), true);
     await click(p,'btnQaToggleAll');
     await p.locator('#qaFixList [data-qa-choice="5"]').uncheck();
-    assert.match(await p.locator('#btnQaApplyFixes').innerText(), /החל 5 תיקונים נבחרים/);
+    assert.match(await p.locator('#btnQaApplyFixes').innerText(), /החל 6 תיקונים נבחרים/);
     await p.locator('#qaFixList [data-qa-choice="5"]').check();
     await click(p,'btnQaApplyFixes');
-    assert.match(await p.locator('#qaNotice').innerText(), /הוחלו תיקונים ב-6 כתוביות/);
+    assert.match(await p.locator('#qaNotice').innerText(), /הוחלו תיקונים ב-7 כתוביות/);
     assert.match(await p.locator('#btnQaFixAll').innerText(), /· 0/, 'nothing left to fix');
-    assert.equal(await p.locator('#qaIssueList .qa-row-fixed').count(), 6, 'every fixed cue keeps a green row; the still-flagged one stays an issue');
+    assert.equal(await p.locator('#qaIssueList .qa-row-fixed').count(), 7, 'every fixed cue keeps a green row; the still-flagged one stays an issue');
     assert.match(await p.locator('#qaIssueList .qa-row-fixed').first().innerText(), /תוקן/);
     await shots(p,'qa-all-applied');
     await shots(p,'qa-all-fixed-rows');
     await click(p,'btnQaUndoFix');
-    assert.match(await p.locator('#btnQaFixAll').innerText(), /· 6/, 'one global undo returns every change');
+    assert.match(await p.locator('#btnQaFixAll').innerText(), /· 7/, 'one global undo returns every change');
     assert.equal(await p.locator('#qaIssueList .qa-row-fixed').count(), 0, 'undo returns every row to a regular issue');
     await click(p,'btnQaFixAll');
     await click(p,'btnQaApplyFixes');
@@ -2475,12 +2598,12 @@ Dialogue: 0,0:00:09.00,0:00:13.00,English Dialog Legacy,,0,0,0,,{\\pos(480,190)}
     assert.equal(await compare(row(1), 0), short);
     assert.equal(split.replace('\n',' '), short);
     assert.equal(splitItalic.replace('\n',' '), italic);
-    assert.equal(await row(9).locator('[data-qa-apply-width]').count(), 0);
+    assert.equal(await row(9).locator('[data-qa-apply-kind="width"]').count(), 0);
     assert.match(await row(9).locator('.qa-manual-reason').innerText(), /מיקום/);
     await row(1).scrollIntoViewIfNeeded();
     await p.locator('#toastContainer .toast').first().waitFor({state:'hidden', timeout:5500});
     await shots(p, 'qa-imported-report-before-after');
-    await row(1).locator('[data-qa-apply-width]').click();
+    await row(1).locator('[data-qa-apply-kind="width"]').click();
     assert.ok(await row(1).evaluate((n) => n.classList.contains('qa-row-fixed')));
     await click(p,'btnQaUndoFix');
     assert.equal(await compare(row(1), 0), short);
@@ -2539,7 +2662,7 @@ async function qaActionCoverage() {
     await filter.selectOption('width');
     const anchor = row(374);
     await anchor.locator('summary').click();
-    await anchor.locator('[data-qa-apply-width]').click();
+    await anchor.locator('[data-qa-apply-kind="width"]').click();
     assert.match(await anchor.getAttribute('class'), /qa-row-fixed/);
     assert.equal(await anchor.locator('.badge-ok').innerText(),'תוקן');
     assert.ok(await body.evaluate((el) => el.scrollTop > 1500));
@@ -2547,9 +2670,9 @@ async function qaActionCoverage() {
     await shots(p,'qa-inline-scroll-fixed');
     await click(p,'btnQaUndoFix');
     assert.ok(await body.evaluate((el) => el.scrollTop > 1500));
-    assert.equal(await anchor.locator('[data-qa-apply-width]').count(),1);
+    assert.equal(await anchor.locator('[data-qa-apply-kind="width"]').count(),1);
     await row(8).locator('summary').click();
-    await row(8).locator('[data-qa-apply-width]').click();
+    await row(8).locator('[data-qa-apply-kind="width"]').click();
     assert.match(await row(8).locator('.badge-ok').innerText(), /תוקן בסינון/);
     assert.match(await row(8).locator('.badge-warn').innerText(), /נשארו הערות/);
     await filter.selectOption('all');
@@ -2560,13 +2683,19 @@ async function qaActionCoverage() {
     assert.equal(await p.locator('#oveTextInput').evaluate((node) => node === document.activeElement),true);
     const editor = p.locator('#oveQaFindings');
     assert.ok(await editor.locator('[data-ove-qa-field="text"]').count());
-    await editor.locator('[data-ove-qa-field="times"]').first().click();
-    assert.equal(await p.locator('#oveQaEnd').evaluate((node) => node === document.activeElement),true);
+    assert.equal(await editor.locator('[data-ove-qa-field="times"]').count(), 0, 'a fast cue with room gets an exact fix, not a manual link');
+    await p.locator('#oveQaActions [data-ove-qa-kind="speed"]').click();
+    assert.match(await p.locator('#oveQaPreview').innerText(), /08,000/);
+    assert.match(await p.locator('#oveQaPreview').innerText(), /10,650/);
+    await shots(p,'qa-speed-preview');
+    await click(p,'btnOveQaApply');
+    assert.equal(await p.locator('#oveQaEnd').inputValue(),'00:00:10,650');
+    await click(p,'btnOveQaUndo');
     assert.equal(await p.locator('#oveQaEnd').inputValue(),'00:00:09,000');
     await click(p,'btnOveQaReturn');
     await row(1).locator('summary').click();
-    assert.equal(await row(1).locator('[data-qa-apply-width]').count(),0);
-    assert.match(await row(1).locator('.qa-manual-reason').innerText(),/מיקום/);
+    assert.equal(await row(1).locator('[data-qa-apply-kind="width"]').count(),0);
+    assert.match((await row(1).locator('.qa-manual-reason').allInnerTexts()).join(' '),/מיקום/);
     assert.ok(await row(1).locator('[data-qa-field="text"]').count());
     assert.ok(await row(1).locator('[data-qa-field="times"]').count());
     await shots(p,'qa-manual-actions');
@@ -2886,6 +3015,8 @@ Dialogue: 0,0:00:19.00,0:00:23.00,Default,Motion,0,0,0,,{\\an7\\move(80,70,400,7
     await shots(p,'cue-layout-background-playing');
     await p.evaluate(()=>document.exitFullscreen());
     await time(4);
+    await check(p,()=>!document.fullscreenElement && !document.querySelector('video').seeking);
+    await p.waitForTimeout(350); // Wait for the renderer to settle to the windowed canvas after native fullscreen.
     const backgroundPixels = await scan(bg,{x0:.33,y0:.31});
     const hit = await scan(yellow,{x0:.33,y0:.31});
     await p.mouse.click(...hit.points[4]);
@@ -3141,7 +3272,317 @@ async function meirStyleDefault() {
   console.log('PASS Meir style default, actual caption pixels, exact ASS style, MKV export, saved-style/profile preservation and explicit reset');
 }
 
-const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qacue,qaall,fullbackup,openrouter,orretry,style,drag,qawidth,livestyle,qaactions,cuelayout').split(
+async function groupEditing() {
+  const [c,p] = await openContext(true);
+  const cueCard = word => p.locator('.cue-card').filter({hasText:word});
+  const timing = word => cueCard(word).locator('[data-time-start]').inputValue();
+  const cueText = word => cueCard(word).locator('textarea').inputValue();
+  const srt = `1\n00:00:02,000 --> 00:00:03,000\nAlpha dot.\n\n2\n00:00:05,000 --> 00:00:06,000\nBravo dot.\n\n3\n00:00:08,000 --> 00:00:09,000\nCharlie dot.\n`;
+  const close = async modal => p.locator(`#${modal} [data-close-modal]`).first().click();
+  try {
+    await p.locator('#fileInputVideo').setInputFiles(path.join(fixtures,'test-wide.webm'));
+    await check(p,()=>document.querySelector('video').readyState>=2);
+    await p.locator('#fileInputSubs').setInputFiles({name:'group.srt',mimeType:'text/plain',buffer:Buffer.from(srt)});
+    await check(p,()=>document.querySelector('#cueCountBadge').textContent==='3');
+    await click(p,'btnToggleDrawer');
+    assert.equal(await p.locator('[data-group-cue]').count(),0);
+    await click(p,'btnGroupSelect');
+    await cueCard('Bravo').locator('[data-group-cue]').check();
+    await click(p,'btnGroupFrom');
+    assert.equal(await p.locator('[data-group-cue]:checked').count(),2);
+    await click(p,'btnDrawerShiftTime');
+    await p.locator('#utilShiftMs').fill('1000');
+    await click(p,'groupReview');
+    assert.equal(await p.locator('[data-group-apply]').count(),2);
+    assert.equal(await timing('Bravo'),'00:00:05,000');
+    await shots(p,'advanced-range-preview');
+    await click(p,'btnUtilApply');
+    assert.equal(await timing('Alpha'),'00:00:02,000');
+    assert.equal(await timing('Bravo'),'00:00:06,000');
+    assert.equal(await timing('Charlie'),'00:00:09,000');
+    await click(p,'btnUndo'); assert.equal(await timing('Charlie'),'00:00:08,000');
+    await click(p,'btnDrawerShiftTime');
+    await p.locator('#timingMethod').selectOption('drift');
+    await p.locator('#groupScope').selectOption('range');
+    await p.locator('#groupLow').fill('2'); await p.locator('#groupHigh').fill('3');
+    await p.locator('#driftATime').fill('3'); await p.locator('#driftBTime').fill('10');
+    await click(p,'groupReview'); await shots(p,'advanced-drift-preview');
+    await click(p,'btnUtilApply'); assert.equal(await timing('Bravo'),'00:00:06,500'); assert.equal(await timing('Charlie'),'00:00:10,000');
+    await click(p,'btnUndo');
+    await click(p,'btnDrawerFindReplace');
+    await p.locator('#utilFindTxt').fill('dot.'); await p.locator('#utilRepTxt').fill('בדיקה');
+    await click(p,'groupReview');
+    await p.locator('[data-group-apply]').last().uncheck();
+    await shots(p,'advanced-replace-preview');
+    await click(p,'btnUtilApply');
+    assert.equal(await cueText('Bravo'),'Bravo בדיקה');
+    assert.equal(await cueText('Charlie'),'Charlie dot.');
+    await click(p,'btnUndo'); assert.equal(await cueText('Bravo'),'Bravo dot.');
+    await p.locator('video').evaluate(v=>{v.currentTime=2.4;}); await check(p,()=>!document.querySelector('video').seeking);
+    await click(p,'btnEditCurrentOnVideo');
+    await p.locator('#oveQaSummary').click(); await p.locator('#oveQaTimes summary').click();
+    await click(p,'btnOveStartNow');
+    assert.match(await p.locator('#oveTimeRange').innerText(),/02,400/);
+    await click(p,'btnOveSaveResume'); await p.locator('video').evaluate(v=>v.pause());
+    assert.equal(await timing('Alpha'),'00:00:02,400');
+    await p.reload(); await check(p,()=>+document.querySelector('#cueCountBadge').textContent===3);
+    if (!(await p.locator('#drawerCueList .cue-card').first().isVisible())) await click(p,'btnToggleDrawer');
+    assert.equal(await timing('Alpha'),'00:00:02,400','committed on-video timing persisted');
+    await cueCard('Alpha').locator('[data-open-ove]').click();
+    await p.locator('[data-ove-toggle="italic"]').click(); await click(p,'btnOveSaveResume'); await p.locator('video').evaluate(v=>v.pause());
+    await click(p,'btnGroupSelect');
+    await cueCard('Alpha').locator('[data-group-cue]').check();
+    await cueCard('Bravo').locator('[data-group-cue]').check();
+    await click(p,'btnGroupStyle'); await click(p,'groupReview');
+    assert.match(await p.locator('#groupPreview').innerText(),/נטוי/);
+    await click(p,'btnUtilApply');
+    assert.equal(await cueCard('Bravo').locator('.badge-accent').innerText(),'I');
+    assert.equal(await timing('Bravo'),'00:00:05,000');
+    await click(p,'btnOpenSettings');
+    await p.locator('#versionsBox summary').click();
+    await p.locator('#versionName').fill('לפני בדיקה'); await p.locator('#versionForm button').click();
+    await p.locator('#namedVersionsList').getByText('לפני בדיקה',{exact:true}).waitFor();
+    await shots(p,'advanced-named-versions');
+    await close('settingsModal');
+    await cueCard('Bravo').locator('textarea').fill('EDITED'); await cueCard('Bravo').locator('textarea').blur();
+    assert.equal(await cueText('Bravo'),'EDITED');
+    await click(p,'btnOpenSettings');
+    p.once('dialog',d=>d.accept());
+    await p.locator('#namedVersionsList button').filter({hasText:'שחזר גרסה'}).first().click();
+    await p.locator('#versionStatus').getByText(/שוחזרה הגרסה/).waitFor();
+    assert.equal(await cueText('Bravo'),'Bravo dot.');
+    await close('settingsModal');
+    await click(p,'btnUndo'); assert.equal(await cueText('Bravo'),'EDITED');
+    await click(p,'btnRedo'); assert.equal(await cueText('Bravo'),'Bravo dot.');
+    await p.reload(); await check(p,()=>+document.querySelector('#cueCountBadge').textContent===3);
+    await click(p,'btnOpenSettings');
+    await p.locator('#versionsBox summary').click();
+    await p.locator('#namedVersionsList').getByText('לפני בדיקה',{exact:true}).waitFor();
+    await close('settingsModal');
+    await p.setViewportSize({width:390,height:800});
+    if (!(await p.locator('#drawerCueList .cue-card').first().isVisible())) await click(p,'btnToggleDrawer');
+    await click(p,'btnDrawerShiftTime'); await p.locator('#utilShiftMs').fill('1000'); await click(p,'groupReview');
+    assert.equal(await p.locator('#groupPreview').evaluate(el=>el.scrollWidth>el.clientWidth),false);
+    await shots(p,'advanced-mobile-preview');
+    console.log('PASS group UI, selection and tail, two-point drift, preview choices, style-only copy, playhead/edit persistence, named version restore/copy/undo/redo');
+  } finally { await c.close(); }
+}
+
+async function groupAssExport() {
+  const [c,p] = await openContext(true);
+  const template = (await fs.readFile(path.join(fixtures,'hits.ass'),'utf8')).split('[Events]')[0];
+  const plain = 'Dialogue: 0,0:00:02.00,0:00:04.00,Default,,0,0,0,,Ordinary proof line';
+  const protectedLine = 'Dialogue: 0,0:00:06.00,0:00:09.00,Default,Karaoke,0,0,0,,{\\an8\\k50}kimi no kokoro';
+  const data = `${template}\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${plain}\n${protectedLine}\n`;
+  const seek = async (t) => {await p.locator('video').evaluate((v,t)=>{v.pause();v.currentTime=t;},t);await check(p,()=>!document.querySelector('video').seeking);};
+  async function download(btn, name) {
+    const waiting = p.waitForEvent('download',{timeout:name.endsWith('.mkv') ? 85000 : 5000});
+    await click(p,btn); const d = await waiting; const file = path.join(out,name); await d.saveAs(file); return file;
+  }
+  try {
+    await p.locator('#fileInputVideo').setInputFiles(path.join(fixtures,'test-wide.webm'));
+    await check(p,()=>document.querySelector('video').readyState>=2);
+    await p.locator('#fileInputSubs').setInputFiles({name:'advanced.ass',mimeType:'text/plain',buffer:Buffer.from(data)});
+    await check(p,()=>document.querySelector('#cueCountBadge').textContent==='2');
+    await p.locator('#quickAssTypography').selectOption('source');
+    await click(p,'btnToggleDrawer');
+    await click(p,'btnDrawerShiftTime');
+    await p.locator('#utilShiftMs').fill('1000');
+    await click(p,'groupReview');
+    assert.match(await p.locator('#groupNotice').textContent(), /1 שינויים.*1 שורות מוגנות/);
+    await click(p,'btnUtilApply');
+    await seek(4.5);
+    await check(p,()=> {
+      const cvs = document.querySelector('.JASSUB:not(.ass-hidden) canvas');
+      if (!cvs || cvs.width<200) return false;
+      const {width:w,height:h} = cvs;
+      const data = cvs.getContext('2d').getImageData(0,Math.floor(h*.6),w,Math.floor(h*.4)).data;
+      let white = 0;
+      for(let i=0;i<data.length;i+=4) if(data[i+3]>170 && data[i]>200 && data[i+1]>200 && data[i+2]>200) white++;
+      return white>25;
+    });
+    await shots(p,'advanced-ass-render');
+    await click(p,'btnOpenExportModal');
+    await p.locator('#expFixRtlMarks').uncheck();
+    const outAss = await fs.readFile(await download('btnExportAss','advanced-proof.ass'),'utf8');
+    assert(outAss.includes(plain.replace('02.00,0:00:04.00','03.00,0:00:05.00')));
+    assert(outAss.includes(protectedLine));
+    if (process.env.FFMPEG_CORE_DIR) {
+      await p.locator('#mkvIncludeOrigEn').uncheck();
+      await p.locator('#mkvSubFormatSel').selectOption('ass');
+      const outMkv = await fs.readFile(await download('btnMuxBrowserMkv','advanced-proof.mkv'));
+      assert.equal(outMkv.subarray(0,4).toString('hex'),'1a45dfa3');
+    }
+    console.log('PASS advanced range edit shows in the real ASS preview, ordinary timing changes in export, and upper karaoke bytes remain exact; browser MKV when enabled');
+  } finally {await c.close();}
+}
+async function googleCloudSync() {
+  const fakeDrive = new Map(); let nextId = 0, payloads = 0, syncBarrier = null;
+  const all = (token) => [...fakeDrive.values()].filter(r => r.token === token);
+  const onDrive = async route => {
+    const req = route.request(), token = req.headers().authorization, url = new URL(req.url()), method = req.method();
+    const headers = {'access-control-allow-origin':origin,'access-control-allow-headers':'authorization,content-type','access-control-allow-methods':'GET,POST,DELETE,OPTIONS'};
+    if (method === 'OPTIONS') return route.fulfill({status:204,headers});
+    if (url.hostname === 'openidconnect.googleapis.com') {
+      assert.match(token,/^Bearer cloud-(A|B)$/);
+      const suffix = token.slice(-1);
+      return route.fulfill({headers,json:{sub:`subject-${suffix}`,email:`synthetic${suffix}@example.invalid`,email_verified:true}});
+    }
+    if (method === 'POST') {
+      const boundary = req.headers()['content-type'].split('boundary=')[1];
+      const parts = req.postDataBuffer().toString('latin1').split(`--${boundary}`);
+      const metadata = JSON.parse(Buffer.from(parts[1].split('\r\n\r\n')[1].slice(0,-2),'latin1').toString('utf8'));
+      assert.deepEqual(metadata.parents,['appDataFolder']);
+      const gzip = Buffer.from(parts[2].slice(parts[2].indexOf('\r\n\r\n')+4,-2),'latin1');
+      const text = gunzipSync(gzip).toString('utf8');
+      assert(!/synthetic_private_api_key|CREDENTIAL-PLAIN|videoFile|access_token/.test(text));
+      const row = {id:`file_${++nextId}`,createdTime:new Date(Date.now()+nextId).toISOString(),appProperties:metadata.appProperties};
+      fakeDrive.set(row.id,{row,token,gzip,text}); payloads++;
+      return route.fulfill({headers,json:row});
+    }
+    const id = url.pathname.split('/').at(-1);
+    if (id === 'files') {
+      assert.equal(url.searchParams.get('spaces'),'appDataFolder');
+      const response = {headers,json:{files:all(token).map(r=>r.row)}};
+      if (syncBarrier && token === 'Bearer cloud-A') {
+        syncBarrier.push(() => route.fulfill(response));
+        if (syncBarrier.length === 2) {
+          const releases = syncBarrier; syncBarrier = null;
+          await Promise.all(releases.map(release => release()));
+        }
+        return;
+      }
+      return route.fulfill(response);
+    }
+    const hit = fakeDrive.get(id);
+    if (!hit || hit.token !== token) return route.fulfill({status:404,headers});
+    if (method === 'DELETE') { fakeDrive.delete(id); return route.fulfill({status:204,headers}); }
+    return route.fulfill({headers:{...headers,'content-type':'application/gzip'},body:hit.gzip});
+  };
+  const profile = async (p,s='A') => p.evaluate(s=>{window.__fakeGoogle=s;},s);
+  const cloudContext = async () => {
+    const [c,p] = await openContext(true);
+    await c.route('https://accounts.google.com/gsi/client',route=>route.fulfill({contentType:'application/javascript',body:`window.google={accounts:{oauth2:{initTokenClient(config){if(config.include_granted_scopes!==false||config.scope!=='https://www.googleapis.com/auth/drive.appdata openid email') throw Error('invalid scope');return {requestAccessToken(){queueMicrotask(()=>config.callback({access_token:'cloud-'+window.__fakeGoogle,expires_in:'3600',scope:'https://www.googleapis.com/auth/drive.appdata openid https://www.googleapis.com/auth/userinfo.email'}));}};}}}};`}));
+    await c.route('https://openidconnect.googleapis.com/**',onDrive);
+    await c.route('https://www.googleapis.com/**',onDrive);
+    await profile(p);
+    return [c,p];
+  };
+  const [a,pa] = await cloudContext(), [b,pb] = await cloudContext();
+  const localMedia = path.join(fixtures,'test-wide.webm');
+  const open = async p => {
+    if (await p.locator('#settingsModal').evaluate(el=>el.classList.contains('hidden'))) await click(p,'btnOpenSettings');
+    await p.locator('#settingsModal').waitFor({state:'visible'});
+    if (!await p.locator('#cloudBox').evaluate(el=>el.open)) await p.locator('#cloudBox > summary').click();
+  };
+  const connect = async p => {
+    await open(p);
+    await p.locator('#cloudClientId').fill('synthetic-for-tests.apps.googleusercontent.com');
+    await click(p,'cloudConnect');
+    await p.locator('#cloudStatus').getByText(/מוכן/).waitFor();
+    await click(p,'cloudConnect');
+    await p.locator('#cloudUseLocal').waitFor({state:'visible'});
+  };
+  const chooseLocal = async p => {p.once('dialog',d=>d.accept()); await click(p,'cloudUseLocal'); await p.locator('#cloudStatus').getByText(/הגיבוי מעודכן/).waitFor();};
+  const close = p => p.locator('#settingsModal [data-close-modal]').first().click();
+  const editDrawer = async (p,text) => {
+    if (!await p.locator('.cue-edit-area').first().isVisible()) await click(p,'btnToggleDrawer');
+    const edit = p.locator('.cue-edit-area').first(); await edit.fill(text); await edit.blur();
+  };
+  const manual = async p => {await open(p); await click(p,'cloudSyncNow');};
+  const settingsKey = 'meir_substudio_settings_free_v1';
+  try {
+    await pa.locator('#fileInputVideo').setInputFiles(localMedia);
+    await check(pa,()=>document.querySelector('video').readyState>=2);
+    await pa.locator('#fileInputSubs').setInputFiles({name:'cloud-demo.srt',mimeType:'text/plain',buffer:Buffer.from('1\n00:00:02,000 --> 00:00:03,000\nCloud starter.\n')});
+    await check(pa,()=>document.querySelector('#cueCountBadge').textContent==='1');
+    await pa.evaluate(key=>localStorage.setItem(key, JSON.stringify({modelscopeKeys:['synthetic_private_api_key'],modelscopeModel:'Qwen/Qwen2.5-7B-Instruct',crossCloudV182:true,localLast:true})),settingsKey);
+    await pa.locator('#globalFontSize').fill('41');
+    await pa.locator('#playbackRateSel').selectOption('1.25');
+    await pa.locator('video').evaluate(v=>{v.currentTime=6.25;}); await check(pa,()=>!document.querySelector('video').seeking);
+    await connect(pa); assert.equal(payloads,0,'no upload before explicit opt-in');
+    await chooseLocal(pa);
+    assert.equal(payloads,1);
+    const uploaded = JSON.parse(all('Bearer cloud-A')[0].text);
+    assert.equal(uploaded.project.globalStyle.fontSize,41);assert.equal(uploaded.media.currentTime,6.25);
+    assert.equal(uploaded.settings.playbackRate,1.25);assert.equal(uploaded.settings.ai.localLast,true);
+    await connect(pb);
+    await shots(pb,'cloud-same-account-before-restore');
+    await pb.locator('#cloudHeads button').first().click();
+    pb.once('dialog',d=>d.accept());
+    await click(pb,'cloudApplyRemote');
+    await pb.locator('#cloudStatus').getByText(/הגיבוי מעודכן/).waitFor();
+    assert.equal(await pb.locator('#globalFontSize').inputValue(),'41');
+    assert.equal(await pb.locator('#playbackRateSel').inputValue(),'1.25');
+    assert.equal(await pb.locator('#cueCountBadge').innerText(),'1');
+    assert.equal(await pb.evaluate(key=>JSON.parse(localStorage.getItem(key)).crossCloudV182,settingsKey),false);
+    await close(pb);
+    assert.match(await pb.locator('#reconnectVideoName').innerText(),/test-wide\.webm.*00:06/);
+    await pb.locator('#fileInputVideo').setInputFiles(localMedia);
+    await check(pb,()=>document.querySelector('video').readyState>=2 && Math.abs(document.querySelector('video').currentTime-6.25)<.15);
+    await close(pa); await editDrawer(pa,'online edit from A');
+    await pa.waitForFunction(()=>document.querySelector('#cloudStatus').textContent.includes('הגיבוי מעודכן'),undefined,{timeout:20000});
+    const onlineDeadline = Date.now()+19000;
+    while (!all('Bearer cloud-A').some(r=>r.text.includes('online edit from A')) && Date.now()<onlineDeadline) await new Promise(r=>setTimeout(r,250));
+    assert(all('Bearer cloud-A').some(r=>r.text.includes('online edit from A')),'online saved change syncs without pressing check');
+    await b.setOffline(true);
+    await editDrawer(pb,'offline edit from B');
+    await b.setOffline(false);
+    await manual(pb);
+    await pb.locator('#cloudStatus').getByText(/שינויים נפרדים/).waitFor();
+    assert.equal(await pb.locator('.cue-edit-area').first().inputValue(),'offline edit from B');
+    assert(!all('Bearer cloud-A').some(r=>r.text.includes('offline edit from B')),'remote update does not trample or silently publish divergent local work');
+    await shots(pb,'cloud-offline-conflict');
+    await chooseLocal(pb);
+    assert(all('Bearer cloud-A').some(r=>r.text.includes('offline edit from B')));
+    await manual(pa);
+    await pa.locator('#cloudChoices').waitFor({state:'visible'});
+    assert.equal(await pa.locator('.cue-edit-area').first().inputValue(),'online edit from A');
+    await pa.locator('#cloudHeads button').first().click();
+    pa.once('dialog',d=>d.accept());
+    await click(pa,'cloudApplyRemote');
+    await pa.locator('#cloudStatus').getByText(/הגיבוי מעודכן/).waitFor();
+    await close(pa); await close(pb);
+    await editDrawer(pa,'simultaneous edit on A'); await editDrawer(pb,'simultaneous edit on B');
+    // Hold both list responses at the same base, then let the Drive appends race.
+    await open(pa); await open(pb);
+    const beforeRace = payloads;
+    syncBarrier = [];
+    await Promise.all([click(pa,'cloudSyncNow'),click(pb,'cloudSyncNow')]);
+    const raceDeadline = Date.now()+12000;
+    while (payloads < beforeRace+2 && Date.now()<raceDeadline) await new Promise(r=>setTimeout(r,100));
+    assert.equal(payloads,beforeRace+2);
+    assert(all('Bearer cloud-A').some(r=>r.text.includes('simultaneous edit on A')));
+    assert(all('Bearer cloud-A').some(r=>r.text.includes('simultaneous edit on B')));
+    await manual(pb);
+    await pb.locator('#cloudStatus').getByText(/שינויים נפרדים/).waitFor();
+    assert.equal(await pb.locator('#cloudHeads button').count(),2);
+    await shots(pb,'cloud-concurrent-conflict');
+    const pendingHeads = all('Bearer cloud-A').filter(r=>r.text.includes('simultaneous edit on')).sort((a,b)=>Date.parse(b.row.createdTime)-Date.parse(a.row.createdTime));
+    const positionA = pendingHeads.findIndex(r=>r.text.includes('simultaneous edit on A'));
+    await pb.locator('#cloudHeads button').nth(positionA).click();
+    await pb.locator('#cloudRemoteDiff').getByText(/simultaneous edit on A/).waitFor();
+    assert.match(await pb.locator('#cloudRemoteDiff').innerText(), /simultaneous edit on B/);
+    await shots(pb,'cloud-concurrent-review');
+    pb.once('dialog',d=>d.accept());
+    await click(pb,'cloudApplyRemote');
+    await pb.locator('#cloudStatus').getByText(/הגיבוי מעודכן/).waitFor();
+    assert.equal(await pb.locator('.cue-edit-area').first().inputValue(),'simultaneous edit on A');
+    await pb.locator('#cloudRecovery summary').click();
+    assert.equal(await pb.locator('#cloudRecoveryList article').count(),2,'existing and new local safety copies survive together');
+    await profile(pb,'B'); pb.once('dialog',d=>d.accept()); await click(pb,'cloudSwitch');
+    await pb.locator('#cloudStatus').getByText(/syntheticB@example.invalid/).waitFor();
+    await pb.locator('#cloudUseLocal').waitFor({state:'visible'});
+    assert.equal(await pb.locator('#cloudHeads button').count(),0);
+    assert.equal(all('Bearer cloud-B').length,0,'switching accounts does not copy cached local data');
+    assert(all('Bearer cloud-A').some(r=>r.text.includes('offline edit from B')));
+    await shots(pb,'cloud-account-switch');
+    await click(pb,'cloudDisconnect');
+    assert.equal(await pb.locator('.cue-edit-area').first().inputValue(),'simultaneous edit on A');
+    console.log('PASS mocked UI: minimal scopes, same-account project/settings/resume, ongoing upload, offline and simultaneous edit conflicts, local safety copies, account switch isolation, disconnect without losing local edits');
+  } finally { await a.close();await b.close(); }
+}
+const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qanow,qacue,qaall,fullbackup,openrouter,orretry,style,drag,qawidth,livestyle,qaactions,cuelayout').split(
   ',',
 );
 try {
@@ -3156,10 +3597,14 @@ try {
         await c.close();
       }
     }
+  if (tasksToRun.includes('group')) await groupEditing();
+  if (tasksToRun.includes('groupass')) await groupAssExport();
+  if (tasksToRun.includes('cloud')) await googleCloudSync();
   if (tasksToRun.includes('meirdefault')) await meirStyleDefault();
   if (tasksToRun.includes('embedded')) await embeddedSubtitleImport();
   if (tasksToRun.includes('qa')) await savedQa();
   if (tasksToRun.includes('qafix')) await qaFixes();
+  if (tasksToRun.includes('qanow')) await qaImmediateFixes();
   if (tasksToRun.includes('qacue')) await qaCueEditor();
   if (tasksToRun.includes('qawidth')) await qaImportedWidths();
   if (tasksToRun.includes('qaactions')) await qaActionCoverage();

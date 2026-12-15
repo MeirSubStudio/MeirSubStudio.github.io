@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; connect-src 'self' https://api-inference.modelscope.cn https://openrouter.ai https://gen.pollinations.ai https://text.pollinations.ai https://oai.endpoints.kepler.ai.cloud.ovh.net https://catalog.endpoints.ai.ovh.net https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: blob: https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://accounts.google.com/gsi/client 'wasm-unsafe-eval'; connect-src 'self' https://api-inference.modelscope.cn https://openrouter.ai https://gen.pollinations.ai https://text.pollinations.ai https://oai.endpoints.kepler.ai.cloud.ovh.net https://catalog.endpoints.ai.ovh.net https://cdn.jsdelivr.net https://accounts.google.com/gsi/ https://openidconnect.googleapis.com/v1/userinfo https://www.googleapis.com/drive/v3/ https://www.googleapis.com/upload/drive/v3/; frame-src https://accounts.google.com/gsi/; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: blob: https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'" />
   <meta name="theme-color" content="#090d16" />
   <meta name="description" content="Meir SubStudio — סטודיו מקצועי לתרגום, עריכה, עיצוב ואיחוד כתוביות לסרטים וסדרות מאנגלית לעברית תקנית." />
   <meta name="author" content="מאיר חדד (Meir Hadad)" />
@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.27" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.29" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -134,6 +134,10 @@
                   <label>התחלה <input id="oveQaStart" type="text" dir="ltr" class="input-glass" placeholder="00:00:00,000" aria-describedby="oveQaTimeHint"></label>
                   <label>סיום <input id="oveQaEnd" type="text" dir="ltr" class="input-glass" placeholder="00:00:00,000" aria-describedby="oveQaTimeHint"></label>
                   <button id="btnOveQaTimes" type="button" class="btn btn-xs btn-glass">עדכן זמנים בטיוטה</button>
+                </div>
+                <div id="ovePlayheadTimes" class="btn-row" hidden>
+                  <button id="btnOveStartNow" type="button" class="btn btn-xs btn-glass">התחלה מנקודת הנגן</button>
+                  <button id="btnOveEndNow" type="button" class="btn btn-xs btn-glass">סיום מנקודת הנגן</button>
                 </div>
                 <p id="oveQaTimeHint" class="small-note muted">אפשר להקליד שניות או זמן בתבנית 00:00:00,000.</p>
               </details>
@@ -412,11 +416,19 @@
         </div>
         <div class="drawer-action-row">
           <button type="button" id="btnDrawerAddCue" class="btn btn-xs btn-primary">➕ שורה</button>
-          <button type="button" id="btnDrawerShiftTime" class="btn btn-xs btn-glass" title="הזזת זמנים לכל השורות">⏱️ סנכרון זמן</button>
+          <button type="button" id="btnDrawerShiftTime" class="btn btn-xs btn-glass" title="הזזת זמנים, טווח או סנכרון בשתי נקודות">⏱️ סנכרון זמן</button>
+          <button type="button" id="btnGroupSelect" class="btn btn-xs btn-glass" aria-pressed="false">בחירת שורות</button>
           <button type="button" id="btnDrawerFindReplace" class="btn btn-xs btn-glass">🔁 החלף</button>
           <button type="button" id="btnRecoverAssLines" class="btn btn-xs btn-glass" title="השווה לקובץ ASS המקורי והוסף רק שורות שתבחר">שחזר שורות חסרות מ-ASS</button>
           <button type="button" id="btnDrawerAutoFollow" class="btn btn-xs btn-glass active-soft" title="עקוב אוטומטית אחרי השורה המתנגנת">🎯 עקוב</button>
         </div>
+      </div>
+
+      <div id="groupBar" class="group-bar" hidden>
+        <span id="groupCount" class="small-note" role="status"></span>
+        <button type="button" id="btnGroupFrom" class="btn btn-xs btn-glass">מהשורה שסומנה עד הסוף</button>
+        <button type="button" id="btnGroupStyle" class="btn btn-xs btn-glass">העתקת עיצוב</button>
+        <button type="button" id="btnGroupClear" class="btn btn-xs btn-glass">נקה בחירה</button>
       </div>
 
       <!-- רשימת השורות המסודרת לפי זמן -->
@@ -431,7 +443,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.27</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.29</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -894,6 +906,50 @@
             <button type="button" id="btnImportProjectJson" class="btn btn-sm btn-glass">📥 ייבוא גיבוי</button>
           </div>
 
+          <details id="cloudBox" class="full-backup-box">
+            <summary>גיבוי וסנכרון בחשבון Google</summary>
+            <p class="small-note muted">כבוי כברירת מחדל. שומר ב-Drive באזור פרטי של האפליקציה את הפרויקט הפעיל, נקודת הצפייה וההעדפות. לא מועלים הסרטון, מפתחות API, גופנים מקומיים, גרסאות בשם או הארכיון המקומי. הנתונים אינם מוצפנים מקצה לקצה.</p>
+            <p class="small-note muted">כשהכרטיסייה פתוחה ומחוברת, האתר בודק ומעלה עדכונים בערך כל 15 שניות. שינוי שהגיע ממכשיר אחר יוצג לשחזור, ולא יחליף עבודה פתוחה לבד. בחוסר חיבור העבודה נשמרת מקומית.</p>
+            <label class="form-group" id="cloudClientRow">מזהה לקוח OAuth של האתר (ציבורי, לא סוד)
+              <input id="cloudClientId" class="input-glass" type="text" maxlength="190" dir="ltr" autocomplete="off" placeholder="…apps.googleusercontent.com">
+            </label>
+            <p class="small-note muted" id="cloudSetupHint"><a href="./GOOGLE-DRIVE-SETUP.md" target="_blank" rel="noopener">הוראות הגדרה של הלקוח ב-Google Cloud</a></p>
+            <div class="btn-row">
+              <button id="cloudConnect" type="button" class="btn btn-xs btn-glass">התחבר ל-Google</button>
+              <button id="cloudSwitch" type="button" class="btn btn-xs btn-glass" hidden>החלף חשבון</button>
+              <button id="cloudDisconnect" type="button" class="btn btn-xs btn-glass" hidden>עצור סנכרון</button>
+              <button id="cloudSyncNow" type="button" class="btn btn-xs btn-glass" hidden>בדוק עכשיו</button>
+            </div>
+            <p class="qa-notice" id="cloudStatus" role="status"></p>
+            <div id="cloudChoices" hidden class="group-form">
+              <p class="small-note muted">עד שבוחרים, העבודה המקומית והעותקים בענן נשמרים בנפרד.</p>
+              <div id="cloudHeads" class="group-preview"></div>
+              <section id="cloudRemotePreview" hidden aria-label="השוואת עותק בענן">
+                <h5 id="cloudRemoteTitle"></h5>
+                <p id="cloudRemoteMeta" class="small-note muted"></p>
+                <div id="cloudRemoteDiff" class="group-preview"></div>
+                <div class="btn-row">
+                  <button id="cloudApplyRemote" type="button" class="btn btn-xs btn-primary">שחזר את העותק שנבדק</button>
+                  <button id="cloudCancelRemote" type="button" class="btn btn-xs btn-glass">סגור השוואה</button>
+                </div>
+              </section>
+              <div class="btn-row"><button id="cloudUseLocal" type="button" class="btn btn-xs btn-glass">השתמש בעבודה מהמכשיר</button></div>
+            </div>
+            <details id="cloudRecovery" hidden>
+              <summary>עותקי בטיחות מקומיים מלפני שחזור</summary>
+              <div id="cloudRecoveryList" class="group-preview"></div>
+            </details>
+          </details>
+          <details id="versionsBox" class="full-backup-box">
+            <summary>גרסאות בשם של הפרויקט</summary>
+            <p class="small-note muted">נקודות שחזור מקומיות לפרויקט הזה. אפשר לחזור לגרסה קודמת בלי חשבון ובלי להחליף את קובץ הווידאו.</p>
+            <form id="versionForm" class="btn-row">
+              <input id="versionName" class="input-glass" aria-label="שם הגרסה" placeholder="למשל: לפני תיקוני תזמון" maxlength="80" required>
+              <button class="btn btn-xs btn-primary">שמור גרסה</button>
+            </form>
+            <p id="versionStatus" class="small-note" role="status"></p>
+            <div id="namedVersionsList" class="saved-projects-list"></div>
+          </details>
           <section id="fullBackupBox" class="full-backup-box" aria-labelledby="fullBackupTitle">
             <h4 id="fullBackupTitle">🗄️ גיבוי מלא של האתר</h4>
             <p class="muted small-note">כולל: הפרויקט הפתוח עם כל העריכות, הארכיון המקומי, ההגדרות (ספק, מודלים, סדר גיבוי, אישורי שיתוף, עיצוב ASS, עוצמת קול ועיצוב כתוביות) וגופנים שנטענו לתצוגה. לא כולל: קובץ הווידאו, שנטען מחדש ידנית, ומפתחות API, אלא אם תבחר אותם בנפרד למטה. הכול נעשה במכשיר, בלי שליחה לשום מקום.</p>
@@ -928,8 +984,8 @@
   </div>
 
   <!-- מודאל 5: כלי עזר (הזזת זמנים / חיפוש והחלפה) -->
-  <div id="utilityModal" class="modal-overlay hidden" role="dialog" aria-modal="true">
-    <div class="modal-box glass" style="max-width:440px;">
+  <div id="utilityModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="utilModalTitle">
+    <div class="modal-box glass">
       <div class="modal-header">
         <h3 id="utilModalTitle">כלי כתוביות</h3>
         <button type="button" class="icon-btn" data-close-modal="utilityModal">✕</button>
@@ -962,6 +1018,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.27"></script>
+  <script type="module" src="./app.js?v=1.8.29"></script>
 </body>
 </html>

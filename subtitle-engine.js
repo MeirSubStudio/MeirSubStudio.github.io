@@ -414,8 +414,11 @@ export function customSubtitleStyle(raw = {}, height = 1080, width = height * 16
 export function usesCustomSubtitleStyle(cue, scriptHeight, preserved) {
   if (!cue?.ass) return true;
   const evidence = assRomajiEvidence(cue, scriptHeight);
-  // Source lyrics, signs and effect art can rely on exact glyph measurements.
-  if (preserved || evidence.song || evidence.karaoke || evidence.fx) return false;
+  // Upper lanes keep their authored look and are never restyled. Lower opening
+  // and ending lyrics follow the chosen style like ordinary dialogue; only FX
+  // art keeps the source typography because it relies on exact glyph measurements.
+  const lowerHebrewSong = evidence.song && isHebrewDialogue(cue.text) && subtitlePositionGroup(cue) === 'bottom';
+  if (evidence.fx || evidence.top || ((preserved || evidence.song || evidence.karaoke) && !lowerHebrewSong)) return false;
   const raw = cue.ass.raw || "";
   return !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(cue.text ?? cue.original ?? "") &&
     !/\{[^}]*\\(?:p[1-9]|pos\s*\(|move\s*\(|org\s*\(|i?clip\s*\(|t\s*\(|fad(?:e)?\s*\(|(?:alpha|[1-4]a)\s*&H)/i.test(raw);
@@ -864,6 +867,16 @@ function qaProtected(cue) {
     || (cue.ass && !isSpokenAssStyle(cue.ass.fields?.[style] || 'Default'));
 }
 
+// Timing-only changes never touch text or styling, but they are still locked for
+// positioned, moving, drawn, animated or effect-driven events and top captions.
+function qaTimingLocked(cue) {
+  const raw = cue.ass?.raw || '';
+  const effectCol = cue.ass?.columns?.findIndex((col) => String(col).trim().toLowerCase() === 'effect') ?? -1;
+  return Boolean(String(cue.ass?.fields?.[effectCol] || '').trim())
+    || /\\(?:pos|move|org)\s*\(|\\i?clip\s*\(|\\p[1-9]|\\t\s*\(|\\fad(?:e)?\s*\(|\\an[7-9]/i.test(raw)
+    || Number(cue.style?.align || 2) > 3 || Number(cue.style?.rotate || 0) !== 0;
+}
+
 // Only offer a cut if it resolves every outgoing collision and the resulting
 // cue still meets the minimum time and reading rate. Never lengthen a cue.
 export function planOverlapFixes(cues, { maxAutoOverlap = QA_MAX_AUTO_OVERLAP, genre = 'natural', scriptHeight, preservedRomaji } = {}) {
@@ -1190,10 +1203,22 @@ function qaWidthReason(cue, visible, keptRomaji, scriptHeight) {
     const raw = cue.ass.raw || '';
     const effect = cue.ass.columns?.findIndex((name) => String(name).trim().toLowerCase() === 'effect') ?? -1;
     const style = styleName.replace(/([a-z])([A-Z])/g, '$1 $2');
-    if (karaoke || fx || song || explicit || labelledLane) return 'זהו עיצוב של שיר או קריוקי. פיצול עלול לשנות את התצוגה המתוזמנת.';
+    // A translated song/karaoke line is rendered again from the stored plain text,
+    // so its timed sweep is already gone and a word-safe wrap cannot disturb it.
+    // An untouched line still carries its timed display and stays manual-only.
+    const edited = String(cue.text ?? '') !== String(cue.ass.plain ?? '');
+    if (fx) return 'זהו עיצוב של שיר או קריוקי. פיצול עלול לשנות את התצוגה המתוזמנת.';
+    if ((karaoke || song || explicit || labelledLane) && !edited) return 'זהו עיצוב של שיר או קריוקי. פיצול עלול לשנות את התצוגה המתוזמנת.';
     if (motion || /\\(?:pos|move|org)\s*\(/i.test(raw) || /(?:^|[^a-z])(?:signs?|title|logo|drawing|overlay|art)(?:$|[^a-z])/i.test(style) ||
-      String(cue.ass.fields?.[effect] || '').trim() || Number(cue.style?.align || 2) > 3 || Number(cue.style?.rotate || 0)) {
+      String(cue.ass.fields?.[effect] || '').trim() || Number(cue.style?.align || 2) > 3 || Number(cue.style?.rotate || 0) || /\\an[7-9]/i.test(raw)) {
       return 'לכתובית יש מיקום, סיבוב, כותרת או אפקט של ASS. פיצול אוטומטי עלול לשבש את העיצוב.';
+    }
+    if (edited && (karaoke || song || explicit || labelledLane)) {
+      if (qaTimingLocked(cue)) return 'לכתובית יש אפקט או מיקום מיוחד. פצל ידנית כדי לשמור עליהם.';
+      if (/[\r\n\t]|(?:^|\s)[-–—](?:\s|$)/u.test(text) || /^[-–—]/u.test(text)) {
+        return 'יש כבר חלוקה לשורות או לדוברים. פצל ידנית כדי לשמור על המבנה הקיים.';
+      }
+      return '';
     }
     const lead = raw.match(/^(?:\{[^}]*\})+/)?.[0] || '';
     // A named style or a static leading emphasis tag applies to the whole
@@ -1236,6 +1261,7 @@ export function analyzeSubtitlesQa(cues, { genre = 'natural', scriptHeight, glos
   const terms = compileQaGlossary(glossary);
   const sorted = (Array.isArray(cues) ? cues : []).slice().sort((a, b) => a.start - b.start);
   const preservedRomaji = findPreservedRomaji(sorted, { scriptHeight });
+  const positions = sorted.map(subtitlePositionGroup);
   const { incoming, outgoing } = qaOverlapScan(sorted);
   const overlapPlans = qaOverlapProposals(sorted, outgoing, preservedRomaji, { genre });
   const proposals = overlapPlans.fixes.slice();
@@ -1249,7 +1275,25 @@ export function analyzeSubtitlesQa(cues, { genre = 'natural', scriptHeight, glos
     const visible = qaVisible(txt), dialogue = qaWithoutLiterals(visible);
     const findings = [];
     const add = (kind, label, details = {}) => findings.push({ kind, label, ...details });
-    if (!txt) add('empty', 'שורה ריקה');
+    if (!txt) {
+      // Only a truly inert row may be deleted: no stored text, no source text at
+      // all, no ASS override tags and no effect that could drive timing, karaoke,
+      // drawings or FX. Anything else stays manual with the exact reason, so a
+      // rendered drawing, a tag-only helper or a symbols row is never disposable
+      // just because its text is empty.
+      const originalVisible = String(cue.original || cue.ass?.plain || '').trim();
+      const rawAss = cue.ass?.raw || '';
+      const effectCol = cue.ass?.columns?.findIndex((col) => String(col).trim().toLowerCase() === 'effect') ?? -1;
+      const hasEffect = Boolean(String(cue.ass?.fields?.[effectCol] || '').trim());
+      if (!originalVisible && !rawAss.trim() && !hasEffect && !preservedRomaji.has(cue)) {
+        proposals.push({ kind: 'empty', cueId: cue.id, index: i, start: cue.start, oldEnd: cue.end, text: '', delete: true });
+        add('empty', 'שורה ריקה');
+      } else if (!originalVisible) {
+        add('empty', 'שורה ריקה', { manualReason: 'לשורה אין טקסט, אבל יש לה תגי עיצוב או אפקט של ASS שעשויים להשפיע על התצוגה או על התזמון. בדוק בעורך ומחק ידנית רק אם ברור שהיא מיותרת.' });
+      } else {
+        add('empty', 'שורה ריקה', { manualReason: 'בשורה נשמר טקסט מקור, ולכן אין מחיקה בטוחה. תרגם את השורה עם AI או מלא את התרגום ידנית. אם זו שורה עיצובית ריקה בכוונה, אין צורך לפעול.' });
+      }
+    }
     else if (!keptRomaji && !isHebrewLetter(visible) && looksUntranslatedEnglish(dialogue)) {
       untranslated++;
       add('untranslated', isUnchangedTranslation(cue) ? 'הטקסט עדיין זהה למקור האנגלי' : 'טרם תורגמה לעברית');
@@ -1277,7 +1321,7 @@ export function analyzeSubtitlesQa(cues, { genre = 'natural', scriptHeight, glos
     if (!keptRomaji && dur < QA_MIN_DURATION - 1e-9) add('short', `משך קצר מדי (${dur.toFixed(2)} שנ׳)`);
     if (!keptRomaji && dur > QA_MAX_DURATION + 1e-9) add('long', `משך ארוך מדי (${dur.toFixed(1)} שנ׳)`);
     if (!keptRomaji && lines > QA_LINE_COUNT) add('lines', `יותר מ-${QA_LINE_COUNT} שורות (${lines})`);
-    const textPlan = qaTextProposals(cue, i, visible, glyphs, preservedRomaji.has(cue), scriptHeight);
+    const textPlan = qaTextProposals(cue, i, visible, glyphs, keptRomaji, scriptHeight);
     if (!keptRomaji && maxLine > QA_LINE_LIMIT) add('width', `שורה ארוכה מ-${QA_LINE_LIMIT} תווים (${maxLine})`, { manualReason: textPlan.widthReason });
     if (!preservedRomaji.has(cue) && isHebrewDialogue(txt) && fixHebrewTypography(cue.text) !== cue.text) add('punctuation', 'כדאי לבדוק רווחים או מיקום פיסוק');
     if (incoming[i].length) overlaps++;
@@ -1285,6 +1329,36 @@ export function analyzeSubtitlesQa(cues, { genre = 'natural', scriptHeight, glos
       add('overlap', `חפיפת זמן באותו אזור עם שורה #${earlier + 1} (${seconds.toFixed(2)} שנ׳)`, {
         withId: sorted[earlier].id, withIndex: earlier, withEnd: sorted[earlier].end, seconds
       });
+    }
+    // Room for a safe extension: no same-region cue may start before the target
+    // end (keeping the usual 0.04s safety gap), and the result stays under the
+    // maximum duration. Otherwise the finding stays manual with the reason.
+    const gapAfter = (target) => {
+      if (!(target > cue.end + 1e-9) || target - cue.start > QA_MAX_DURATION + 1e-9) return false;
+      for (let j = i + 1; j < sorted.length && sorted[j].start < target + 0.04 - 1e-9; j++) {
+        if (positions[j] !== positions[i] || isIntentionalOverlap(cue, sorted[j])) continue;
+        if (target > sorted[j].start - 0.04 + 1e-9) return false;
+      }
+      return true;
+    };
+    const fastFinding = findings.find((f) => f.kind === 'speed');
+    const shortFinding = findings.find((f) => f.kind === 'short');
+    if ((fastFinding || shortFinding) && !preservedRomaji.has(cue) && !qaTimingLocked(cue) && positions[i] !== 'top') {
+      const speedEnd = fastFinding ? Math.round((cue.start + fastFinding.suggestedDuration) * 1000) / 1000 : 0;
+      const shortEnd = shortFinding ? Math.round((cue.start + QA_MIN_DURATION) * 1000) / 1000 : 0;
+      // One timing proposal per cue: the reading-target extension also covers the minimum.
+      if (speedEnd && gapAfter(speedEnd)) proposals.push({ kind: 'speed', cueId: cue.id, index: i, start: cue.start, oldEnd: cue.end, newEnd: speedEnd, text: txt });
+      else if (shortEnd && gapAfter(shortEnd)) {
+        proposals.push({ kind: 'short', cueId: cue.id, index: i, start: cue.start, oldEnd: cue.end, newEnd: shortEnd, text: txt });
+        if (fastFinding) fastFinding.manualReason = 'אין מספיק זמן פנוי להארכה מלאה ליעד הקריאה. אפשר לקצר את הניסוח או לערוך את התזמון ידנית.';
+      } else {
+        if (fastFinding) fastFinding.manualReason = 'אין מספיק זמן פנוי לפני הכתובית הבאה באותו אזור, או שההארכה חורגת מהמשך המרבי. אפשר לקצר את הניסוח או לערוך את התזמון ידנית.';
+        if (shortFinding) shortFinding.manualReason = 'אין מספיק זמן פנוי לפני הכתובית הבאה באותו אזור. אפשר לערוך את התזמון ידנית.';
+      }
+    } else {
+      const protectedReason = 'לכתובית יש מיקום, אפקט או אנימציה של ASS, או שהיא בחלק העליון של המסך. שינוי תזמון נעשה ידנית בלבד.';
+      if (fastFinding) fastFinding.manualReason = protectedReason;
+      else if (shortFinding && (preservedRomaji.has(cue) || qaTimingLocked(cue) || positions[i] === 'top')) shortFinding.manualReason = protectedReason;
     }
     proposals.push(...textPlan.proposals);
     if (findings.length) issues.push({ index: i, cueId: cue.id, start: cue.start, end: cue.end,

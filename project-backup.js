@@ -123,6 +123,7 @@ export function readProjectBackup(p) {
     if (isRecord(c.aiTranslation) && typeof c.aiTranslation.before === "string" && c.aiTranslation.applied === out.text) {
       out.aiTranslation = { before: text(c.aiTranslation.before, 32768, "טקסט לפני תרגום AI"), applied: out.text };
     }
+    if (Array.isArray(c.aiPrevious) && c.aiPrevious.length <= 6 && c.aiPrevious.every(x => typeof x === "string" && x.length <= 32768 && !x.includes("\0"))) out.aiPrevious = [...c.aiPrevious];
     const marks = qaRestoreMarks(c.qaRestore);
     if (marks) out.qaRestore = marks;
     return out;
@@ -157,6 +158,7 @@ export function readProjectBackup(p) {
   if (Number.isInteger(global.align) && global.align >= 1 && global.align <= 9) globalStyle.align = global.align;
   return {
     version: p.version,
+    projectId: typeof p.projectId === "string" && /^[a-z0-9_-]{1,96}$/i.test(p.projectId) ? p.projectId : undefined,
     cues, assDoc, assFonts: p.version === 4 ? decodeFonts(p.assFontsBase64) : [], extraSubTracks,
     subFileName: text(p.subFileName, 512, "שם כתוביות"), expBaseName: text(p.expBaseName, 255, "שם ייצוא", "subtitles_he"),
     globalStyle,

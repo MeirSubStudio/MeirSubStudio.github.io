@@ -156,3 +156,9 @@ export async function loadVideoSource() {
   const handle = await kvGet("video_handle");
   return handle ? { handle } : null;
 }
+
+// Sync metadata and recovery stay device-local; no OAuth tokens are persisted.
+export const loadCloudLocal = () => kvGet('cloud_sync_v1');
+export const saveCloudLocal = (payload) => kvSet('cloud_sync_v1', payload);
+export const loadCloudRecovery = () => kvGet('cloud_recovery_v1');
+export const saveCloudRecovery = (payload) => kvSet('cloud_recovery_v1', payload);

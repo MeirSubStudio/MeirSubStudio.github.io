@@ -826,3 +826,42 @@ button.qa-stat:hover { background: rgba(99,102,241,.30); }
 .ove-background-demo { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 4px 7px; background: #101623; border-radius: 6px; margin: 3px 0; }
 .ove-background-demo > span { color: #c0cade; font-size: .75rem; }
 .ove-background-demo > output { white-space: pre-line; unicode-bidi: plaintext; overflow-wrap: anywhere; font-size: .84rem; padding: 2px 6px; }
+
+/* Advanced editing stays behind existing tools and an optional selection mode. */
+.group-bar { display:flex; flex-wrap:wrap; gap:.35rem; padding:.55rem .7rem; align-items:center; background:var(--bg-elevated, #202337); }
+.group-bar[hidden], #ovePlayheadTimes[hidden], .group-preview[hidden] { display:none; }
+.group-bar > span { flex-basis:100%; }
+.group-preview { display:grid; gap:.35rem; padding:.3rem; max-height: min(38vh, 355px); overflow:auto; }
+.group-preview label, .group-preview article { display:flex; gap:.55rem; align-items:flex-start; padding:.45rem; border-radius:.4rem; background:rgba(125,134,180,.12); }
+.group-preview span { overflow-wrap:anywhere; white-space:pre-wrap; }
+.group-preview .before-after { display:grid; grid-template-columns: 1fr 1fr; gap:.5rem; flex:1; }
+.group-form { display:grid; gap:.6rem; }
+.group-form label { display:grid; gap:.2rem; min-width:0; }
+.group-form .form-grid-2 > * { min-width:0; }
+.group-form label.toggle-card { display:flex; }
+.group-form input { min-width:0; }
+#versionsBox > summary { cursor:pointer; font-weight:650; }
+#versionName { flex:1; min-width:10rem; }
+.group-form [hidden] { display:none !important; }
+
+#utilityModal .modal-box { max-width: 440px; }
+#utilityModal .modal-box:has(.group-form) { max-width: min(700px, 100%); }
+.group-form .form-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.group-form .form-grid-2 > .btn { grid-column: 1 / -1; justify-self:start; }
+.group-form .group-preview label { display:flex; }
+.group-preview .before-after > span { display:flex; flex-direction:column; gap:.2rem; }
+.group-preview .before-after small { color:var(--muted, #abb3cc); }
+#cloudBox > summary { cursor:pointer; font-weight:650; }
+#cloudBox [hidden] { display:none !important; }
+#cloudSetupHint a { color: #bcb6ff; text-decoration: underline; }
+@media (max-width: 550px) {
+  .group-form .form-grid-2 { grid-template-columns:minmax(0, 1fr); }
+  .group-preview .before-after { grid-template-columns: minmax(0, 1fr); }
+  #settingsModal .full-backup-box { padding-inline:.55rem; }
+}
+
+#utilityModal .modal-body:has(.group-form) { overflow-x:hidden; }
+.group-form .btn { white-space:normal; max-width:100%; overflow-wrap:anywhere; }
+#cloudRemotePreview { border:1px solid var(--border); border-radius:.55rem; display:grid; gap:.4rem; padding:.6rem; }
+#cloudRemotePreview h5 { margin:0; font-size:.95rem; }
+#cloudRemoteDiff .before-after { min-width:0; }

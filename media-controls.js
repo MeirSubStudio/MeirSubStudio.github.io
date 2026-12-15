@@ -356,6 +356,19 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference, shouldAu
     },
     adjustVolume: (delta) => { if (canSetVolume) setVolume(volume + delta); },
     resetSound: () => { muted = false; restoreVolume = 1; setVolume(1); },
+    restoreSound: (prefs) => {
+      if (Number.isFinite(prefs.volume)) volume = prefs.volume;
+      if (Number.isFinite(prefs.restoreVolume)) restoreVolume = prefs.restoreVolume;
+      if (typeof prefs.muted === 'boolean') muted = prefs.muted;
+      applySound(true);
+    },
+    restoreTrackPreferences: (prefs) => {
+      wantedAudio = prefs?.audio || null;
+      wantedSubtitle = prefs?.subtitle || null;
+      if (wantedAudio === 'original' && selection !== 'original') { select.value = 'original'; select.onchange?.(); }
+      else restoreOrPreferAudio();
+      paint();
+    },
     preferences: () => ({ audio: wantedAudio, subtitle: wantedSubtitle || (subSelect.value ? trackKey(subs()[Number(subSelect.value)]) : null) }),
     reset(nextFile, preferences = {}, autoImport = true) {
       fileCtrl?.abort(); audioCtrl?.abort(); subCtrl?.abort();

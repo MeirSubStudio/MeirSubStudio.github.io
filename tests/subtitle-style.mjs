@@ -39,3 +39,11 @@ const legacy = exportAssDocument(ssaDoc, ssaDoc.cues, style, { typography: 'cust
 assert.match(legacy, /^Style: SubStudio_Custom,Rubik,27\.52,3266303,3266303,16735252,16735252,-1,-1,1,2\.13,0,6,0,5,12,0,1$/m);
 assert.match(legacy, /SubStudio_Custom,Legacy,0,0,0,,\{\\u1\}Caption/);
 console.log('PASS custom ASS and SSA style, source and effect preservation, preview parity, clamping, compatibility exports');
+
+// Lower opening/ending lyrics follow the custom style with their karaoke timing intact;
+// upper subtitles are never restyled.
+const opSource = `[Script Info]\nScriptType: v4.00+\nPlayResX: 960\nPlayResY: 408\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Liberation Sans,33,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,20,20,20,1\n\n[Events]\nFormat: Layer, Start, End, Style, Actor, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.00,Default,HebLyric,0,0,0,,{\\k50}אני יכולה להגיע\nDialogue: 0,0:00:01.00,0:00:03.00,Default,TopRomaji,0,0,0,,{\\an8\\k50}kimi no kokoro\n`;
+const opCustom = exportAssDocument(parseAssDocument(opSource), parseAssDocument(opSource).cues, style, { typography: 'custom' });
+assert.match(opCustom, /^Dialogue: [^\r\n]*SubStudio_Custom,HebLyric,0,0,0,,\{\\k50\}אני יכולה להגיע$/m);
+assert.ok(opCustom.includes('Dialogue: 0,0:00:01.00,0:00:03.00,Default,TopRomaji,0,0,0,,{\\an8\\k50}kimi no kokoro'), 'upper karaoke line is byte-preserved');
+console.log('PASS lower song lyrics take the custom style, upper karaoke stays untouched');
