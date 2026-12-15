@@ -105,7 +105,16 @@ export async function probeMediaTracks(file, signal) {
   }, signal);
 }
 
-export async function prepareAudioPreview(file, audioIndex, onProgress, signal) {
+const AUDIO_PREVIEW_MAX_BYTES = 384 * 1024 * 1024;
+const AUDIO_FLAC_LAYOUTS = new Set(['mono','stereo','2.1','3.0','3.0(back)','quad','quad(side)','4.0','4.1','5.0','5.0(side)','5.1','5.1(side)','6.1','7.1']);
+const AUDIO_CONTAINER = Object.freeze({
+  aac:{ext:'m4a', mime:'audio/mp4; codecs="mp4a.40.2"',options:['-movflags','+faststart']},
+  opus:{ext:'opus',mime:'audio/ogg; codecs="opus"',options:[]},
+  vorbis:{ext:'ogg',mime:'audio/ogg; codecs="vorbis"',options:[]},
+  mp3:{ext:'mp3',mime:'audio/mpeg',options:[]},
+  flac:{ext:'flac',mime:'audio/flac',options:[]}
+});
+export async function prepareAudioPreview(file, audioIndex, onProgress, signal, supports = () => true) {
   if (!Number.isSafeInteger(audioIndex) || audioIndex < 0) throw new Error("רצועת שמע לא תקינה.");
   return withMediaFile(file, onProgress, async (ff, input) => {
     const meta = await readProbe(ff, input);
@@ -113,17 +122,44 @@ export async function prepareAudioPreview(file, audioIndex, onProgress, signal) 
     if (!target) throw new Error("רצועת השמע לא נמצאה בקובץ.");
     const duration = Number(meta.format?.duration);
     if (!Number.isFinite(duration) || duration <= 0 || duration > PREVIEW_MAX_DURATION) {
-      throw new Error("לא ניתן להכין תצוגת שמע לקובץ שאורכו אינו ידוע או עולה על 5 שעות. אפשר לבחור רצועה ב-VLC.");
+      throw new Error("חילוץ רצועת שמע בדפדפן דורש אורך ידוע של עד 5 שעות. אפשר לבחור רצועה ב-VLC.");
     }
-    // Preserve the video time origin. Fill initial silence and absorb small timestamp gaps.
-    // Encode preview audio only, never copy the full video into WASM memory.
-    await execChecked(ff, ["-copyts", "-start_at_zero", "-i", input, "-map", `0:a:${audioIndex}`,
-      "-vn", "-sn", "-dn", "-af", "aresample=async=1000:first_pts=0", "-ac", "2", "-ar", "48000",
-      "-c:a", "aac", "-b:a", "96k", "-t", String(duration + 1), "-movflags", "+faststart", "/preview.m4a"],
-      "לא ניתן להכין שמע לרצועה שנבחרה. ייתכן שהקודק לא נתמך או שהעיבוד התארך.", 300000);
-    const bytes = await ff.readFile("/preview.m4a");
-    if (!bytes.byteLength) throw new Error("רצועת השמע שנבחרה ריקה.");
-    return new Blob([bytes], { type: "audio/mp4" });
+    const channels = Number(target.channels), sampleRate = Number(target.sample_rate);
+    const formatStart = Number(meta.format.start_time), audioStart = Number(target.start_time);
+    const common = ["-copyts","-start_at_zero","-i",input,"-map",`0:a:${audioIndex}`,"-vn","-sn","-dn","-t",String(duration + 1),"-fs",String(AUDIO_PREVIEW_MAX_BYTES)];
+    const copied = AUDIO_CONTAINER[target.codec_name];
+    const releaseBytes = async (dest,mime,mode) => {
+      const bytes = await ff.readFile(dest);
+      if (!bytes.byteLength || bytes.byteLength >= AUDIO_PREVIEW_MAX_BYTES - 1024 * 1024) throw new Error("רצועת השמע גדולה מדי לניגון חלופי מלא בדפדפן. אפשר לפתוח את הווידאו ב־VLC.");
+      return {blob:new Blob([bytes],{type:mime}),mode,sampleRate,channels,codec:target.codec_name};
+    };
+    // If the browser can decode this format and its presentation start matches
+    // the container, changing only the container preserves the compressed stream.
+    if (copied && supports(copied.mime) && Number.isFinite(audioStart) && Number.isFinite(formatStart) && Math.abs(audioStart - formatStart) <= .002) {
+      const out = `/preview-copy.${copied.ext}`;
+      try {
+        await execChecked(ff,[...common,"-c:a","copy",...copied.options,out],"לא ניתן להעתיק את רצועת השמע למכל נתמך.",180000);
+        return await releaseBytes(out,copied.mime,'copy');
+      } catch {
+        signal?.throwIfAborted();
+        await ff.deleteFile(out).catch(() => {});
+      }
+    }
+    if (!supports('audio/flac') || !Number.isInteger(channels) || channels < 1 || channels > 8 ||
+        !Number.isInteger(sampleRate) || sampleRate < 1 || sampleRate > 655350 ||
+        (channels > 2 && !AUDIO_FLAC_LAYOUTS.has(target.channel_layout))) {
+      throw new Error("הרצועה לא נתמכת בהשמעה המקורית או כ־FLAC בלי שינוי במספר הערוצים. אפשר לבחור אותה ב־VLC.");
+    }
+    const bits = Number(target.bits_per_raw_sample || target.bits_per_sample);
+    // FLAC keeps sample rate and supported channel layout. It has a maximum
+    // 24-bit exact PCM path in this engine; prefer 16-bit only for known 16-bit sources.
+    // Resampling is used only to pad/trim timestamp gaps, never to force 48 kHz.
+    const format = bits > 0 && bits <= 16 ? 's16' : 's32';
+    const out = '/preview.flac';
+    await execChecked(ff,[...common,"-af","aresample=async=1:first_pts=0","-c:a","flac","-sample_fmt",format,"-compression_level","3",out],
+      "לא ניתן להכין רצועת שמע מקומית באיכות מתאימה. ייתכן שהקודק לא נתמך או שהעיבוד התארך.",300000);
+    if (signal?.aborted) signal.throwIfAborted();
+    return releaseBytes(out,'audio/flac','flac');
   }, signal);
 }
 

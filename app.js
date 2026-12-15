@@ -2,11 +2,11 @@ import {
   uid, parseTimeToSec, formatSrtTime, formatShortClock,
   readSubtitleFileSmart, parseSubtitleText, createEmptyCue,
   fixHebrewTypography, smartWrapHebrew,
-  exportToSrt, exportToAss, exportToVtt, customSubtitleStyle, usesCustomSubtitleStyle, canEditCueAppearance, manualCuePosition, originalCuePosition, assPositionResolution, manualCueBackground,
+  exportToSrt, exportToAss, exportToVtt, customSubtitleStyle, REQUESTED_SUBTITLE_FONT, DEFAULT_SUBTITLE_SIZE, defaultLyricAssSize, findLowerAssLyrics, usesCustomSubtitleStyle, canEditCueAppearance, manualCuePosition, originalCuePosition, assPositionResolution, manualCueBackground,
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit, countSubtitleChars,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, QA_LINE_LIMIT, QA_MIN_DURATION, QA_MAX_DURATION, QA_MAX_AUTO_OVERLAP, qaLineWrap
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.30";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.31";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -45,7 +45,7 @@ const $ = (id) => document.getElementById(id);
 
 // Meir's preferred appearance, shared by fresh sessions and the explicit reset.
 const DEFAULT_SUBTITLE_STYLE = Object.freeze({
-  fontFamily: "Heebo", previewFontFamily: "Narkisim", fontSize: 37,
+  fontFamily: "Heebo", previewFontFamily: REQUESTED_SUBTITLE_FONT, fontSize: DEFAULT_SUBTITLE_SIZE,
   color: "#ffffff", outlineColor: "#000000", bgBox: false,
   bold: true, italic: false, underline: false, align: 2,
   outline: 4, shadow: 1.5, marginL: 60, marginR: 60, marginV: 55
@@ -635,19 +635,17 @@ function fontActuallyAvailable(family) {
   } catch { return false; }
 }
 function narkisimReady() {
-  return previewFonts.some((bytes) => /narkisim/i.test(sniffFontFamily(bytes))) || fontActuallyAvailable("Narkisim");
+  return previewFonts.some((bytes) => /narkisim/i.test(sniffFontFamily(bytes)));
 }
 function syncFontAvailability() {
   const el = $("assFontAvailability");
   if (!el) return;
-  const mode = selectedAssTypography();
-  if (mode !== "april" && mode !== "may") { el.hidden = true; el.textContent = ""; return; }
   el.hidden = false;
   const ready = narkisimReady();
   el.dataset.state = ready ? "ok" : "warn";
   el.textContent = ready
-    ? "Narkisim זמין: תצוגת הכתוביות בגופן ובמשקל של התבנית, גם במסך מלא."
-    : "Narkisim אינו זמין בדפדפן הזה: הכתוביות מוצגות בגופן חלופי, בחלון ובמסך מלא. לצפייה בגופן התבנית, לחץ ״השתמש ב-Narkisim שמותקן במחשב״, או טען קובץ גופן מקורי שברשותך. הייצוא רושם את שם הגופן בלבד.";
+    ? "קובץ Narkisim נטען לנגן. אם תו מסוים לא קיים בגופן, הדפדפן ישתמש בגופן חלופי לתו הזה."
+    : "Narkisim לא נטען למנוע הכתוביות. כדי לראות אותו בנגן, לחץ ״השתמש ב-Narkisim שמותקן במחשב״ או טען קובץ גופן שברשותך. עד אז הנגן עשוי להשתמש בגופן חלופי. ייצוא ASS רושם את שם הגופן; הוא אינו מצרף את הקובץ.";
 }
 let fontFallbackWarned = false;
 function maybeWarnFontFallback(templateActive) {
@@ -701,11 +699,12 @@ function updateAssPreview() {
   previewSource = state.assDoc;
   const mode = selectedAssTypography();
   if (state.cues.length && state.videoFile && video.videoWidth && (state.assDoc || mode !== "source" || state.cues.some((c) => c.position || c.background))) {
+    maybeWarnFontFallback(true);
     assCueIds = state.cues.map((cue) => cue.id);
     const previewIds = new Map(state.cues.map((cue, index) => [cue, index + 1]));
     assContent = state.assDoc
-      ? exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, cleanRomaji: $("expCleanRomaji").checked, previewIds })
-      : exportToAss(state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, previewIds });
+      ? exportAssDocument(state.assDoc, state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, cleanRomaji: $("expCleanRomaji").checked, previewIds, requestedTypography:true })
+      : exportToAss(state.cues, state.globalStyle, { fixRtlMarks: true, typography: mode, previewIds, requestedTypography:true });
   } else { assContent = null; assCueIds = []; }
   assReady = assPreview.update(assContent, previewFonts, state.subVisible && !state.editingCueId, newDocument, assCueIds);
 }
@@ -738,7 +737,7 @@ function renderActiveSubtitleOnVideo(tick = false) {
         ? "הכתוביות מוסתרות. הדלק אותן בנגן כדי לראות את העיצוב."
         : !active.length ? "אין כתובית ברגע הזה. עבור לקטע עם דיאלוג כדי לראות את העיצוב."
         : active.every((cue) => !usesCustomSubtitleStyle(cue, state.assDoc?.playResY, isPreservedRomaji(cue, { scriptHeight: state.assDoc?.playResY })))
-          ? "הכתובית שמוצגת עכשיו שומרת על עיצוב המקור (למשל כתובית עליונה, מיקום מיוחד או אפקט). בדיאלוג רגיל תראה את השינויים."
+          ? "מיקום ואפקטים מיוחדים נשמרים. צבעי ASS נשמרים, והכתוביות משתמשות ב־Narkisim. שירי פתיחה וסיום תחתונים משתמשים בגודל ברירת המחדל."
           : "";
       const hint = $("subtitleStylePreviewStatus");
       hint.textContent = message;
@@ -761,10 +760,11 @@ function renderActiveSubtitleOnVideo(tick = false) {
     const height = overlay.clientHeight || video.clientHeight || 450;
     const custom = mode === "custom" ? customSubtitleStyle(gs, height, width) : null;
     const preserved = custom && state.assDoc ? findPreservedRomaji(state.cues, { scriptHeight: state.assDoc.playResY }) : null;
+    const lowerLyrics = state.assDoc ? findLowerAssLyrics(state.cues,state.assDoc.playResY) : new Set();
     for (const cue of active) {
       const st = cue.style || {};
       // יישור 2 הוא ברירת המחדל: שורה שלא הוגדר לה מיקום מפורש עוקבת אחרי היישור הגלובלי
-      const customCue = custom && usesCustomSubtitleStyle(cue, state.assDoc?.playResY, preserved?.has(cue));
+      const customCue = custom && !lowerLyrics.has(cue) && usesCustomSubtitleStyle(cue, state.assDoc?.playResY, preserved?.has(cue));
       const styleEdited = (key) => !cue.ass || st[key] !== cue.ass.style?.[key];
       const explicitAlign = Number(st.align) && Number(st.align) !== 2 && (!customCue || styleEdited("align")) ? Number(st.align) : 0;
       const manualPos = canEditCueAppearance(cue) && manualCuePosition(cue);
@@ -810,33 +810,31 @@ function renderActiveSubtitleOnVideo(tick = false) {
       const assStyle = cue.ass?.fields?.[cue.ass.columns.findIndex((k) => k.toLowerCase() === "style")];
       const template = (mode === "may" || mode === "april") && !(cue.ass && cue.text === cue.ass.plain &&
         /^\s*fx\s*$/i.test(cue.ass.fields[cue.ass.columns.findIndex((k) => k.toLowerCase() === "effect")] || ""));
-      const previewFont = !isPreservedRomaji(cue, {scriptHeight: state.assDoc?.playResY}) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(paragraph) && !(cue.ass && cue.text === cue.ass.plain && /\\(?:k[oft]?\d|p[1-9])/i.test(cue.ass.raw || "")) ? (mode === "custom" ? selectedPlaybackFont() : "") : "";
-      node.style.fontFamily = `"${String(previewFont || (template ? "Narkisim" : st.fontFamily || gs.fontFamily || "Heebo")).replace(/["\\]/g, "")}", sans-serif`;
-      maybeWarnFontFallback(template && (!previewFont || previewFont === "Narkisim"));
+      node.style.fontFamily = '"Narkisim", sans-serif';
       const designHeight = state.assDoc?.playResY || 1080;
       const displayedHeight = overlay.clientHeight || video.clientHeight || 450;
       node.style.fontSize = `${template ? Math.max(12, Math.round((isSpokenAssStyle(assStyle) ? 66 : mode === "april" ? st.fontSize || 75 : 75) * displayedHeight / designHeight)) : cue.ass && !template && st.fontSize ? Math.max(12, Math.round(st.fontSize * displayedHeight / designHeight)) : Number(gs.fontSize) || 28}px`;
-      node.style.color = st.color || gs.color || "#ffffff";
+      node.style.color = st.color || (cue.ass ? "#ffffff" : gs.color) || "#ffffff";
+      if (lowerLyrics.has(cue)) node.style.fontSize = `${Math.max(1,defaultLyricAssSize(displayedHeight))}px`;
       node.style.fontWeight = (template || st.bold || gs.bold) ? "800" : "600";
       node.style.fontStyle = (st.italic || gs.italic) ? "italic" : "normal";
       node.style.textDecoration = (st.underline || gs.underline) ? "underline" : "none";
       node.style.transform = st.rotate ? `rotate(${-Number(st.rotate)}deg)` : "";
-      const outline = st.outlineColor || gs.outlineColor || "#000000";
+      const outline = st.outlineColor || (cue.ass ? "#000000" : gs.outlineColor) || "#000000";
       node.style.textShadow = `0 2px 6px ${outline}, -1.5px -1.5px 0 ${outline}, 1.5px -1.5px 0 ${outline}, -1.5px 1.5px 0 ${outline}, 1.5px 1.5px 0 ${outline}`;
       if (customCue) {
-        node.style.fontFamily = `"${custom.font}", sans-serif`;
         node.style.fontSize = `${Math.max(1, custom.size * .92)}px`;
-        node.style.color = styleEdited("color") && st.color ? st.color : custom.color;
+        node.style.color = cue.ass ? st.color || "#ffffff" : styleEdited("color") && st.color ? st.color : custom.color;
         node.style.fontWeight = (styleEdited("bold") && st.bold || custom.bold) ? "700" : "400";
         node.style.fontStyle = (styleEdited("italic") && st.italic || custom.italic) ? "italic" : "normal";
         node.style.textDecoration = (styleEdited("underline") && st.underline || custom.underline) ? "underline" : "none";
         node.style.textShadow = custom.shadow ? `${custom.shadow}px ${custom.shadow}px 0 #0008` : "none";
         if (custom.boxed) {
-          node.style.background = `${custom.outlineColor}99`;
+          node.style.background = `${cue.ass ? outline : custom.outlineColor}99`;
           node.style.borderRadius = "0";
           node.style.padding = `${custom.outline}px`;
         } else {
-          node.style.webkitTextStroke = `${custom.outline * 2}px ${custom.outlineColor}`;
+          node.style.webkitTextStroke = `${custom.outline * 2}px ${cue.ass ? outline : custom.outlineColor}`;
           node.style.paintOrder = "stroke fill";
         }
       }
@@ -849,7 +847,7 @@ function renderActiveSubtitleOnVideo(tick = false) {
           node.style.borderRadius = '0';
           node.style.padding = `${Math.max(2, height / 170)}px`;
         } else if (customCue && custom.boxed) {
-          node.style.webkitTextStroke = `${custom.outline * 2}px ${custom.outlineColor}`;
+          node.style.webkitTextStroke = `${custom.outline * 2}px ${cue.ass ? outline : custom.outlineColor}`;
           node.style.paintOrder = 'stroke fill';
           node.style.padding = '';
         }
@@ -3029,7 +3027,7 @@ function renderExportModalState() {
 function getMainSubExportPayload(ext) {
   const rtl = $("expFixRtlMarks")?.checked !== false;
   if (ext === "ass") {
-    const options = { fixRtlMarks: rtl, typography: selectedAssTypography(), cleanRomaji: $("expCleanRomaji").checked, legacyRtl: $("expAssLegacyRtl").checked };
+    const options = { fixRtlMarks: rtl, typography: selectedAssTypography(), cleanRomaji: $("expCleanRomaji").checked, legacyRtl: $("expAssLegacyRtl").checked, requestedTypography:true };
     return state.assDoc ? exportAssDocument(state.assDoc, state.cues, state.globalStyle, options) : exportToAss(state.cues, state.globalStyle, options);
   }
   if (ext === "vtt") return exportToVtt(state.cues, { fixRtlMarks: rtl });
@@ -5088,6 +5086,16 @@ function bindEvents() {
     };
     // Keep the two backups as independent destinations. Explicitly stop one before connecting the other.
     firebaseSync = bindFirebaseUi({providers:AI_CLOUD_PROVIDERS, canConnect:() => !cloudSync?.active(), canReplace,
+      applySharedDefaults(preset) {
+        if (!canReplace()) return false;
+        profile.value = preset.assPreset;
+        profile.onchange();
+        $('aiBatchSize').value = String(preset.batchSize);
+        state.autoFollow = preset.autoFollow;
+        $('btnDrawerAutoFollow').classList.toggle('active-soft',state.autoFollow);
+        persistAutosave(false);
+        return true;
+      },
       capture:async () => captureFirebase(buildSessionSnapshot(),{...preferences(),player:mediaControls.soundPreferences(),export:exportOptions()}, AI_CLOUD_PROVIDERS,
         await listProjectArchives(), localAssFonts, knownSecrets()),
       apply:async (data, current) => {
@@ -5098,7 +5106,7 @@ function bindEvents() {
         const {ai,ass} = prefs;
         const safeAi = Object.fromEntries(['provider','autoFallback','rankedMode','modelOrder','localLast',...AI_CLOUD_PROVIDERS.map(p => `${p}Model`)].map(k => [k,ai[k]]));
         const recovery = JSON.stringify(buildFullBackup({project:projectBackupObject(buildSessionSnapshot()),
-          archives, settings:{ai:safeAi,ass,player:mediaControls.soundPreferences(),export:exportOptions(),playbackRate:prefs.playbackRate}, previewFontsBase64:encodeBackupFonts(localAssFonts).data, sealedKeys:null, appVersion:'1.8.30'}));
+          archives, settings:{ai:safeAi,ass,player:mediaControls.soundPreferences(),export:exportOptions(),playbackRate:prefs.playbackRate}, previewFontsBase64:encodeBackupFonts(localAssFonts).data, sealedKeys:null, appVersion:'1.8.31'}));
         assertNoPlainSecrets(recovery, knownSecrets());
         if (archives.length > 60 || new Blob([recovery]).size > SITE_BACKUP_LIMIT) throw new Error('עותק הבטיחות המקומי גדול מדי. לא בוצע שחזור.');
         clearTimeout(saveTimer);
@@ -5155,7 +5163,7 @@ function bindEvents() {
         .map((row) => ({ id: row.id, kind: row.kind, name: row.name || "", cueCount: row.cueCount || 0, updatedAt: row.updatedAt || "", snapshot: projectBackupObject(row.snapshot) }));
       if (archives.length > 60) throw new BackupError("יש יותר מ-60 פריטים בארכיון ובגרסאות בשם. אפשר לייצא את הפרויקט הפתוח בנפרד; דבר לא נמחק.");
       const backup = buildFullBackup({ project: projectBackupObject(buildSessionSnapshot()), settings: { ai, ass: { typography, legacyRtl }, player, export:exportOptions(), playbackRate:Number($("playbackRateSel").value) || 1 },
-        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.30" });
+        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.31" });
       const textOut = JSON.stringify(backup);
       assertNoPlainSecrets(textOut, Object.values(keys).flat());
       if (textOut.length > SITE_BACKUP_LIMIT) throw new BackupError("הגיבוי גדול מהמגבלה (192 MB). ייצא את הפרויקט והארכיון בנפרד.");

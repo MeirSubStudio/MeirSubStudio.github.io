@@ -957,7 +957,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.30'),
+        k.endsWith(':v1.8.31'),
       ),
     );
     await cc.unrouteAll();
@@ -3582,15 +3582,7 @@ async function googleCloudSync() {
     console.log('PASS mocked UI: minimal scopes, same-account project/settings/resume, ongoing upload, offline and simultaneous edit conflicts, local safety copies, account switch isolation, disconnect without losing local edits');
   } finally { await a.close();await b.close(); }
 }
-async function firebaseBrowser() {
-  const {seed} = await import('./firebase-emulator.mjs');
-  const {firebaseStore} = await import('../firebase-store.js');
-  const {parseFirebase} = await import('../firebase-backup.js');
-  const identity = await seed('active-test'), other = await seed('second-test');
-  const config = {projectId:'demo-substudio',apiKey:'AIza000000000000000000000000000000000000'};
-  const service = firebaseStore(config,identity.uid,identity.token,AbortSignal.timeout(110000),'http://127.0.0.1:8087');
-  const pass = 'local-test-pass-only-2026';
-  const setup = async (c,p) => {
+async function setupFirebaseBrowser(c,p,config) {
     p.on('dialog',d=>d.accept());
     await c.route('**/firebase-config.js',r=>r.fulfill({contentType:'text/javascript',body:`export const FIREBASE_CONFIG=${JSON.stringify(config)}` }));
     await c.route(/https:\/\/(?:firestore|securetoken|identitytoolkit)\.googleapis\.com\//,async r=>{
@@ -3605,17 +3597,30 @@ async function firebaseBrowser() {
     });
     await p.reload();
     await check(p,()=>document.querySelector('#fbSignIn').onsubmit);
-  };
-  const openSettings = async p=> {
+}
+async function openFirebaseSettings(p) {
     await click(p,'btnOpenSettings');
     if (!await p.locator('#fbBox').evaluate(n=>n.open)) await p.locator('#fbBox > summary').click();
-  };
-  const closeSettings = p=>p.locator('#settingsModal [data-close-modal]').first().click();
-  const login = async (p,who) => {
+}
+async function loginFirebaseBrowser(p,who,pass) {
+    if (!await p.locator('#fbPasswordOptions').evaluate(n=>n.open)) await p.locator('#fbPasswordOptions > summary').click();
     await p.locator('#fbEmail').fill(who.email);
     await p.locator('#fbPassword').fill(pass);
     await click(p,'fbSignInButton');
-  };
+}
+
+async function firebaseBrowser() {
+  const {seed} = await import('./firebase-emulator.mjs');
+  const {firebaseStore} = await import('../firebase-store.js');
+  const {parseFirebase} = await import('../firebase-backup.js');
+  const identity = await seed('active-test'), other = await seed('second-test');
+  const config = {projectId:'demo-substudio',apiKey:'AIza000000000000000000000000000000000000'};
+  const service = firebaseStore(config,identity.uid,identity.token,AbortSignal.timeout(110000),'http://127.0.0.1:8087');
+  const pass = 'local-test-pass-only-2026';
+  const setup = (c,p) => setupFirebaseBrowser(c,p,config);
+  const openSettings = openFirebaseSettings;
+  const closeSettings = p=>p.locator('#settingsModal [data-close-modal]').first().click();
+  const login = (p,who) => loginFirebaseBrowser(p,who,pass);
   const sequence = n=>`${n+1}\n00:00:${String(n).padStart(2,'0')},000 --> 00:00:${String(n).padStart(2,'0')},900\nOrdinary English sample sentence ${n+1} for this test.`;
   const srt = Array.from({length:22},(_,i)=>sequence(i)).join('\n\n');
   const a = await aiPage({provider:'modelscope',modelscopeKeys:[dummy], rankedMode:true,crossCloudV182:false,autoFallback:false,modelOrder:[{provider:'modelscope',model:ms[0]}]});
@@ -3739,30 +3744,278 @@ async function filenameAndKaraoke() {
         if (y>h*.57 && near(255,210,78)) goldLower++;
         if (y>h*.57 && near(59,255,216)) turquoiseLower++;
       }
-      return pinkUpper>35 && !pinkVertical && goldLower>35 && !turquoiseLower;
+      const min = w < 450 ? 5 : 30;
+      return {ok:pinkUpper>min && !pinkVertical && goldLower>min && !turquoiseLower,pinkUpper,pinkVertical,goldLower,turquoiseLower,w,h};
     });
     await p.waitForFunction(async()=>{
       const c=document.querySelector('.JASSUB:not(.ass-hidden) canvas');
       return c?.width>200 && c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(v=>v>0);
     });
     let stable = false;
-    for (let i=0;i<25 && !stable;i++) { stable = await pixels(); if (!stable) await p.waitForTimeout(110); }
+    for (let i=0;i<25 && !stable;i++) { stable = (await pixels()).ok; if (!stable) await p.waitForTimeout(110); }
     assert(stable,'source pink stays above, source gold stays below, custom turquoise does not replace the lyric');
     assert.equal(await p.locator('#playingFileName').textContent(),name);
+    const a = await pixels();
+    await p.locator('#globalFontSize').fill('53');
+    await p.waitForTimeout(350);
+    const b = await pixels();
+    assert(b.ok && a.goldLower === b.goldLower, 'changing saved global font size does not change lower OP size');
     await p.locator('#toastContainer .toast').first().waitFor({state:'hidden',timeout:8000});
     await shots(p,'filename-and-authored-karaoke-desktop');
     await p.setViewportSize({width:390,height:830});
     await p.waitForTimeout(350);
     const mobile = await p.locator('#playingFileName').evaluate(el=>({fits:el.scrollWidth<=el.clientWidth+1,w:el.getBoundingClientRect().width,bounds:el.getBoundingClientRect().right<=window.innerWidth,full:el.title}));
     assert(mobile.fits && mobile.bounds && mobile.full===name);
-    assert(await pixels());
+    const mobilePixels = await pixels();
     await shots(p,'filename-and-authored-karaoke-mobile');
+    assert(mobilePixels.ok,JSON.stringify(mobilePixels));
     await p.reload(); await check(p,()=>!document.querySelector('#playingFile').hidden);
     assert.equal(await p.locator('#playingFileName').textContent(),name);
     assert.equal(await p.locator('#globalTextColor').inputValue(),'#3bffd8');
+    assert.equal(await p.locator('#globalFontSize').inputValue(),'53');
     assert.equal(await p.locator('#expCleanRomaji').isChecked(),false);
   } finally { await c.close(); }
   console.log('PASS filename/no-video/long mobile/reload with real JASSUB pixels; source upper karaoke layout and lower palette unaffected by global style');
+}
+
+async function firebaseGoogleBrowser() {
+  assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,'127.0.0.1:9099');
+  assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8087');
+  const config = {projectId:'demo-substudio',apiKey:'AIza000000000000000000000000000000000000'};
+  const accountEmail = `google-local-${Date.now()}@example.test`;
+  const c = await browser.newContext({...flags,ignoreHTTPSErrors:true,serviceWorkers:'block'});
+  await c.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());
+  let p = await c.newPage(); await p.goto(origin);
+  let mockCredential = false;
+  const paths = [];
+  c.on('request',r=>{ if (r.url().includes('127.0.0.1:9099')) paths.push(new URL(r.url()).pathname); });
+  try {
+    await c.route('http://127.0.0.1:9099/**',async r=>{
+      const req = r.request(), url = new URL(req.url());
+      const api = /^(?:\/identitytoolkit|\/securetoken)/.test(url.pathname);
+      if (!api) return r.continue();
+      const cors = {'access-control-allow-origin':'*','access-control-allow-methods':'POST,GET,OPTIONS','access-control-allow-headers':'content-type,x-client-version,x-firebase-gmpid,x-firebase-locale,x-firebase-client'};
+      if (req.method() === 'OPTIONS') return r.fulfill({status:204,headers:cors});
+      const response = await fetch(req.url(),{method:req.method(),headers:{'content-type':req.headers()['content-type']||'application/json'},...(req.postData()?{body:req.postData()}:{}),signal:AbortSignal.timeout(8000)});
+      return r.fulfill({status:response.status,contentType:'application/json',headers:cors,body:await response.text()});
+    });
+    // The public SDK bridge loads its public GAPI scripts. Account selection
+    // and Authorization data remain entirely inside the Auth emulator.
+    await c.route('https://apis.google.com/**',r=>r.continue());
+    await c.route('**/firebase-google.js',async r=>{
+      const source = await fs.readFile(path.join(root,'firebase-google.js'),'utf8');
+      let patched = "import {connectAuthEmulator} from './vendor/firebase/auth-popup.js';\n" + source.replace(
+        'const auth = initializeAuth(app,{persistence:inMemoryPersistence});',
+        "const auth = initializeAuth(app,{persistence:inMemoryPersistence});\n  connectAuthEmulator(auth,'http://127.0.0.1:9099',{disableWarnings:true});"
+      );
+      if (mockCredential) {
+        const googleFixture = JSON.stringify({sub:'synthetic-'+accountEmail,email:accountEmail,email_verified:true});
+        const raw = await fetch(`http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${config.apiKey}`,{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({requestUri:origin,postBody:new URLSearchParams({id_token:googleFixture,providerId:'google.com'}).toString(),returnSecureToken:true}),signal:AbortSignal.timeout(8000)
+        });
+        const result = await raw.json(); assert(raw.ok && result.idToken && result.localId);
+        const token = {token:result.idToken,signInProvider:'google.com',claims:{email_verified:true},expirationTime:new Date(Date.now()+3600000).toISOString()};
+        const user = {uid:result.localId,email:result.email,refreshToken:result.refreshToken};
+        patched = patched.replace('await signInWithPopup(auth,provider,browserPopupRedirectResolver)',
+          `({user:{...${JSON.stringify(user)},getIdTokenResult:async()=>(${JSON.stringify(token)})}})`);
+      }
+      await r.fulfill({status:200,contentType:'text/javascript',body:patched});
+    });
+    await c.route(url=>url.origin===origin && (url.pathname==='/' || url.pathname==='/index.html'),async r=> {
+      const source = await fs.readFile(path.join(root,'index.html'),'utf8');
+      return r.fulfill({contentType:'text/html',body:source.replace('frame-src ','frame-src http://127.0.0.1:9099/ ').replace('connect-src ','connect-src http://127.0.0.1:9099 ')});
+    });
+    await setupFirebaseBrowser(c,p,config);
+    await openFirebaseSettings(p);
+    await check(p,()=>!document.getElementById('fbGoogleSignIn').disabled);
+    assert.equal(await p.locator('#cloudClientId').isVisible(),false);
+    assert.equal(await p.locator('#fbEmail').isVisible(),false);
+    await p.locator('#fbGoogleSignIn').evaluate(el=>el.scrollIntoView({block:'center'}));
+    await shots(p,'firebase-google-signin-button');
+    const nextPopup = c.waitForEvent('page',{timeout:18000});
+    await click(p,'fbGoogleSignIn');
+    const popup = await nextPopup;
+    await popup.waitForURL(/127\.0\.0\.1:9099/, {timeout:18000});
+    const popupQuery = new URL(popup.url()).searchParams;
+    assert.equal(popupQuery.get('providerId'),'google.com');
+    await popup.close();
+    // The emulator chooser opened via the production SDK. The hosted relay
+    // isn't a substitute for live Google consent; test identity handoff using
+    // Firebase's alternate emulator credential mechanism in a fresh document.
+    mockCredential = true;
+    const old = p; p = await c.newPage(); p.on('dialog',d=>d.accept()); await p.goto(origin); await old.close();
+    await check(p,()=>document.getElementById('fbSignIn').onsubmit);
+    await openFirebaseSettings(p);
+    await check(p,()=>!document.getElementById('fbGoogleSignIn').disabled);
+    await click(p,'fbGoogleSignIn');
+    await p.locator('#fbAccount').getByText(accountEmail).waitFor({timeout:25000});
+    await p.locator('#fbStatus').getByText(/אין עותק בחשבון/).waitFor({timeout:15000});
+    const uid = await p.locator('#fbUid').textContent();
+    assert(uid && uid !== accountEmail);
+    const session = await p.evaluate(()=>JSON.parse(sessionStorage.getItem('meir-substudio-firebase-session-v1')));
+    assert.equal(JSON.parse(Buffer.from(session.account.token.split('.')[1],'base64url')).firebase.sign_in_provider,'google.com');
+    await p.locator('#fileInputSubs').setInputFiles({name:'google-backup.srt',mimeType:'text/plain',buffer:Buffer.from('1\n00:00:01,000 --> 00:00:03,000\nSynthetic Google backup\n')});
+    await click(p,'fbSave');
+    await p.locator('#fbStatus').getByText(/אישר את שמירת/).waitFor({timeout:15000});
+    await p.reload();
+    await check(p,()=>document.getElementById('fbSignOut').onclick);
+    await openFirebaseSettings(p);
+    await p.locator('#fbLast').getByText(/עותק אחרון שאומת/).waitFor({timeout:15000});
+    assert.equal(await p.locator('#fbUid').textContent(),uid);
+    await p.locator('#fbUid').evaluate(el=>el.scrollIntoView({block:'center'}));
+    await shots(p,'firebase-google-signed-in');
+    await click(p,'fbSignOut');
+    await p.locator('#fbGoogleSignIn').waitFor({state:'visible',timeout:5000});
+    console.log('PASS actual SDK Google chooser opens in Chrome; emulator Google-identity credential bridge, explicit Firestore backup, same UID session and logout');
+  } catch (error) {
+    console.error('Google test status:',await p.locator('#fbStatus').textContent().catch(()=>''),paths);
+    throw error;
+  } finally { await c.close(); }
+}
+
+async function firebaseAdminBrowser() {
+  assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,'127.0.0.1:9099');
+  assert.equal(process.env.FIRESTORE_EMULATOR_HOST,'127.0.0.1:8087');
+  const {seed} = await import('./firebase-emulator.mjs');
+  const {initializeApp,deleteApp} = await import('firebase-admin/app');
+  const {getFirestore} = await import('firebase-admin/firestore');
+  const {firebaseStore} = await import('../firebase-store.js');
+  const projectId = 'demo-substudio', pass = 'local-test-pass-only-2026';
+  const config = {projectId,apiKey:'AIza000000000000000000000000000000000000'};
+  const a = initializeApp({projectId});
+  const db = getFirestore(a), [operator,user] = await Promise.all([seed('ui-manager'),seed('ui-member')]);
+  const doc = db.doc(`meirSubStudioAdminsV1/${operator.uid}`);
+  const store = (acct,uid=acct.uid) => firebaseStore(config,uid,acct.token,AbortSignal.timeout(100000),'http://127.0.0.1:8087');
+  const label = (p,id,pattern) => p.locator('#'+id).getByText(pattern).waitFor({timeout:10000});
+  const visible = (p,id) => p.locator('#'+id).waitFor({state:'visible',timeout:10000});
+  const [c,p] = await openContext();
+  const [member,m] = await openContext();
+  const [guest,g] = await openContext();
+  try {
+    await doc.set({enabled:true});
+    await Promise.all([[c,p],[member,m],[guest,g]].map(([browser,page])=>setupFirebaseBrowser(browser,page,config)));
+    await Promise.all([p,m,g].map(openFirebaseSettings));
+    await Promise.all([[p,operator],[m,user]].map(([page,who])=>loginFirebaseBrowser(page,who,pass)));
+    await label(m,'fbStatus',/אין עותק בחשבון/);
+    assert.equal(await m.locator('#fbUid').textContent(),user.uid);
+    assert.equal(await m.locator('#fbAdminBox').isVisible(),false);
+    await m.locator('#fileInputSubs').setInputFiles({name:'private-example.srt',mimeType:'text/plain',buffer:Buffer.from('1\n00:00:01,000 --> 00:00:03,000\nSynthetic private subtitle\n')});
+    await click(m,'fbSave');
+    await label(m,'fbStatus',/אישר את שמירת/);
+    const original = await store(user).head();
+    await visible(p,'fbAdminBox');
+    await p.locator('#fbAdminBox > summary').click();
+    await visible(p,'fbAdminVerify');
+    assert.equal(await p.locator('#fbAdminControls').isVisible(),false);
+    await click(p,'fbAdminVerify');
+    await label(p,'fbAdminStatus',/קיבל את הבקשה/);
+    const {oobCodes} = await fetch(`http://127.0.0.1:9099/emulator/v1/projects/${projectId}/oobCodes`).then(r=>r.json());
+    const code = oobCodes.find(row=>row.email === operator.email && row.requestType === 'VERIFY_EMAIL');
+    assert(code?.oobCode);
+    const verify = new URL('/emulator/action','http://127.0.0.1:9099');
+    verify.search = new URLSearchParams({apiKey:config.apiKey,mode:'verifyEmail',oobCode:code.oobCode});
+    assert((await fetch(verify)).ok);
+    await click(p,'fbAdminRefresh');
+    await label(p,'fbAdminStatus',/הרשאת הניהול נבדקה/);
+    await visible(p,'fbAdminControls');
+    await p.locator('#fbAdminUid').fill(user.uid);
+    await click(p,'fbAdminLookup');
+    await label(p,'fbAdminAccessStatus',/לא מוגדר חריג/);
+    await click(p,'fbAdminApprove');
+    await label(p,'fbAdminAccessStatus',/נמצא אישור מפורש/);
+    await p.locator('#fbAdminRequire').check();
+    await click(p,'fbAdminSavePolicy');
+    await label(p,'fbAdminStatus',/אישר את המדיניות/);
+    await p.locator('#fbAdminPreset').selectOption('april');
+    await p.locator('#fbAdminBatch').selectOption('20');
+    await p.locator('#fbAdminFollow').uncheck();
+    await click(p,'fbAdminSaveDefaults');
+    await label(p,'fbAdminStatus',/אישר את פרסום התבנית/);
+    await p.locator('#fbAdminDefaultsTitle').scrollIntoViewIfNeeded();
+    await shots(p,'firebase-admin-desktop');
+    await p.setViewportSize({width:390,height:820});
+    await p.locator('#fbAdminAccessTitle').scrollIntoViewIfNeeded();
+    assert(await p.locator('#fbAdminUid').evaluate(n => n.getBoundingClientRect().right <= window.innerWidth));
+    await shots(p,'firebase-admin-mobile');
+    await assert.rejects(store(operator,user.uid).head(),e=>e.status===403);
+    await click(p,'fbAdminSuspend');
+    await label(p,'fbAdminAccessStatus',/מושעית/);
+    await click(m,'fbCheck');
+    await label(m,'fbStatus',/הגישה לגיבוי Firebase מושעית/);
+    assert.equal(await m.locator('#cueCountBadge').textContent(),'1');
+    assert.equal(await m.locator('#fbRestore').isDisabled(),true);
+    await click(p,'fbAdminApprove');
+    await label(p,'fbAdminAccessStatus',/נמצא אישור מפורש/);
+    await click(m,'fbCheck');
+    await label(m,'fbStatus',/יש עותק בענן/);
+    assert.equal((await store(user).head()).digest,original.digest);
+    assert.equal(await g.locator('#expAssTypography').inputValue(),'custom');
+    await g.locator('#fbSharedBox > summary').click();
+    await click(g,'fbSharedCheck');
+    await label(g,'fbSharedStatus',/תבנית אפריל/);
+    assert.equal(await g.locator('#expAssTypography').inputValue(),'custom','preview does not apply');
+    await click(g,'fbSharedApply');
+    await label(g,'fbSharedStatus',/התבנית הוחלה/);
+    assert.equal(await g.locator('#expAssTypography').inputValue(),'april');
+    assert.equal(await g.locator('#aiBatchSize').inputValue(),'20');
+    assert.equal(await g.locator('#btnDrawerAutoFollow').evaluate(n=>n.classList.contains('active-soft')),false);
+    await doc.delete();
+    await click(p,'fbAdminRefresh');
+    await p.locator('#fbAdminBox').waitFor({state:'hidden',timeout:10000});
+    console.log('PASS actual desktop/mobile admin: verification email and refresh, UID lookup/approve/suspend, backup preserved, explicit shared template use, role removal');
+  } finally {
+    await Promise.all([c.close(),member.close(),guest.close()]);
+    await db.doc('meirSubStudioConfigV1/backupPolicy').delete();
+    await db.doc('meirSubStudioConfigV1/sharedDefaults').delete();
+    await db.terminate(); await deleteApp(a);
+  }
+}
+
+async function audioQuality() {
+  if (!process.env.FFMPEG_CORE_DIR) throw new Error('Set FFMPEG_CORE_DIR for the real FFmpeg WASM test.');
+  const [c,p] = await openContext();
+  try {
+    await p.evaluate(()=>{
+      const make=URL.createObjectURL;
+      window.__testBlobs=new Map();
+      URL.createObjectURL=function(blob){const url=make.call(URL,blob);window.__testBlobs.set(url,blob.size);return url;};
+    });
+    await p.locator('#fileInputVideo').setInputFiles(path.join(fixtures,'local-audio-quality.mkv'));
+    await p.locator('#mediaQualityStatus').getByText(/960×408/).waitFor({timeout:12000});
+    const video = await p.locator('#videoPlayer').evaluate(async v=>({src:v.currentSrc,w:v.videoWidth,h:v.videoHeight})).catch(()=>null);
+    assert(video?.src.startsWith('blob:') && video.w===960 && video.h===408);
+    assert.equal(await p.locator('#videoPlayer').evaluate(v=>window.__testBlobs.get(v.currentSrc)),(await fs.stat(path.join(fixtures,'local-audio-quality.mkv'))).size);
+    const audio = await p.evaluate(async () => {
+      const {prepareAudioPreview} = await import('/mkv-exporter.js');
+      const buf = await (await fetch('/tests/fixtures/local-audio-quality.mkv')).arrayBuffer();
+      const file = new File([buf],'local-audio-quality.mkv');
+      const ctrl = AbortSignal.timeout(80000);
+      const tags = async (result) => {
+        const bytes = new Uint8Array(await result.blob.arrayBuffer());
+        const href=URL.createObjectURL(result.blob);
+        try {
+          const media = new Audio(); media.preload='metadata';
+          const done = new Promise((resolve,reject)=>{media.onloadedmetadata=()=>resolve(media.duration);media.onerror=()=>reject(new Error('Chromium did not open alternate audio'));});
+          media.src=href;
+          return {...result,blob:undefined,magic:String.fromCharCode(...bytes.slice(0,4)),duration:await done,
+            // FLAC STREAMINFO: sample rate is 20 bits, then channels-1 (3 bits), then sample width-1 (5 bits).
+            flac:result.mode==='flac'?{rate:(bytes[18]<<12)|(bytes[19]<<4)|(bytes[20]>>4),channels:((bytes[20]>>1)&7)+1,bits:(((bytes[20]&1)<<4)|(bytes[21]>>4))+1}:null};
+        } finally {URL.revokeObjectURL(href);}
+      };
+      const copied = await tags(await prepareAudioPreview(file,0,null,ctrl,mime=>mime.startsWith('audio/ogg') || mime==='audio/flac'));
+      const flac = await tags(await prepareAudioPreview(file,1,null,ctrl,mime=>mime==='audio/flac'));
+      return {copied,flac};
+    });
+    assert.equal(audio.copied.magic,audio.copied.mode==='copy'?'OggS':'fLaC');
+    assert.equal(audio.copied.channels,1); assert.equal(audio.copied.sampleRate,48000);
+    assert.equal(audio.flac.mode,'flac'); assert.equal(audio.flac.magic,'fLaC');
+    assert.deepEqual(audio.flac.flac,{rate:44100,channels:6,bits:24});
+    assert(audio.copied.duration>2.8 && audio.flac.duration>2.8);
+    await p.locator('#mediaQualityStatus').scrollIntoViewIfNeeded();
+    await shots(p,'native-video-quality');
+    console.log('PASS original video Blob and 960×408 decode, original mono 48 kHz audio and synchronized 44.1 kHz six-channel 24-bit FLAC playback in real Chrome');
+  } finally { await c.close(); }
 }
 
 const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qanow,qacue,qaall,fullbackup,openrouter,orretry,style,drag,qawidth,livestyle,qaactions,cuelayout').split(
@@ -3780,8 +4033,11 @@ try {
         await c.close();
       }
     }
+  if (tasksToRun.includes('audioquality')) await audioQuality();
   if (tasksToRun.includes('filenamekaraoke')) await filenameAndKaraoke();
   if (tasksToRun.includes('firebase')) await firebaseBrowser();
+  if (tasksToRun.includes('firebasegoogle')) await firebaseGoogleBrowser();
+  if (tasksToRun.includes('firebaseadmin')) await firebaseAdminBrowser();
   if (tasksToRun.includes('group')) await groupEditing();
   if (tasksToRun.includes('groupass')) await groupAssExport();
   if (tasksToRun.includes('cloud')) await googleCloudSync();

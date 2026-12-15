@@ -880,3 +880,15 @@ button.qa-stat:hover { background: rgba(99,102,241,.30); }
 #fbStatus[data-tone="error"], #fbAiStatus[data-tone="error"] { color:#fecaca; }
 #fbStatus[data-tone="error"] { border-color:#8d505b; background:#482733; }
 #fbLast:empty { display:none; }
+
+
+.fb-uid-row { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem; }
+.fb-uid-row > bdi { overflow-wrap: anywhere; word-break: break-word; min-width: 0; user-select: all; }
+.fb-admin-controls { display: grid; gap: .75rem; margin-block-start: .7rem; }
+.fb-admin-controls .panel-section { min-width: 0; margin: 0; }
+.fb-admin-controls .panel-section > .btn-row { margin-block-start: .5rem; }
+#fbAdminAccessStatus { overflow-wrap: anywhere; }
+
+.fb-password-options { margin-block: .5rem; }
+.fb-password-options summary { cursor: pointer; color: var(--text-muted); font-size: .84rem; }
+#fbGoogleSignIn { min-height: 40px; }

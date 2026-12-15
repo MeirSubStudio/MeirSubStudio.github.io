@@ -51,7 +51,7 @@ export function createAssPreview(video, onState) {
         // Load these with the renderer, so switching paused playback does not
         // depend on a later font fetch or on the browser's CSS web-font cache.
         fonts: [...(activeFonts || []), ...["heebo/Heebo.ttf", "assistant/Assistant-400.ttf", "assistant/Assistant-700.ttf", "rubik/Rubik-400.ttf", "rubik/Rubik-700.ttf", "rubik/Rubik-Italic-400.ttf", "rubik/Rubik-Italic-700.ttf"].map((p) => new URL(`./vendor/fonts/${p}`, import.meta.url).href)], useLocalFonts: false, onDemandRender: false, offscreenRender: false, asyncRender: false,
-        libassMemoryLimit: 48, libassGlyphLimit: 24
+        prescaleFactor: 1, maxRenderHeight: 0, libassMemoryLimit: 48, libassGlyphLimit: 24
       });
       // Save exactly the bitmap list that was painted, in draw order, with its cue mapping.
       renderer.onSubtitleFrame = ({ images, width, height, revision: renderedRevision }) => {

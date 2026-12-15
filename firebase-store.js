@@ -83,3 +83,97 @@ export function firebaseStore(config, uid, token, signal, root = 'https://firest
     }
   };
 }
+
+const AUTH_API = 'https://identitytoolkit.googleapis.com';
+const FIRESTORE_API = 'https://firestore.googleapis.com';
+const UID = /^[a-zA-Z0-9_-]{1,128}$/;
+export const ASS_PRESETS = Object.freeze({custom:'עיצוב מותאם אישית',source:'עיצוב מקור',may:'תבנית מאי',april:'תבנית אפריל'});
+export const BUILTIN_DEFAULTS = Object.freeze({assPreset:'custom',batchSize:35,autoFollow:true});
+export const validSharedDefaults = d => !!d && Object.hasOwn(ASS_PRESETS,d.assPreset)
+  && [20,35,50].includes(d.batchSize) && typeof d.autoFollow === 'boolean';
+
+export function firebaseEmailVerified(account) {
+  try {
+    const encoded = account.token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');
+    return JSON.parse(atob(encoded)).email_verified === true;
+  } catch { return false; } // Hides client controls. All authority is enforced by Firestore Rules.
+}
+export async function requestFirebaseEmailVerification(config, account, signal, root = AUTH_API) {
+  await json(`${root}/v1/accounts:sendOobCode?key=${encodeURIComponent(config.apiKey)}`,{
+    body:{requestType:'VERIFY_EMAIL',idToken:account.token},method:'POST',signal});
+}
+function metaStore(config, token, signal, root) {
+  const docs = `projects/${config.projectId}/databases/(default)/documents`;
+  return {
+    async read(path) {
+      try {
+        const doc = await json(`${root}/v1/${docs}/${path}`,{signal, token});
+        if (!doc.fields || !Number.isFinite(Date.parse(doc.updateTime))) throw new FirebaseError(422,'INVALID_SETTINGS');
+        return doc;
+      } catch (error) {
+        if (error.status === 404 && error.code === 'NOT_FOUND') return null;
+        throw error;
+      }
+    },
+    async write(path, previous, fields) {
+      await json(`${root}/v1/${docs}:commit`,{signal,token,method:'POST',body:{writes:[{
+        update:{name:`${docs}/${path}`,fields},
+        updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}],
+        currentDocument:previous ? {updateTime:previous.updateTime} : {exists:false}
+      }]}});
+    }
+  };
+}
+const DEFAULTS_PATH = 'meirSubStudioConfigV1/sharedDefaults';
+const POLICY_PATH = 'meirSubStudioConfigV1/backupPolicy';
+const accessPath = uid => {
+  if (!UID.test(uid)) throw new FirebaseError(400,'INVALID_ACCOUNT');
+  return `meirSubStudioCloudAccessV1/${uid}`;
+};
+const resource = (doc, value) => doc ? {value, updateTime:doc.updateTime, updatedAt:doc.fields.updatedAt?.timestampValue} : null;
+async function readDefaults(store) {
+  const doc = await store.read(DEFAULTS_PATH);
+  if (!doc) return null;
+  const value = {assPreset:doc.fields.assPreset?.stringValue, batchSize:Number(doc.fields.batchSize?.integerValue), autoFollow:doc.fields.autoFollow?.booleanValue};
+  if (!validSharedDefaults(value)) throw new FirebaseError(422,'INVALID_SETTINGS');
+  return resource(doc,value);
+}
+export function readPublicSubstudioDefaults(config, signal, root = FIRESTORE_API) {
+  return readDefaults(metaStore(config,null,signal,root));
+}
+export function firebaseAdminStore(config, account, signal, root = FIRESTORE_API) {
+  const store = metaStore(config,account.token,signal,root);
+  const admin = async () => {
+    if (!UID.test(account.uid)) return false;
+    const doc = await store.read(`meirSubStudioAdminsV1/${account.uid}`);
+    return doc?.fields.enabled?.booleanValue === true && Object.keys(doc.fields).length === 1;
+  };
+  return {
+    admin,
+    async access(uid = account.uid) {
+      const doc = await store.read(accessPath(uid));
+      const value = doc?.fields.status?.stringValue;
+      if (doc && !['approved','suspended'].includes(value)) throw new FirebaseError(422,'INVALID_SETTINGS');
+      return resource(doc,value);
+    },
+    async setAccess(uid, previous, status) {
+      if (!['approved','suspended'].includes(status)) throw new FirebaseError(400,'INVALID_SETTINGS');
+      await store.write(accessPath(uid),previous,{status:{stringValue:status}});
+    },
+    async policy() {
+      const doc = await store.read(POLICY_PATH);
+      const value = doc?.fields.requireApproval?.booleanValue;
+      if (doc && typeof value !== 'boolean') throw new FirebaseError(422,'INVALID_SETTINGS');
+      return resource(doc,value);
+    },
+    async setPolicy(previous, requireApproval) {
+      if (typeof requireApproval !== 'boolean') throw new FirebaseError(400,'INVALID_SETTINGS');
+      await store.write(POLICY_PATH,previous,{requireApproval:{booleanValue:requireApproval}});
+    },
+    defaults: () => readDefaults(store),
+    async setDefaults(previous, value) {
+      if (!validSharedDefaults(value)) throw new FirebaseError(400,'INVALID_SETTINGS');
+      await store.write(DEFAULTS_PATH,previous,{assPreset:{stringValue:value.assPreset},batchSize:{integerValue:String(value.batchSize)},autoFollow:{booleanValue:value.autoFollow}});
+    }
+  };
+}

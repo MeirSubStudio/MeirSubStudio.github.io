@@ -128,6 +128,14 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference, shouldAu
     $("mediaTrackControls").classList.toggle("hidden", !file);
   }
 
+  function showVideoQuality() {
+    const info = $('mediaQualityStatus');
+    const w = video.videoWidth, h = video.videoHeight;
+    info.hidden = !(w && h);
+    info.textContent = (w && h) ? `וידאו מהקובץ המקורי: \u2066${w}×${h}\u2069 בפענוח הדפדפן. ללא המרה או הגבלת רזולוציה באתר.` : '';
+  }
+  for (const event of ['loadedmetadata','resize','emptied']) video.addEventListener(event,showVideoQuality);
+
   function stopPreview() {
     if (!audioUrl) return;
     audio.pause();
@@ -203,7 +211,7 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference, shouldAu
       if (list[nativeIdx].enabled) {
         pending = "";
         selection = value;
-        paint(); setStatus(`רצועה פעילה: ${label}`);
+        paint(); setStatus(`רצועה פעילה: ${label} (שמע מקורי של הדפדפן).`);
         return;
       }
       restoreNative();
@@ -211,18 +219,20 @@ export function bindMediaControls({ onTracks, onSubtitle, onPreference, shouldAu
     pending = value;
     paint(); setStatus(`מכין שמע במכשיר: ${label}. אפשר להמשיך לצפות בינתיים.`);
     try {
-      const blob = await prepareAudioPreview(owner, idx, (pct) => {
+      const preview = await prepareAudioPreview(owner, idx, (pct) => {
         if (alive()) setStatus(`מכין שמע במכשיר: ${label} (${pct}%).`);
-      }, ctrl.signal);
+      }, ctrl.signal, mime=>audio.canPlayType(mime) !== "");
       if (!alive()) return;
       stopPreview(); restoreNative();
-      const probeUrl = URL.createObjectURL(blob);
+      const probeUrl = URL.createObjectURL(preview.blob);
       audioUrl = probeUrl;
       applySound();
       audio.src = probeUrl;
       selection = value;
       sync(true);
-      setStatus(`רצועה פעילה: ${label} (שמע מקומי מסונכרן).`);
+      const mode = preview.mode === 'copy' ? 'זרם מקורי, הועתק ללא קידוד' : 'FLAC מקומי, ללא דחיסת AAC או מעבר לסטריאו';
+      const spec = preview.channels && preview.sampleRate ? ` · ${preview.channels} ערוצים / ${preview.sampleRate} Hz` : '';
+      setStatus(`רצועה פעילה: ${label} (${mode}${spec}).`);
     } catch (err) {
       if (alive()) setStatus(`${err.message} רצועת השמע הקודמת נשארה פעילה.`);
     } finally {

@@ -1,7 +1,8 @@
 import {FIREBASE_CONFIG} from './firebase-config.js';
-import {configuredFirebase, firebaseStore, signInFirebase, refreshFirebase, validAccount, FirebaseError} from './firebase-store.js';
+import {configuredFirebase, firebaseAdminStore, firebaseStore, signInFirebase, refreshFirebase, validAccount, FirebaseError} from './firebase-store.js';
 import {packFirebase, parseFirebase} from './firebase-backup.js';
 import {loadFirebaseRecovery} from './storage-db.js';
+import {bindFirebaseAdminUi} from './firebase-admin-ui.js';
 
 const SESSION_KEY = 'meir-substudio-firebase-session-v1';
 const OWNER_KEY = 'meir-substudio-firebase-owner-v1';
@@ -11,6 +12,14 @@ const unavailable = {
   INVALID_BACKUP:'עותק הענן לא עבר בדיקת תקינות. דבר לא שוחזר.',
   PERMISSION_DENIED:'אין הרשאה ל-Firestore. בדוק את החשבון, את מסד הנתונים (default) ואת החוקים.',
   RESOURCE_EXHAUSTED:'Firebase הגביל את הבקשות או המכסה. הגיבוי המקומי ממשיך.',
+  GOOGLE_POPUP_CLOSED:'החלון של Google נסגר. אפשר לבחור להתחבר שוב.',
+  GOOGLE_POPUP_BLOCKED:'הדפדפן חסם את ההתחברות. אפשר חלונות קופצים לאתר ונסה שוב, או פתח בדפדפן רגיל במקום דפדפן בתוך אפליקציה.',
+  GOOGLE_DOMAIN:'כתובת האתר אינה מורשית ב־Firebase Authentication. בעל האתר צריך להוסיף את הדומיין תחת Authorized domains.',
+  GOOGLE_DISABLED:'בעל האתר צריך להפעיל את Google תחת Firebase Authentication → Sign-in method.',
+  GOOGLE_ACCOUNT_LINK_REQUIRED:'הכתובת משויכת לחשבון Firebase עם שיטת כניסה אחרת. התחבר בדרך הקודמת כדי לפתוח את הגיבוי הקיים.',
+  GOOGLE_ACCOUNT_UNVERIFIED:'Firebase לא אישר זהות Google עם כתובת דוא״ל מאומתת.',
+  GOOGLE_NETWORK:'לא ניתן להגיע ל־Google כרגע. נסה שוב כשהרשת זמינה.',
+  GOOGLE_SIGNIN_FAILED:'התחברות עם Google לא הושלמה. בדוק את הגדרת Firebase ואת כתובת האתר.',
   INVALID_LOGIN_CREDENTIALS:'ההתחברות נכשלה. בדוק את כתובת הדוא״ל והסיסמה.',
   INVALID_PASSWORD:'ההתחברות נכשלה. בדוק את כתובת הדוא״ל והסיסמה.',
   EMAIL_NOT_FOUND:'ההתחברות נכשלה. בדוק שחשבון Firebase נוצר בפרויקט הנכון.',
@@ -19,7 +28,7 @@ const unavailable = {
   INVALID_ARGUMENT:'Firebase דחה את הבקשה. בדוק את הגדרת האתר ואת גרסת החוקים.'
 };
 
-export function bindFirebaseUi({providers, capture, canConnect, canReplace, apply, downloadRecovery}) {
+export function bindFirebaseUi({providers, capture, canConnect, canReplace, apply, downloadRecovery, applySharedDefaults}) {
   const $ = id => document.getElementById(id);
   const config = FIREBASE_CONFIG;
   const configured = configuredFirebase(config);
@@ -29,6 +38,10 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
   let busy = false, online = navigator.onLine, controller, lockRelease, timer, scheduledAt = 0, backoff = 0, rev = 0, pending = false, priorityPending = false;
   const namespace = () => `${config.projectId}:${account?.uid}`;
   const canUse = () => configured && supported;
+  let googleLogin = null, googleLoading = null, googleLoadFailed = false;
+  const manager = bindFirebaseAdminUi({$,config,available:configured,
+    current:() => account && controller ? {account,signal:controller.signal} : null,
+    credentials,applyShared:applySharedDefaults,notify:message => note(message)});
   function readSession() {
     try { const s = JSON.parse(sessionStorage.getItem(SESSION_KEY)); return s?.project === config.projectId && validAccount(s.account) ? s : null; }
     catch { return null; }
@@ -41,7 +54,10 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
     } catch { /* Backup works while the page is open even if session persistence is disabled. */ }
   }
   function render() {
+    $('fbLoginChoices').hidden = !!account || !canUse();
     $('fbSignIn').hidden = !!account || !canUse();
+    $('fbGoogleSignIn').disabled = busy || (!googleLogin && !googleLoadFailed);
+    $('fbGoogleSignIn').textContent = googleLoadFailed ? 'נסה שוב להתחבר עם Google' : 'התחבר עם Google';
     $('fbActions').hidden = !account;
     $('fbSignInButton').disabled = busy;
     $('fbSave').disabled = busy || !inspected;
@@ -49,6 +65,7 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
     $('fbCheck').disabled = busy;
     $('fbSignOut').disabled = busy;
     $('fbAccount').textContent = account?.email || '';
+    $('fbUid').textContent = account?.uid || '';
     $('fbLast').textContent = head ? `עותק אחרון שאומת ב-Firebase: ${localeTime(head.savedAt)}` : '';
     for (const id of ['fbStatus','fbAiStatus']) {
       const el = $(id); el.textContent = status; el.dataset.tone = tone;
@@ -69,7 +86,7 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
     controller?.abort(); controller = null; lockRelease?.(); lockRelease = null;
     clearTimeout(timer); scheduledAt = 0; pending = false; priorityPending = false; backoff = 0;
     account = null; head = null; enabled = false; inspected = false; attempted = '';
-    saveSession(); note(text);
+    manager.reset(); saveSession(); note(text);
   }
   function takeLock() {
     return new Promise((resolve,reject) => {
@@ -79,20 +96,60 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
       }).catch(reject);
     });
   }
-  async function store() {
+  let refreshing = null;
+  async function credentials(force = false) {
     const here = account, sig = controller.signal;
-    if (here.expires - Date.now() < 60000) {
-      const next = await refreshFirebase(config, here, sig);
+    if (force || here.expires - Date.now() < 60000) {
+      if (refreshing?.signal !== sig) {
+        const task = {signal:sig,promise:refreshFirebase(config,here,sig)};
+        refreshing = task;
+        void task.promise.finally(() => { if (refreshing === task) refreshing = null; }).catch(() => {});
+      }
+      const next = await refreshing.promise;
       if (sig.aborted) throw sig.reason;
       account = next; saveSession();
     }
-    return firebaseStore(config, account.uid, account.token, sig);
+    return {account,signal:sig};
+  }
+  async function store() {
+    const ctx = await credentials();
+    return firebaseStore(config,ctx.account.uid,ctx.account.token,ctx.signal);
+  }
+  async function explainFailure(error) {
+    if (error.status !== 403 || !account || !controller) { failure(error); return; }
+    const here = account, sig = controller.signal;
+    enabled = false; inspected = false; head = null; pending = false; priorityPending = false; attempted = '';
+    clearTimeout(timer); scheduledAt = 0; saveSession();
+    try {
+      const meta = firebaseAdminStore(config,here,sig), access = await meta.access();
+      if (sig.aborted) return;
+      if (access?.value === 'suspended') {
+        note('הגישה לגיבוי Firebase מושעית לחשבון הזה. העותק בענן לא נמחק והעריכה המקומית נמשכת.','error'); return;
+      }
+      if (!access && (await meta.policy())?.value === true) {
+        if (sig.aborted) return;
+        note('נדרש אישור מנהל לגיבוי בענן. העתק את ה־UID כדי לבקש אישור. לאחר אישור לחץ ״בדוק את העותק בענן״.','error'); return;
+      }
+    } catch { /* Older or unavailable rules. Show the original permission failure. */ }
+    if (!sig.aborted) failure(error);
   }
   function inspectStatus() {
     if (enabled) note('גיבוי Firebase אוטומטי פעיל.');
     else if (head) note('יש עותק בענן. בחר לשחזר אותו או לגבות במקומו את העבודה שבמכשיר. לא בוצעה העלאה.');
     else note('אין עותק בחשבון הזה. לחץ ״הפעל גיבוי אוטומטי״ כדי לגבות את העבודה שבמכשיר.');
     $('fbSave').textContent = enabled ? 'גבה עכשיו' : head ? 'השתמש בעבודה שבמכשיר' : 'הפעל גיבוי אוטומטי';
+  }
+  function prepareGoogle() {
+    if (!canUse() || googleLogin || googleLoading) return;
+    googleLoadFailed = false;
+    googleLoading = import('./firebase-google.js').then(({createFirebaseGoogleSignin}) => {
+      googleLogin = createFirebaseGoogleSignin(config);
+      if (status === 'טוען את אפשרות הכניסה עם Google…') note('מוכן. לחץ ״התחבר עם Google״.');
+    }).catch(() => {
+      googleLoadFailed = true;
+      if (!account) note('אפשרות הכניסה לא נטענה. בדוק שהקבצים עלו לאתר ושיש חיבור, ונסה שוב.','error');
+    }).finally(() => { googleLoading = null; render(); });
+    render();
   }
   async function open(resume, credential) {
     if (busy || account || !canUse()) return;
@@ -102,11 +159,12 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
     try {
       await takeLock(); held = true;
       controller = new AbortController();
-      account = resume?.account || await signInFirebase(config,credential.email,credential.password,controller.signal);
+      account = resume?.account || (credential.google ? await googleLogin(controller.signal) : await signInFirebase(config,credential.email,credential.password,controller.signal));
       let owner;
       try { owner = localStorage.getItem(OWNER_KEY); } catch { throw new Error('לא ניתן לוודא את שיוך החשבון במכשיר. הגיבוי לא הופעל.'); }
       if (owner && owner !== namespace()) throw new Error('המכשיר משויך לחשבון Firebase אחר. כדי שלא לערבב פרויקטים, פתח פרופיל דפדפן נפרד.');
       if (!resume) saveSession();
+      void manager.probe();
       const remote = await (await store()).head();
       const digest = remote?.digest || '';
       head = remote; inspected = true;
@@ -118,7 +176,7 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
       if (!account || !(error instanceof TypeError || error instanceof FirebaseError || error.name === 'TimeoutError') || [400,401].includes(error.status)) {
         if (held) end('גיבוי Firebase לא מחובר.');
       }
-      failure(error);
+      await explainFailure(error);
     } finally { busy = false; render(); }
   }
   function schedule(delay) {
@@ -164,8 +222,8 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
             if (!await reconcile(await store())) return;
             note('Firebase אישר את הגיבוי הקודם. בודק אם נשארו שינויים.', 'success');
             pending = true;
-          } catch (e) { failure(e); pending = true; }
-        } else { failure(error); pending = Boolean(attempted || error instanceof TypeError || error.name === 'TimeoutError'); }
+          } catch (e) { await explainFailure(e); pending = e.status !== 403; }
+        } else { await explainFailure(error); pending = error.status !== 403 && Boolean(attempted || error instanceof TypeError || error.name === 'TimeoutError'); }
         backoff = Date.now() + (error.status === 429 ? 120000 : 45000);
       }
     } finally {
@@ -178,6 +236,11 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
     if (previous && previous !== namespace()) throw new Error('התגלה חשבון Firebase אחר במכשיר. דבר לא הועלה.');
     localStorage.setItem(OWNER_KEY, namespace());
   }
+  $('fbBox').addEventListener('toggle',() => { if ($('fbBox').open) prepareGoogle(); });
+  $('fbGoogleSignIn').onclick = () => {
+    if (!googleLogin) { note('טוען את אפשרות הכניסה עם Google…'); prepareGoogle(); return; }
+    void open(null,{google:true});
+  };
   $('fbSignIn').onsubmit = (e) => {
     e.preventDefault();
     const email = $('fbEmail').value.trim(), password = $('fbPassword').value;
@@ -185,9 +248,18 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
     void open(null,{email,password});
   };
   $('fbSignOut').onclick = () => end('גיבוי Firebase נעצר. עותק הענן והעבודה במכשיר לא נמחקו.');
+  $('fbCopyUid').onclick = async () => {
+    const uid = account?.uid;
+    if (!uid) return;
+    const button = $('fbCopyUid');
+    try { await navigator.clipboard.writeText(uid); if (account?.uid === uid) button.textContent = 'UID הועתק'; }
+    catch { if (account?.uid === uid) button.textContent = 'העתק ידנית מהשורה'; }
+    setTimeout(() => { button.textContent = 'העתק UID'; },3000);
+  };
   $('fbCheck').onclick = async () => {
     if (!account || busy) return;
     const sig = controller.signal;
+    void manager.probe();
     busy = true; render();
     try {
       const service = await store();
@@ -195,7 +267,7 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
       else head = await service.head();
       if (sig.aborted) return;
       inspected = true; inspectStatus();
-    } catch (error) { if (!sig.aborted) failure(error); }
+    } catch (error) { if (!sig.aborted) await explainFailure(error); }
     finally { busy = false; render(); if (pending) schedule(NORMAL); }
   };
   $('fbSave').onclick = async () => {
@@ -232,7 +304,7 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
       head = selected; enabled = true; attempted = ''; saveSession();
       $('fbRecovery').hidden = false;
       inspectStatus(); note('העותק שוחזר. גיבוי אוטומטי פעיל. אפשר להוריד את העותק המקומי מלפני השחזור.', 'success');
-    } catch (error) { if (!sig.aborted) failure(error); }
+    } catch (error) { if (!sig.aborted) await explainFailure(error); }
     finally { busy = false; render(); if (pending) schedule(NORMAL); }
   };
   $('fbRecovery').onclick = async () => {
@@ -244,6 +316,7 @@ export function bindFirebaseUi({providers, capture, canConnect, canReplace, appl
   window.addEventListener('offline', () => { online = false; if (enabled) note('אין חיבור. גיבוי Firebase יחכה; העריכה ממשיכה מקומית.'); });
   $('fbSetup').hidden = canUse();
   note(canUse() ? 'גיבוי Firebase כבוי עד להתחברות והפעלה.' : configured ? 'הדפדפן אינו תומך בגיבוי Firebase. העריכה המקומית זמינה.' : 'Firebase עדיין לא הוגדר באתר. עריכה וגיבוי מקומי ממשיכים כרגיל.');
+  if ($('fbBox').open) prepareGoogle();
   const resume = canUse() && readSession();
   if (resume) void open(resume);
   return {

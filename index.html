@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://accounts.google.com/gsi/client 'wasm-unsafe-eval'; connect-src 'self' https://api-inference.modelscope.cn https://openrouter.ai https://gen.pollinations.ai https://text.pollinations.ai https://oai.endpoints.kepler.ai.cloud.ovh.net https://catalog.endpoints.ai.ovh.net https://cdn.jsdelivr.net https://accounts.google.com/gsi/ https://openidconnect.googleapis.com/v1/userinfo https://www.googleapis.com/drive/v3/ https://www.googleapis.com/upload/drive/v3/ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; frame-src https://accounts.google.com/gsi/; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: blob: https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://accounts.google.com/gsi/client https://apis.google.com 'wasm-unsafe-eval'; connect-src 'self' https://api-inference.modelscope.cn https://openrouter.ai https://gen.pollinations.ai https://text.pollinations.ai https://oai.endpoints.kepler.ai.cloud.ovh.net https://catalog.endpoints.ai.ovh.net https://cdn.jsdelivr.net https://accounts.google.com/gsi/ https://openidconnect.googleapis.com/v1/userinfo https://www.googleapis.com/drive/v3/ https://www.googleapis.com/upload/drive/v3/ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; frame-src https://accounts.google.com/gsi/ https://meir-substudio.firebaseapp.com/__/auth/; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: blob: https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'" />
   <meta name="theme-color" content="#090d16" />
   <meta name="description" content="Meir SubStudio — סטודיו מקצועי לתרגום, עריכה, עיצוב ואיחוד כתוביות לסרטים וסדרות מאנגלית לעברית תקנית." />
   <meta name="author" content="מאיר חדד (Meir Hadad)" />
@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.30" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.31" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -285,6 +285,7 @@
           </div>
           <p id="embeddedSubStatus" class="small-note muted" role="status"></p>
           <p id="mediaTrackStatus" class="small-note muted" aria-live="polite"></p>
+          <p id="mediaQualityStatus" class="small-note muted" hidden></p>
           <p id="videoMemoryStatus" class="small-note muted" role="status"></p>
         </div>
 
@@ -447,7 +448,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.30</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.31</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -785,7 +786,7 @@
             <label class="toggle-card compact-toggle"><input type="checkbox" id="expAssLegacyRtl" /><span>RTL חזותי ל-ASS בנגן ישן בלבד (לא לנגנים מודרניים)</span></label>
           </div>
           <label class="toggle-card compact-toggle"><input type="checkbox" id="expCleanRomaji" /><span>הפרד שורות רומאג׳י פשוטות והסתר כפילויות (לא מזיז קריוקי מתוזמן)</span></label>
-          <p class="small-note muted" id="exportStyleHint">להורדה עם עיצוב בחר ASS, או ASS כרצועת הכתוביות ב-MKV. העיצוב לא נכתב ל-SRT או VTT. בנגן חיצוני הגופן צריך להיות זמין והנגן צריך לתמוך בעיצוב ASS.</p>
+          <p class="small-note muted" id="exportStyleHint">תצוגה וייצוא ASS משתמשים ב־Narkisim ושומרים את צבעי המקור של קובצי ASS. שורות שירי פתיחה וסיום בתחתית מוצגות בגודל ברירת המחדל (37) בלי להחליף צבע. SRT ו־VTT לא שומרים עיצוב ASS.</p>
           <button type="button" id="btnEditExportStyle" class="btn btn-xs btn-glass">ערוך עיצוב בנגן</button>
           <div class="form-group">
             <label for="fileAssPreviewFonts">גופנים לתצוגה בלבד (למשל Narkisim וגופני הקריוקי המקוריים)</label>
@@ -912,16 +913,28 @@
           </div>
 
           <details id="fbBox" class="full-backup-box">
-            <summary>☁️ גיבוי אוטומטי ב-Firebase</summary>
+            <summary>☁️ גיבוי מלא בענן עם Google (Firebase)</summary>
             <p class="small-note muted">גיבוי פרטי של הכתוביות, ההגדרות, הארכיון והגופנים. הווידאו, מפתחות AI וטיוטות עריכה אינם נשלחים.</p>
             <p id="fbSetup" class="small-note"><a href="./FIREBASE-SETUP.md" target="_blank" rel="noopener">הוראות הגדרת Firebase לבעל האתר</a></p>
+            <div id="fbLoginChoices" hidden>
+              <div class="btn-row">
+                <button id="fbGoogleSignIn" type="button" class="btn btn-sm btn-primary" disabled>התחבר עם Google</button>
+              </div>
+              <p class="small-note muted">הכניסה מזהה את החשבון. גיבוי מתחיל רק אחרי שתבחר להפעיל אותו. לא נדרשת הרשאה ל־Google Drive.</p>
+              <details id="fbPasswordOptions" class="fb-password-options">
+                <summary>כניסה עם דוא״ל וסיסמה לחשבון Firebase קיים</summary>
             <form id="fbSignIn" class="fb-signin" hidden>
               <label class="form-group">דוא״ל של חשבון Firebase<input id="fbEmail" class="input-glass" type="email" dir="ltr" autocomplete="username" required maxlength="254"></label>
               <label class="form-group">סיסמת Firebase<input id="fbPassword" class="input-glass" type="password" dir="ltr" autocomplete="current-password" required maxlength="256"></label>
               <div><button id="fbSignInButton" type="submit" class="btn btn-xs btn-primary">התחבר ל-Firebase</button></div>
             </form>
+              </details>
+            </div>
             <div id="fbActions" hidden>
               <p class="small-note"><span>חשבון: </span><bdi id="fbAccount"></bdi></p>
+              <p class="small-note fb-uid-row"><span>מזהה חשבון (UID):</span> <bdi id="fbUid" dir="ltr"></bdi>
+                <button id="fbCopyUid" type="button" class="btn btn-xs btn-glass">העתק UID</button>
+              </p>
               <div class="btn-row">
                 <button id="fbSave" type="button" class="btn btn-xs btn-primary">הפעל גיבוי אוטומטי</button>
                 <button id="fbRestore" type="button" class="btn btn-xs btn-glass">שחזר מענן</button>
@@ -932,12 +945,61 @@
             <p id="fbStatus" class="qa-notice" role="status"></p>
             <p id="fbLast" class="small-note muted"></p>
             <button id="fbRecovery" type="button" class="btn btn-xs btn-glass" hidden>הורד את עותק הבטיחות מלפני השחזור</button>
+            <details id="fbAdminBox" class="full-backup-box" hidden>
+              <summary>ניהול SubStudio</summary>
+              <p class="small-note muted">ניהול הגישה לגיבוי ועריכת תבנית מוצעת. אין כאן גישה לכתוביות, פרויקטים או גיבויים של אחרים.</p>
+              <p id="fbAdminStatus" class="qa-notice" role="status"></p>
+              <div class="btn-row">
+                <button id="fbAdminVerify" type="button" class="btn btn-xs btn-primary" hidden>שלח קישור לאימות כתובת דוא״ל</button>
+                <button id="fbAdminRefresh" type="button" class="btn btn-xs btn-glass">רענן הרשאת ניהול</button>
+              </div>
+              <div id="fbAdminControls" class="fb-admin-controls" hidden>
+                <section class="panel-section" aria-labelledby="fbAdminAccessTitle">
+                  <h4 id="fbAdminAccessTitle">גישה לגיבוי לפי חשבון</h4>
+                  <p class="small-note muted">בקש מהמשתמש להעתיק את ה־UID שמוצג לו אחרי התחברות, או העתק אותו מ־Authentication. הקלדה של UID לא בודקת אם החשבון קיים.</p>
+                  <label class="form-group" for="fbAdminUid">מזהה חשבון (UID)</label>
+                  <input id="fbAdminUid" class="input-glass" type="text" maxlength="128" dir="ltr" spellcheck="false" autocomplete="off" />
+                  <div class="btn-row">
+                    <button id="fbAdminLookup" type="button" class="btn btn-xs btn-glass">בדוק גישה</button>
+                    <button id="fbAdminApprove" type="button" class="btn btn-xs btn-primary" disabled>אשר גישה</button>
+                    <button id="fbAdminSuspend" type="button" class="btn btn-xs btn-glass" disabled>השעה גישה</button>
+                  </div>
+                  <p class="small-note fb-uid-row" id="fbAdminSelectedUidRow" hidden><span>מזהה שנבדק:</span> <bdi dir="ltr" id="fbAdminSelectedUid"></bdi></p>
+                  <p id="fbAdminAccessStatus" class="small-note" role="status"></p>
+                </section>
+                <section class="panel-section" aria-labelledby="fbAdminPolicyTitle">
+                  <h4 id="fbAdminPolicyTitle">מדיניות גיבוי</h4>
+                  <p class="small-note muted">אישור מראש חוסם קריאה ושמירה בענן לחשבונות שלא אושרו. לפני ההפעלה, אשר מי שצריך להמשיך לגבות. שינוי לא מוחק נתונים ולא עוצר עריכה מקומית.</p>
+                  <label class="toggle-card compact-toggle"><input type="checkbox" id="fbAdminRequire" disabled /><span>דרוש אישור מראש לכל חשבון Firebase</span></label>
+                  <button id="fbAdminSavePolicy" type="button" class="btn btn-xs btn-glass" disabled>שמור מדיניות</button>
+                </section>
+                <section class="panel-section" aria-labelledby="fbAdminDefaultsTitle">
+                  <h4 id="fbAdminDefaultsTitle">תבנית הגדרות מוצעת</h4>
+                  <p class="small-note muted">התבנית גלויה לכולם. היא אינה מכילה טקסט, כתוביות או מפתחות, ואינה משנה הגדרות עד שמשתמש בוחר להחיל אותה.</p>
+                  <div class="form-grid-2">
+                    <label class="form-group">עיצוב ASS<select id="fbAdminPreset" class="input-glass" disabled><option value="custom">עיצוב מותאם אישית</option><option value="source">עיצוב מקור</option><option value="may">תבנית מאי</option><option value="april">תבנית אפריל</option></select></label>
+                    <label class="form-group">שורות בכל קבוצת תרגום<select id="fbAdminBatch" class="input-glass" disabled><option value="20">20</option><option value="35" selected>35</option><option value="50">50</option></select></label>
+                  </div>
+                  <label class="toggle-card compact-toggle"><input type="checkbox" id="fbAdminFollow" checked disabled /><span>עקוב אחרי הכתובית המתנגנת</span></label>
+                  <button id="fbAdminSaveDefaults" type="button" class="btn btn-xs btn-primary" disabled>פרסם תבנית מוצעת</button>
+                </section>
+              </div>
+            </details>
+          </details>
+          <details id="fbSharedBox" class="full-backup-box" hidden>
+            <summary>תבנית הגדרות מוצעת של SubStudio</summary>
+            <p class="small-note muted">אפשר לבדוק ולהחיל בלי להתחבר. שום דבר לא משתנה לפני אישור.</p>
+            <div class="btn-row">
+              <button id="fbSharedCheck" type="button" class="btn btn-xs btn-glass">בדוק תבנית מוצעת</button>
+              <button id="fbSharedApply" type="button" class="btn btn-xs btn-primary" hidden>החל הגדרות</button>
+            </div>
+            <p id="fbSharedStatus" class="small-note" role="status"></p>
           </details>
           <details id="cloudBox" class="full-backup-box">
-            <summary>גיבוי וסנכרון בחשבון Google</summary>
+            <summary>גיבוי Google Drive קודם (אופציונלי)</summary>
             <p class="small-note muted">כבוי כברירת מחדל. שומר ב-Drive באזור פרטי של האפליקציה את הפרויקט הפעיל, נקודת הצפייה וההעדפות. לא מועלים הסרטון, מפתחות API, גופנים מקומיים, גרסאות בשם או הארכיון המקומי. הנתונים אינם מוצפנים מקצה לקצה.</p>
             <p class="small-note muted">כשהכרטיסייה פתוחה ומחוברת, האתר בודק ומעלה עדכונים בערך כל 15 שניות. שינוי שהגיע ממכשיר אחר יוצג לשחזור, ולא יחליף עבודה פתוחה לבד. בחוסר חיבור העבודה נשמרת מקומית.</p>
-            <label class="form-group" id="cloudClientRow">מזהה לקוח OAuth של האתר (ציבורי, לא סוד)
+            <label class="form-group" id="cloudClientRow">הגדרה מתקדמת לשחזור או סנכרון Drive קודם: מזהה OAuth המקורי
               <input id="cloudClientId" class="input-glass" type="text" maxlength="190" dir="ltr" autocomplete="off" placeholder="…apps.googleusercontent.com">
             </label>
             <p class="small-note muted" id="cloudSetupHint"><a href="./GOOGLE-DRIVE-SETUP.md" target="_blank" rel="noopener">הוראות הגדרה של הלקוח ב-Google Cloud</a></p>
@@ -1045,6 +1107,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.30"></script>
+  <script type="module" src="./app.js?v=1.8.31"></script>
 </body>
 </html>
