@@ -4,6 +4,7 @@
 import { fixHebrewTypography, subtitleReadingLimit, subtitlePositionGroup, isHebrewDialogue, findPreservedRomaji } from "./subtitle-engine.js";
 
 import { glossaryNameMap } from "./glossary.js";
+import { bgSetTimeout } from "./bg-timer.js";
 export { glossaryNameMap } from "./glossary.js";
 
 const SETTINGS_KEY = "meir_substudio_settings_free_v1";
@@ -136,12 +137,19 @@ function providerError(label, status, payload, retryAfterMs = 0) {
   if (explicitKeyRejection) { reason = causes[401]; kind = "auth"; }
   else if (/model_decommissioned|(?:model|endpoint).{0,130}(?:decommissioned|discontinued|retired|no longer (?:supported|available))|(?:decommissioned|retired).{0,24}model/i.test(marker)) { reason = causes[410]; kind = "model_gone"; }
   else if (/model_not_found|no endpoints found|model.{0,130}(?:not found|does not exist|not supported for generatecontent|do not have access)/i.test(marker)) { reason = causes[404]; kind = "model_gone"; }
+  // A deterministic rejection of the model id itself (e.g. Pollinations Classic
+  // repointing a catalog model at a removed upstream) is never retried as-is;
+  // the caller may repair it once through the provider's own catalog alias.
+  else if (/invalid model or alias/i.test(marker)) { reason = "הספק דחה את מזהה המודל, כנראה בעקבות שינוי אצל הספק. ניסיון תיקון אוטומטי דרך הקטלוג הרשמי, ואם לא יצליח — בחר מודל אחר."; kind = "model_gone"; }
   else if (/insufficient_(?:balance|credits|funds)|payment_required|billing.{0,20}(?:not enabled|required)/i.test(marker)) { reason = causes[402]; kind = "billing"; }
   else if (status !== 503 && /magicube|魔粒|KEY_BUDGET_EXHAUSTED|QUEST_POLLEN_(?:ONLY|RESTRICTED)|account[ _-]?(?:daily[ _-]?)?quota|quota.{0,24}for (?:this|your) account/i.test(marker)) { reason = "מכסת החשבון הקהילתית נגמרה. לא יופעל מסלול בתשלום."; kind = "account_quota"; }
   else if (status === 429 && /daily|per[ _-]?day|per[ _-]?24h|\brpd\b|quota.{0,80}(?:limit:\s*0|daily)|insufficient_quota|quota_exceeded_for_day|insufficient[ _-]?quota/i.test(marker)) { kind = "quota"; }
   else if (status === 429 && /rate.?limit|too many requests|per[ _-]?(?:minute|second)|\brpm\b|\btpm\b/i.test(marker)) { kind = "ratelimit"; }
   const retryable = kind === "server" || kind === "ratelimit";
   const error = new AiRequestError(`${label}: HTTP ${status || "?"}. ${reason}`, { status, retryable, kind, retryAfterMs });
+  // Flag only; never echo the provider's raw body. Lets the Classic caller try
+  // the same free model under its official catalog alias exactly once.
+  if (/invalid model or alias/i.test(marker)) error.invalidModel = true;
   error.modelQuota = kind === "quota" && /model.{0,35}(?:daily|quota|limit)|per[ _-]?model/i.test(marker);
   // Only a 401 whose body explicitly names the credential as invalid, expired
   // or leaked is proof about the key itself. A generic 401 can also mean an
@@ -240,7 +248,9 @@ async function requestJson(url, init, label) {
   const relay = () => controller.abort(init.signal.reason);
   if (init.signal?.aborted) relay();
   else init.signal?.addEventListener("abort", relay, { once: true });
-  const timer = setTimeout(() => controller.abort(), 60000);
+  // Abort timer must fire on time even from a hidden tab, so a stalled request
+  // cannot hang the whole run until the browser wakes the page's throttled timers.
+  const cancelAbortTimer = bgSetTimeout(() => controller.abort(), 60000);
   try {
     const res = await fetch(url, { ...init, signal: controller.signal, redirect: "error", credentials: "omit", referrerPolicy: "no-referrer" });
     const retryHeader = res.headers.get("retry-after")?.trim();
@@ -267,7 +277,7 @@ async function requestJson(url, init, label) {
     if (controller.signal.aborted) throw new AiRequestError(`${label}: חלף זמן ההמתנה. בדוק אם הספק ענה בלוח הבקרה לפני ניסיון נוסף.`, { kind: "timeout", retryable: true });
     throw new AiRequestError(`${label}: לא נוצר חיבור. בדוק רשת, הרחבות חוסמות וגישת דפדפן לספק.`, { kind: "network", retryable: true });
   } finally {
-    clearTimeout(timer);
+    cancelAbortTimer();
     init.signal?.removeEventListener("abort", relay);
   }
 }
@@ -465,7 +475,19 @@ export async function fetchProviderModels(provider, signal, { force = false } = 
       if (provider === "pollinations") ids = body.filter((m) => m?.community === false && m.paid_only === false && m.category === "text"
         && m.input_modalities?.includes?.("text") && m.output_modalities?.includes?.("text")
         && m.supported_endpoints?.includes?.("/v1/chat/completions")).map((m) => m.name);
-      if (provider === "classic") ids = body.filter((m) => m?.tier === "anonymous" && m.community === false && m.output_modalities?.includes?.("text")).map((m) => m.name);
+      if (provider === "classic") {
+        const free = body.filter((m) => m?.tier === "anonymous" && m.community === false && m.output_modalities?.includes?.("text"));
+        ids = free.map((m) => m.name);
+        // Official aliases of the same free anonymous models, kept for the
+        // bounded self-repair when a catalog model id breaks provider-side.
+        classicAliases = {};
+        for (const m of free) {
+          if (typeof m?.name !== "string") continue;
+          for (const alias of Array.isArray(m.aliases) ? m.aliases : []) {
+            if (typeof alias === "string" && alias && alias !== m.name && !classicAliases[alias]) classicAliases[alias] = m.name;
+          }
+        }
+      }
       if (provider === "ovh") {
         const available = ovhDetails.filter((m) => m?.available === true && /^(?:Visual LLM|Reasoning LLM|Large Language Models \(LLM\))$/.test(m.category)
           && m.metadata?.usage_information?.rate_limit?.rate_limit_api_anonymous?.some?.((r) => r.rate_limit_unit === "req/m" && r.rate_limit_value > 0));
@@ -485,11 +507,14 @@ export async function fetchProviderModels(provider, signal, { force = false } = 
     const favorites = AI_MODELS[provider];
     const rank = (id) => favorites.includes(id) ? favorites.indexOf(id) : 100;
     models.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-    cached = { ids: models, fetchedAt: Date.now() };
+    cached = { ids: models, fetchedAt: Date.now(), aliases: provider === "classic" ? { ...classicAliases } : null };
     catalogCache.set(provider, cached);
   }
-  return { models: cached.ids.map((id) => ({ id, label: id, free: true })), fetchedAt: cached.fetchedAt };
+  return { models: cached.ids.map((id) => ({ id, label: id, free: true })), fetchedAt: cached.fetchedAt, aliases: cached.aliases || null };
 }
+
+// Classic catalog aliases, refreshed with each catalog fetch.
+let classicAliases = {};
 
 async function attestQuestKey(key, signal) {
   const result = await requestJson(`${POLL_BASE}/account/key`, {
@@ -1001,6 +1026,22 @@ function extractJsonArray(rawText) {
 
 const CHAT_ENDPOINTS = Object.freeze({ modelscope: `${MODELSCOPE_BASE}/chat/completions`, ovh: `${OVH_BASE}/chat/completions`,
   classic: `${CLASSIC_BASE}/openai`, pollinations: `${POLL_BASE}/v1/chat/completions`, openrouter: `${OPENROUTER_BASE}/chat/completions` });
+// Classic self-repair, session-scoped: when the provider rejects a catalog
+// model id as invalid (deterministic HTTP 400), retry once through the model's
+// official alias from the same free catalog. Same provider, same anonymous
+// free model, no key, no provider switch, and the free-window pacing still
+// applies to the repaired send. The original request is never retried as-is.
+const classicSessionModelFix = new Map();
+async function classicAliasFor(model, signal) {
+  try {
+    const catalog = await fetchProviderModels("classic", signal);
+    for (const [alias, name] of Object.entries(catalog?.aliases || {})) {
+      if (name === model && alias !== model) return alias;
+    }
+  } catch {}
+  return "";
+}
+
 async function callFreeChat(systemPrompt, userPrompt, config, signal, beforeSend) {
   const { model, key, provider } = config;
   if (provider === "classic" && systemPrompt.length + userPrompt.length > 15000) {
@@ -1008,27 +1049,37 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, beforeSend
   }
   const quota = await checkFreeCloudConfig(config, signal);
   signal?.throwIfAborted();
-  beforeSend?.(provider);
   const headers = { "Content-Type": "application/json" };
   // No Authorization, cookies, payment negotiation, tool, redirect, user-defined
   // URL, provider override or billed fallback on the anonymous routes.
   if (Object.hasOwn(AI_KEY_LINKS, provider)) headers.Authorization = `Bearer ${key}`;
+  const postChat = (modelId) => {
+    beforeSend?.(provider);
+    return requestJson(CHAT_ENDPOINTS[provider], {
+      method: "POST", headers, signal,
+      body: JSON.stringify({ model: modelId, stream: false, ...(provider === "classic" ? { max_tokens: 1500 } : {}),
+        ...(provider === "openrouter" ? {
+          provider: { allow_fallbacks: false, max_price: { prompt: 0, completion: 0, request: 0, image: 0 } },
+          plugins: ["web", "file-parser", "response-healing"].map(id => ({ id, enabled: false }))
+        } : {}), messages: [
+        { role: "system", content: systemPrompt }, { role: "user", content: userPrompt }
+      ] })
+    }, aiModelLabel(config));
+  };
   let json;
-  try { json = await requestJson(CHAT_ENDPOINTS[provider], {
-    method: "POST", headers, signal,
-    body: JSON.stringify({ model, stream: false, ...(provider === "classic" ? { max_tokens: 1500 } : {}),
-      ...(provider === "openrouter" ? {
-        provider: { allow_fallbacks: false, max_price: { prompt: 0, completion: 0, request: 0, image: 0 } },
-        plugins: ["web", "file-parser", "response-healing"].map(id => ({ id, enabled: false }))
-      } : {}), messages: [
-      { role: "system", content: systemPrompt }, { role: "user", content: userPrompt }
-    ] })
-  }, aiModelLabel(config)); }
+  try { json = await postChat(provider === "classic" && classicSessionModelFix.get(model) || model); }
   catch (err) {
-    if (provider === "openrouter" && err?.openRouterDiagnostic && err.status === 429 && quota) {
+    if (provider === "classic" && err?.invalidModel === true && !classicSessionModelFix.has(model)) {
+      const alias = await classicAliasFor(model, signal);
+      if (alias) {
+        classicSessionModelFix.set(model, alias);
+        try { json = await postChat(alias); }
+        catch (retryErr) { throw retryErr; }
+      } else throw err;
+    } else if (provider === "openrouter" && err?.openRouterDiagnostic && err.status === 429 && quota) {
       err.message += ` לפני הבקשה: ${describeOpenRouterQuota(quota)}`;
-    }
-    throw err;
+      throw err;
+    } else throw err;
   }
   if (provider === "openrouter" && json?.usage?.cost !== undefined && json.usage.cost !== 0 && json.usage.cost !== "0") {
     throw new AiRequestError("OpenRouter החזיר נתון עלות שאינו אפס. התרגום נעצר ולא נשמר. בדוק את הפעילות בחשבונך.", { kind: "billing" });

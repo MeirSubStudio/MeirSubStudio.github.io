@@ -157,6 +157,12 @@ export async function loadVideoSource() {
   return handle ? { handle } : null;
 }
 
+// רשומת ריצת תרגום: ספירות בלבד (בלי תוכן כתוביות), מקומית במכשיר בלבד.
+// מאפשרת להציע השלמה של ריצה שהופסקה אחרי רענון, הקפאה או סגירה.
+export const loadTranslationRun = () => kvGet('translation_run_v1');
+export const saveTranslationRun = (payload) => kvSet('translation_run_v1', { ...payload, savedAt: new Date().toISOString() });
+export const clearTranslationRun = () => kvDelete('translation_run_v1');
+
 // Sync metadata and recovery stay device-local; no OAuth tokens are persisted.
 export const loadCloudLocal = () => kvGet('cloud_sync_v1');
 export const saveCloudLocal = (payload) => kvSet('cloud_sync_v1', payload);

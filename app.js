@@ -6,7 +6,7 @@ import {
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit, countSubtitleChars,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, QA_LINE_LIMIT, QA_MIN_DURATION, QA_MAX_DURATION, QA_MAX_AUTO_OVERLAP, qaLineWrap
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.34";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.35";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -15,8 +15,10 @@ import {
   requestPersistentStorage, saveActiveSession, loadActiveSession,
   saveVideoSource, loadVideoSource, clearVideoHandle,
   saveProjectArchive, listProjectArchives, deleteProjectArchive,
-  savePreviewFonts, loadPreviewFonts, clearPreviewFonts, saveFirebaseRestore
+  savePreviewFonts, loadPreviewFonts, clearPreviewFonts, saveFirebaseRestore,
+  loadTranslationRun, saveTranslationRun, clearTranslationRun
 } from "./storage-db.js";
+import { bgWait } from "./bg-timer.js";
 
 import { assTemplateMode, isSpokenAssStyle } from "./ass-template.js";
 import { createAssPreview } from "./ass-preview.js";
@@ -227,23 +229,26 @@ function buildSessionSnapshot() {
 }
 
 let saveTimer = null, cloudSync = null, firebaseSync = null, initCloud, firebaseRestoring = false;
+// שמירת הסשן בפועל. מחזירה Promise שמציין אם הכתיבה ל-IndexedDB אומתה,
+// כדי שריצת תרגום תוכל להמתין לאישור לפני האצווה הבאה ולהזהיר על כשל.
+function saveSnapshotNow() {
+  const snap = buildSessionSnapshot();
+  const written = saveActiveSession(snap).then(() => true, () => false);
+  cloudSync?.dirty();
+  // גיבוי משני קל ב-localStorage (רק אם נכנס בגבול)
+  try {
+    const tiny = JSON.stringify({ projectId: snap.projectId, subFileName: snap.subFileName, globalStyle: snap.globalStyle, cues: snap.cues, assDoc: snap.assDoc });
+    if (tiny.length < 3500000) localStorage.setItem(AUTOSAVE_KEY, tiny);
+  } catch {}
+  return written;
+}
 function persistAutosave(immediate = false, {playbackTick = false} = {}) {
   if (firebaseRestoring) return;
   // Continuous playback is local; Firebase saves the position along with other changes, or on pause/seek.
   if (!playbackTick) firebaseSync?.dirty();
-  const runSave = () => {
-    const snap = buildSessionSnapshot();
-    saveActiveSession(snap).catch(() => {});
-    cloudSync?.dirty();
-    // גיבוי משני קל ב-localStorage (רק אם נכנס בגבול)
-    try {
-      const tiny = JSON.stringify({ projectId: snap.projectId, subFileName: snap.subFileName, globalStyle: snap.globalStyle, cues: snap.cues, assDoc: snap.assDoc });
-      if (tiny.length < 3500000) localStorage.setItem(AUTOSAVE_KEY, tiny);
-    } catch {}
-  };
   clearTimeout(saveTimer);
-  if (immediate) runSave();
-  else saveTimer = setTimeout(runSave, 250);
+  if (immediate) saveSnapshotNow();
+  else saveTimer = setTimeout(() => { saveSnapshotNow(); }, 250);
 }
 
 async function loadAutosave() {
@@ -1944,6 +1949,7 @@ function updateAiRunIndicators({ running, pct = 0, modelLabel = "", summary = ""
   if (running) {
     clearTimeout(aiPillTimer);
     chip?.classList.remove("hidden");
+    $("aiBgStatusResume")?.classList.add("hidden");
     if ($("aiBgStatusText")) $("aiBgStatusText").textContent = `✨ מתרגם ברקע: ${pct}%${modelLabel ? ` · ${modelLabel}` : ""}`;
     if (pill) {
       pill.textContent = `✨ מתרגם ${pct}%`;
@@ -1973,17 +1979,26 @@ function updateAiRunIndicators({ running, pct = 0, modelLabel = "", summary = ""
   }
 }
 
+// המתנות הריצה עוברות בטיימר עמיד-רקע: setTimeout רגיל נעצר או מצטמצם
+// בכרטיסייה מוסתרת, ואז ההמתנה לחלון החינמי או ל-cooldown "נתקעת".
 function waitForAiRetry(ms, signal) {
-  if (signal.aborted) return Promise.resolve();
-  return new Promise((resolve) => {
-    const finish = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", finish);
-      resolve();
-    };
-    const timer = setTimeout(finish, ms);
-    signal.addEventListener("abort", finish, { once: true });
-  });
+  return bgWait(ms, signal);
+}
+
+// אחרי רענון/הקפאה/סגירה באמצע ריצה: מציעים השלמה מכפתור אחד בצ'יפ הצף.
+// השורות שתורגמו כבר נמצאות בפרויקט המשוחזר; ההשלמה מדלגת עליהן ולא
+// שולחת אותן מחדש. אין המשך אוטומטי — רק בלחיצה של המשתמש.
+async function offerInterruptedTranslation() {
+  let rec = null;
+  try { rec = await loadTranslationRun(); } catch {}
+  if (!rec || typeof rec !== "object" || rec.status === "done") return;
+  if (rec.projectId !== state.projectId || !state.cues.length) return;
+  const remaining = state.cues.filter((c) => isAiTranslationTarget(c, { onlyUntranslated: true })).length;
+  if (!remaining) { clearTranslationRun().catch(() => {}); return; }
+  updateAiRunIndicators({ running: false, summary: `⏸ ריצת תרגום הופסקה · ${rec.doneCount || 0} שורות נשמרו · נותרו ${remaining} להשלמה` });
+  $("aiBgStatus")?.classList.remove("hidden");
+  $("aiBgStatusResume")?.classList.remove("hidden");
+  if ($("aiBatchNotice")) $("aiBatchNotice").textContent = `ריצת התרגום הקודמת הופסקה באמצע (${rec.doneCount || 0} שורות נשמרו). לחץ «המשך שורות חסרות» כדי להשלים בלי לתרגם מחדש שורות שכבר נשמרו.`;
 }
 
 async function runBatchAiTranslation({ resume = false } = {}) {
@@ -2038,6 +2053,7 @@ async function runBatchAiTranslation({ resume = false } = {}) {
   $("btnAiResumeRun").disabled = true;
   $("btnAiCancelRun").classList.remove("hidden");
   $("aiBgStatusStop")?.classList.remove("hidden");
+  $("aiBgStatusResume")?.classList.add("hidden");
   setBusy(true);
 
   const batchSize = Math.min(runnable.some((s) => s.provider === "classic") ? 12 : 50, Math.max(1, Math.trunc(Number(opts.batchSize)) || 35));
@@ -2059,6 +2075,21 @@ async function runBatchAiTranslation({ resume = false } = {}) {
   };
   let lastClassicSend = null;
   const blockedProviders = new Set();
+  let cooldownResumeUsed = false;
+  // רשומת ריצה מתמשכת: ספירות בלבד (בלי תוכן), לנקודת המשך אחרי רענון או הופעלה מחדש.
+  const runRecord = { projectId: state.projectId, subFileName: state.subFileName || "", total: targets.length, doneCount: 0, skippedCount: 0, status: "running", startedAt: new Date().toISOString() };
+  let storageWarned = false;
+  const checkpointRun = async (status = "running") => {
+    const ok = await saveSnapshotNow();
+    if (ok === false && !storageWarned) {
+      storageWarned = true;
+      showToast("⚠️ הדפדפן לא אישר שמירה מקומית. התרגום ממשיך, אבל מומלץ לייצא גיבוי או לפנות שטח אחסון כדי לא לאבד שורות ברענון.", "error");
+    }
+    runRecord.doneCount = doneCount;
+    runRecord.skippedCount = skippedCount;
+    runRecord.status = status;
+    try { await saveTranslationRun(runRecord); } catch {}
+  };
   let config = resolveAiConfig({ ...settings, [`${runnable[0].provider}Model`]: runnable[0].model }, runnable[0].provider);
   updateAiRunIndicators({ running: true, modelLabel: aiModelLabel(config) });
   const updateProgress = () => {
@@ -2092,6 +2123,7 @@ async function runBatchAiTranslation({ resume = false } = {}) {
   };
 
   try {
+    await checkpointRun();
     const fallbackStillApproved = (step) => {
       const currentSettings = loadAiSettings();
       const trulyFirst = step === plan[0];
@@ -2229,8 +2261,38 @@ async function runBatchAiTranslation({ resume = false } = {}) {
               : "הספק הגביל את קצב הבקשות (HTTP 429); לא יישלחו אליו עוד אצוות בהרצה זו"
             : shortFailReason(err);
           const failedLabel = aiModelLabel(config);
+          const failedStepIdx = stepIdx;
           stepIdx = nextPlanStepIndex(runnable, stepIdx, failure, (step) => loadAiSettings().autoFallback && fallbackStillApproved(step), blockedProviders);
           if (stepIdx >= runnable.length) {
+            // עצירה בגלל הגבלת קצב או מכסה: המתנה אחת מתוזמנת לפי Retry-After
+            // של הספק (או דקה שמרנית אחת כשאין כותרת), ואז הריצה ממשיכה מאותה
+            // קבוצה ואותו מסלול. בלי סיבוב מפתחות/רשת ובלי לולאת ניסיונות.
+            const requested = Number(err?.retryAfterMs) || 0;
+            const isThrottle = failure === "provider_cooldown" || failure === "ratelimit";
+            const isQuota = failure === "quota" || failure === "account_quota";
+            let cooldownMs = 0;
+            if (!cooldownResumeUsed) {
+              // אוטומטית רק כשאפשר לכבד את מלוא ההמתנה שביקש הספק: בקשה מעל 30
+              // דקות לא מקוצרת — הריצה נעצרת עם הנחיית המשך ידני במקום.
+              if (isThrottle) cooldownMs = requested > 0 ? (requested <= 1800000 ? requested : 0) : 60000;
+              else if (isQuota && requested > 0 && requested <= 1800000) cooldownMs = requested;
+            }
+            if (cooldownMs) {
+              cooldownResumeUsed = true;
+              const stamp = new Date().toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
+              const waitMsg = `${stamp} — ${failedLabel}: ${reason}. ההרצה ממשיכה אוטומטית בעוד ${Math.ceil(cooldownMs / 1000)} שניות, לפי בקשת הספק. אפשר לעצור בכל רגע.`;
+              switchEvents.push(waitMsg);
+              renderFallbackEvents(switchEvents);
+              $("aiProgressLog").textContent = waitMsg;
+              await waitForAiRetry(cooldownMs, state.aiAbortCtrl.signal);
+              if (state.aiAbortCtrl.signal.aborted) break;
+              const resumeMsg = `${stamp} — ${failedLabel}: חלפה ההשהייה שביקש הספק. ממשיכים מאותה נקודה.`;
+              switchEvents.push(resumeMsg);
+              renderFallbackEvents(switchEvents);
+              $("aiProgressLog").textContent = resumeMsg;
+              stepIdx = failedStepIdx; // חזרה לאותו מסלול ואותה קבוצה אחרי ההשהייה
+              continue;
+            }
             noteSwitch(failedLabel, reason, "");
             const holdbacks = plan.filter((step) => step.skipped);
             const cloudGap = !opts.crossCloud || holdbacks.some((step) => step.skipped.includes("אישור שיתוף"));
@@ -2256,7 +2318,7 @@ async function runBatchAiTranslation({ resume = false } = {}) {
             } else skippedCount++;
           });
           updateProgress();
-          persistAutosave(true);
+          await checkpointRun(); // שמירה מאומתת לפני האצווה הבאה — שורות שאומתו לא הולכות לאיבוד ברענון
           firebaseSync?.dirty(true); // Queue the committed rows during the run, not at the end.
           refreshAllViews();
         }
@@ -2264,7 +2326,7 @@ async function runBatchAiTranslation({ resume = false } = {}) {
 
       if (state.aiAbortCtrl.signal.aborted) break;
       updateProgress();
-      persistAutosave(true);
+      await checkpointRun();
       refreshAllViews();
     }
 
@@ -2274,19 +2336,23 @@ async function runBatchAiTranslation({ resume = false } = {}) {
       $("aiProgressLog").textContent = summary;
       $("aiProgressLabel").textContent = `התרגום הסתיים · ${aiModelLabel(config)}`;
       updateAiRunIndicators({ running: false, summary: `✅ התרגום הושלם — ${doneCount} שורות` });
+      clearTranslationRun().catch(() => {});
     }
   } catch (err) {
     if (!state.aiAbortCtrl?.signal.aborted) {
-      const error = `❌ התרגום נעצר: ${err.message} ${doneCount ? `נשמרו ${doneCount} שורות מאצוות שהושלמו.` : "לא נשמרו שורות מההרצה."}${opts.autoFallback ? "" : " המעבר האוטומטי כבוי."}`;
+      await checkpointRun("error");
+      const savedLine = doneCount ? `נשמרו ${doneCount} שורות חדשות מאצוות שהושלמו.` : "לא נשמרו שורות חדשות בהרצה זו. תרגומים שהושלמו קודם נשארים בפרויקט כמו שהם.";
+      const error = `❌ התרגום נעצר: ${err.message} ${savedLine}${opts.autoFallback ? "" : " המעבר האוטומטי כבוי."}`;
       $("aiProgressLog").textContent = error;
       showToast(error, "error");
-      updateAiRunIndicators({ running: false, summary: `❌ התרגום נעצר — ${doneCount} שורות נשמרו` });
+      updateAiRunIndicators({ running: false, summary: doneCount ? `❌ התרגום נעצר — ${doneCount} שורות חדשות נשמרו` : "❌ התרגום נעצר — התרגומים הקיימים לא נפגעו" });
     }
   } finally {
     if (state.aiAbortCtrl.signal.aborted) {
-      const msg = `התרגום בוטל. נשמרו ${doneCount} שורות מאצוות שהושלמו.`;
+      await checkpointRun("stopped");
+      const msg = doneCount ? `התרגום בוטל. נשמרו ${doneCount} שורות מאצוות שהושלמו.` : "התרגום בוטל לפני שנשמרו שורות חדשות. התרגומים הקיימים נשארו כמו שהם.";
       $("aiProgressLog").textContent = msg;
-      updateAiRunIndicators({ running: false, summary: `⏹ התרגום הופסק — ${doneCount} שורות נשמרו` });
+      updateAiRunIndicators({ running: false, summary: doneCount ? `⏹ התרגום הופסק — ${doneCount} שורות נשמרו` : "⏹ התרגום הופסק — אין שורות חדשות; הקיימות נשמרו" });
     }
     state.aiAbortCtrl = null;
     updateAiResetButton();
@@ -4206,7 +4272,12 @@ function bindEvents() {
   // צ'יפ התרגום ברקע
   $("aiBgStatusOpen")?.addEventListener("click", () => openAiWorkspace({ progress: true }));
   $("aiBgStatusStop")?.addEventListener("click", () => { state.aiAbortCtrl?.abort(); });
-  $("aiBgStatusDismiss")?.addEventListener("click", () => { $("aiBgStatus").classList.add("hidden"); $("aiBgStatusStop")?.classList.remove("hidden"); });
+  $("aiBgStatusDismiss")?.addEventListener("click", () => { $("aiBgStatus").classList.add("hidden"); $("aiBgStatusStop")?.classList.remove("hidden"); $("aiBgStatusResume")?.classList.add("hidden"); });
+  $("aiBgStatusResume")?.addEventListener("click", () => {
+    $("aiBgStatusResume").classList.add("hidden");
+    $("aiBgStatus").classList.add("hidden");
+    void runBatchAiTranslation({ resume: true });
+  });
   // Revert confirmed AI translations only; never overwrite someone's manual subtitle edits.
   $("btnRestoreRomaji")?.addEventListener("click", () => {
     if (state.aiAbortCtrl || state.singleAiController || comparisonController) return showToast("המתן לסיום פעולת התרגום לפני השחזור.");
@@ -5114,7 +5185,7 @@ function bindEvents() {
         const {ai,ass} = prefs;
         const safeAi = Object.fromEntries(['provider','autoFallback','rankedMode','modelOrder','localLast',...AI_CLOUD_PROVIDERS.map(p => `${p}Model`)].map(k => [k,ai[k]]));
         const recovery = JSON.stringify(buildFullBackup({project:projectBackupObject(buildSessionSnapshot()),
-          archives, settings:{ai:safeAi,ass,player:mediaControls.soundPreferences(),export:exportOptions(),playbackRate:prefs.playbackRate}, previewFontsBase64:encodeBackupFonts(localAssFonts).data, sealedKeys:null, appVersion:'1.8.34'}));
+          archives, settings:{ai:safeAi,ass,player:mediaControls.soundPreferences(),export:exportOptions(),playbackRate:prefs.playbackRate}, previewFontsBase64:encodeBackupFonts(localAssFonts).data, sealedKeys:null, appVersion:'1.8.35'}));
         assertNoPlainSecrets(recovery, knownSecrets());
         if (archives.length > 60 || new Blob([recovery]).size > SITE_BACKUP_LIMIT) throw new Error('עותק הבטיחות המקומי גדול מדי. לא בוצע שחזור.');
         clearTimeout(saveTimer);
@@ -5171,7 +5242,7 @@ function bindEvents() {
         .map((row) => ({ id: row.id, kind: row.kind, name: row.name || "", cueCount: row.cueCount || 0, updatedAt: row.updatedAt || "", snapshot: projectBackupObject(row.snapshot) }));
       if (archives.length > 60) throw new BackupError("יש יותר מ-60 פריטים בארכיון ובגרסאות בשם. אפשר לייצא את הפרויקט הפתוח בנפרד; דבר לא נמחק.");
       const backup = buildFullBackup({ project: projectBackupObject(buildSessionSnapshot()), settings: { ai, ass: { typography, legacyRtl }, player, export:exportOptions(), playbackRate:Number($("playbackRateSel").value) || 1 },
-        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.34" });
+        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.35" });
       const textOut = JSON.stringify(backup);
       assertNoPlainSecrets(textOut, Object.values(keys).flat());
       if (textOut.length > SITE_BACKUP_LIMIT) throw new BackupError("הגיבוי גדול מהמגבלה (192 MB). ייצא את הפרויקט והארכיון בנפרד.");
@@ -5438,11 +5509,15 @@ function applyGlobalStyleToInputs() {
   }
   refreshAllViews();
 
+  await offerInterruptedTranslation();
+
   // שמירה מיידית לפני סגירת דפדפן, מעבר לשונית או כיבוי מחשב
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") { savePlaybackPosition(); persistAutosave(true); }
   });
   window.addEventListener("pagehide", () => { savePlaybackPosition(); persistAutosave(true); });
+  // Chrome מכריז "freeze" לפני הקפאת כרטיסייה ברקע: שומרים נקודת מצב אחרונה.
+  document.addEventListener("freeze", () => { savePlaybackPosition(); persistAutosave(true); });
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch(() => {});
