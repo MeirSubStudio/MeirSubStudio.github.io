@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.35" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.36" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -575,7 +575,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.35</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.36</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -599,6 +599,7 @@
           <ul id="aiFallbackList" class="fallback-list hidden"></ul>
         </div>
         <p id="aiBatchNotice" class="small-note" role="status"></p>
+        <div id="aiStopActions" class="hidden" role="group" aria-label="פעולות אחרי עצירת תרגום"></div>
         <p id="aiPanelNotice" class="small-note" role="status"></p>
         <section class="ai-engine-panel" aria-labelledby="aiEngineTitle">
           <div class="ai-section-head"><div><h4 id="aiEngineTitle">ספק, מודל ומפתח</h4><p class="small-note muted">לבדיקה, לשורה אחת ולתרגום מלא כשסדר הגיבוי כבוי.</p></div></div>
@@ -1131,6 +1132,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.35"></script>
+  <script type="module" src="./app.js?v=1.8.36"></script>
 </body>
 </html>

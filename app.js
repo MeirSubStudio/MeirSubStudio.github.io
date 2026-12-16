@@ -6,7 +6,7 @@ import {
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit, countSubtitleChars,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, QA_LINE_LIMIT, QA_MIN_DURATION, QA_MAX_DURATION, QA_MAX_AUTO_OVERLAP, qaLineWrap
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions } from "./translator-engine.js?v=1.8.35";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions, classicKnownDown, deriveEstablishedNames } from "./translator-engine.js?v=1.8.36";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -1478,8 +1478,14 @@ function renderChainPreview() {
   const main = steps[0];
   const firstName = main ? main.label : "אין מודל בתוכנית";
   const ready = steps.find((step) => !step.skipped);
-  $("aiRunRoute").textContent = main?.skipped && ready ? `${firstName} ידולג. ניסיון ראשון: ${ready.label}.`
+  const routeText = main?.skipped && ready ? `${firstName} ידולג. ניסיון ראשון: ${ready.label}.`
     : `${firstName}${main?.skipped ? ` · ${main.skipped}` : ""}`;
+  const opts0 = getCurrentAiTranslateOpts();
+  const picker = opts0.provider ? AI_LABELS[opts0.provider] : "";
+  const modeNote = opts0.rankedMode
+    ? ` · מצב רשימת סדר פעיל: ההרצה והמשך השורות יתחילו במסלול הראשון ברשימה${picker && ready && ready.provider !== opts0.provider ? `, לא ב-${picker} שבבורר` : ""}`
+    : " · לפי הבורר (רשימת הסדר כבויה)";
+  $("aiRunRoute").textContent = routeText + modeNote;
 }
 
 function renderModelOrder(settings = loadAiSettings(), focus = null) {
@@ -1916,6 +1922,10 @@ async function translateSingleCueById(cueId, btnEl = null, onceConfig = null) {
 
 // סיבה קצרה וברורה לכשל של מנוע, לתצוגה בדיווח המעברים
 function shortFailReason(err) {
+  const base = shortFailReasonBase(err);
+  return err?.status && !/HTTP/.test(base) ? `${base} (HTTP ${err.status})` : base;
+}
+function shortFailReasonBase(err) {
   if (err?.openRouterDiagnostic) return err.message;
   switch (fallbackFailureKind(err)) {
     case "provider_cooldown": return "הספק ביקש להמתין (HTTP 429). ספק זה ידולג בהרצה הנוכחית";
@@ -1926,11 +1936,11 @@ function shortFailReason(err) {
     case "free_key": return err.message || "המפתח לא אומת למסלול החינמי";
     case "classic_wait": return "לא נפתח חלון Classic חינמי נוסף";
     case "ratelimit": return "חריגה מקצב הבקשות";
-    case "model_gone": return "המודל לא זמין או הוצא משימוש";
+    case "model_gone": return /קטלוג/.test(err?.message || "") ? err.message : "המודל לא זמין או הוצא משימוש";
     case "server": return err.status ? `הספק לא זמין כרגע (HTTP ${err.status})` : "הספק לא זמין כרגע";
     case "timeout": return "זמן ההמתנה לספק הסתיים";
     case "network": return "אין חיבור לספק";
-    case "bad_response": return "התקבלה תגובה לא תקינה מהמודל";
+    case "bad_response": return err?.fidelity ? err.message.slice(err.message.indexOf(": ") + 2).replace(/[.\s]+$/, "") : "התקבלה תגובה לא תקינה מהמודל";
     default: return err?.message || "שגיאה לא ידועה";
   }
 }
@@ -2001,14 +2011,151 @@ async function offerInterruptedTranslation() {
   if ($("aiBatchNotice")) $("aiBatchNotice").textContent = `ריצת התרגום הקודמת הופסקה באמצע (${rec.doneCount || 0} שורות נשמרו). לחץ «המשך שורות חסרות» כדי להשלים בלי לתרגם מחדש שורות שכבר נשמרו.`;
 }
 
-async function runBatchAiTranslation({ resume = false } = {}) {
+
+// אחרי עצירה: שתי פעולות מפורשות בלבד. אין מעבר אוטומטי בין ספקים ואין לולאה:
+// כל ניסיון נוסף דורש לחיצה ואישור. המסלול המוצע הוא הבא ברשימת הסדר ששמרת
+// (שאינו אחד מהספקים שנכשלו ושהגדרותיו תקינות), לא דירוג איכות.
+
+// זמן חידוש מהספק, בלי להמציא: איפוס מוצהר (חותמת איפוס מהספק), Retry-After
+// (המועד המוקדם ביותר לניסיון נוסף, לא חידוש מכסה), או לא ידוע. ההמתנה הפנימית
+// של דקה כשאין כותרת אינה מידע מהספק ולא מוצגת כזמן חידוש.
+function quotaInfoFor(err, failure) {
+  if (!["provider_cooldown", "ratelimit", "quota", "account_quota", "billing"].includes(failure)) return null;
+  const now = Date.now();
+  if (err?.resetAtMs > now && err.resetAtMs <= now + 7 * 86400000) return { kind: "reset", at: err.resetAtMs };
+  if (err?.retryAfterFromHeader && err.retryAfterMs > 0) return { kind: "retry", at: now + err.retryAfterMs };
+  return { kind: "unknown" };
+}
+let quotaTimer = null;
+function quotaLine(q) {
+  const fmt = (ms) => new Date(ms).toLocaleString("he-IL", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const left = (ms) => { const t = Math.max(0, Math.ceil((ms - Date.now()) / 1000)); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60; return `${h ? h + ":" : ""}${String(m).padStart(h ? 2 : 1, "0")}:${String(s).padStart(2, "0")}`; };
+  if (q.kind === "unknown") return () => "הספק לא סיפק זמן אמין לחידוש המכסה או לניסיון נוסף. מועד החידוש לא ידוע, ולכן לא מוצג שעון.";
+  if (q.kind === "reset") return () => Date.now() >= q.at ? "מועד האיפוס שהספק דיווח עליו חלף. אפשר לנסות שוב ידנית; לא מובטח שהמכסה חזרה במלואה." : `הספק דיווח על איפוס ב-${fmt(q.at)} (בעוד ${left(q.at)}). זה מועד שהספק דיווח עליו, לא הבטחה שהמכסה תחזור במלואה או שלא תהיה מגבלה אחרת.`;
+  return () => Date.now() >= q.at ? "זמן ההמתנה שביקש הספק חלף. אפשר לנסות שוב ידנית; לא נשלחה בקשה אוטומטית." : `הספק ביקש להמתין עד ${fmt(q.at)} (בעוד ${left(q.at)}). זה המועד המוקדם ביותר לניסיון נוסף (Retry-After), לא מועד חידוש מכסה.`;
+}
+const failedProviders = new Set();
+const failedRoutes = new Set(); // provider:model, for failures that are specific to one model
+let lastStop = null;
+function nextEligibleRoute() {
+  const settings = loadAiSettings();
+  const order = sanitizeModelOrder(settings.modelOrder);
+  for (const row of order) {
+    if (failedProviders.has(row.provider) || failedRoutes.has(`${row.provider}:${row.model}`)) continue;
+    if (row.provider === "classic" && classicKnownDown()) continue;
+    if (row.provider === "local" && !settings.localLast) continue;
+    try { validateAiConfig(resolveAiConfig({ ...settings, [`${row.provider}Model`]: row.model }, row.provider)); } catch { continue; }
+    return { route: row, order: [row] };
+  }
+  return null;
+}
+const countTranslated = () => state.cues.filter((c) => isHebrewDialogue(c.text) || hasAiTranslation(c)).length;
+function renderStopActions() {
+  const box = $("aiStopActions");
+  if (!box) return;
+  box.replaceChildren();
+  if (!lastStop) { if (quotaTimer) { clearInterval(quotaTimer); quotaTimer = null; } box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  if (quotaTimer) { clearInterval(quotaTimer); quotaTimer = null; }
+  if (lastStop.quota) {
+    const qEl = document.createElement("p");
+    qEl.id = "aiQuotaInfo"; qEl.className = "small-note"; qEl.setAttribute("role", "status");
+    const text = quotaLine(lastStop.quota);
+    qEl.textContent = text();
+    if (lastStop.quota.kind !== "unknown") quotaTimer = setInterval(() => { if (!qEl.isConnected) { clearInterval(quotaTimer); quotaTimer = null; return; } qEl.textContent = text(); }, 1000);
+    box.append(qEl);
+  }
+  const note = document.createElement("p");
+  note.className = "small-note";
+  const cand = nextEligibleRoute();
+  if (!cand) {
+    note.textContent = `המסלול ${lastStop.label} נעצר. אין כרגע מסלול חלופי שעומד בתנאים ברשימת הסדר שלך. הוסף מסלול (למשל OVHcloud ללא מפתח, או מפתח שמור) ואז לחץ «המשך שורות חסרות». התרגומים שנשמרו נשארו.`;
+    box.append(note);
+    return;
+  }
+  const label = aiModelLabel(cand.route);
+  const missing = state.cues.filter((c) => isAiTranslationTarget(c, { onlyUntranslated: true })).length;
+  note.textContent = `המסלול ${lastStop.label} נעצר. החלופה המוצעת: ${label}. היא נבחרה כי היא הבאה ברשימת הסדר ששמרת, אחרי המסלולים שנכשלו, וההגדרות שלה תקינות. זו לא הערכת איכות. כל כפתור מריץ רק את המודל הזה: אם הוא נכשל, ההרצה נעצרת ואין מעבר אוטומטי למודל או לספק אחר, ותוצע בחירה נוספת. הבחירה חלה על ההרצה הזו בלבד והסדר השמור לא ישתנה.`;
+  const row = document.createElement("div");
+  row.className = "btn-row";
+  const resume = document.createElement("button");
+  resume.type = "button"; resume.className = "btn btn-sm btn-primary"; resume.dataset.stopAction = "resume";
+  resume.textContent = `המשך ${missing} שורות חסרות עם ${label} (מומלץ)`;
+  resume.onclick = () => runAlternativeRoute("resume");
+  const restart = document.createElement("button");
+  restart.type = "button"; restart.className = "btn btn-sm btn-glass"; restart.dataset.stopAction = "restart";
+  restart.textContent = `תרגם מחדש מההתחלה בעותק נפרד עם ${label}`;
+  restart.onclick = () => runAlternativeRoute("restart");
+  row.append(resume, restart);
+  box.append(note, row);
+}
+async function runAlternativeRoute(mode) {
+  const msg = (t) => { $("aiBatchNotice").textContent = t; };
+  if (state.aiAbortCtrl || state.singleAiController) return msg("יש כבר תרגום פעיל.");
+  const cand = nextEligibleRoute();
+  if (!cand) { renderStopActions(); return; }
+  const label = aiModelLabel(cand.route), provider = AI_LABELS[cand.route.provider];
+  const missing = state.cues.filter((c) => isAiTranslationTarget(c, { onlyUntranslated: true })).length;
+  const translated = countTranslated();
+  // שמות שכבר נקבעו בתרגום הקיים: שחזור דטרמיניסטי, אכיפה מקומית לפני שמירה.
+  const pairs = state.cues.filter((c) => c.original && isHebrewDialogue(c.text)).map((c) => ({ en: c.original, he: c.text }));
+  const derived = deriveEstablishedNames(pairs, $("aiGlossaryInput")?.value || "", $("aiCustomInstructions")?.value || "");
+  const fmt = (list) => list.slice(0, 8).join("; ") + (list.length > 8 ? `; ועוד ${list.length - 8}` : "");
+  const termReport = [
+    "הגנה חלקית על שמות ומונחים, לא על כולם:",
+    `• ${derived.established.size} שמות נקבעו מהתרגום הקיים (לפי התאמת תעתוק) ויאכפו מקומית לפני שמירה, לצד פריטי המילון וההוראות שהזנת בצורת "מקור = עברית". שורה שלא תתאים לא תישמר והריצה עלולה להיעצר.`,
+    derived.unresolved.length ? `• אותו שם בכמה כתיבים בתרגום הקיים (לא הוכרע; יותרו רק הכתיבים הקיימים, מומלץ להוסיף למילון): ${fmt(derived.unresolved.map((u) => `${u.name}: ${u.forms.map(([f, n]) => `${f} ×${n}`).join(" / ")}`))}.` : "",
+    derived.unmatched.length ? `• שמות שלא אותרה להם התאמה בתרגום הקיים (לא נאכפים מעבר לתעתוק סביר): ${fmt(derived.unmatched.map((u) => u.name))}.` : "",
+    "• מונחים ומושגים שאינם שמות ואינם במילון לא מוגנים: אי אפשר לשחזר אותם בבטחה מתרגום קיים, והמודל עשוי לנסח אותם אחרת."
+  ].filter(Boolean).join("\n");
+  const always = "בכל מקרה יישלחו גם המילון וההוראות שהזנת (כולל הכתיבים בעברית שבהם), שם היצירה והז'אנר.";
+  if (mode === "resume") {
+    if (!confirm(`להמשיך רק את ${missing} השורות החסרות עם ${label}?\nההרצה תשתמש רק במודל הזה (בלי מעבר אוטומטי למודל או לספק אחר אם הוא נכשל), רק בהרצה הזו; הסדר השמור לא משתנה, ושורות שכבר נשמרו לא נשלחות מחדש לתרגום.\nל-${provider} יישלחו: טקסט המקור של השורות החסרות, שורות סמוכות. ${always}\n\n${termReport}`)) return msg("לא בוצע שינוי. לא נשלחו כתוביות.");
+  } else {
+    if (!confirm(`לתרגם מחדש את כל השורות עם ${label}, בעותק נפרד?\nהתרגום הקיים (${translated} שורות) לא ישתנה אף פעם: הוא נשמר כפרויקט נפרד בארכיון (הגדרות > פרויקטים שמורים), והעבודה עוברת לעותק חדש שבו השורות מוחלפות בהדרגה. אם ההרצה תיפסק או תתבטל, המקור נשאר שלם בארכיון ואפשר לטעון אותו משם. אם השמירה בארכיון נכשלת, ההרצה לא מתחילה.\nההרצה תשתמש רק במודל הזה (בלי מעבר אוטומטי למודל או לספק אחר אם הוא נכשל), רק בהרצה הזו.\nל-${provider} יישלחו: טקסט המקור של כל השורות, שורות סמוכות. ${always}\n\n${termReport}`)) return msg("לא בוצע שינוי. לא נשלחו כתוביות.");
+  }
+  let shareTranslated = true;
+  if (translated > 0) {
+    shareTranslated = confirm(`לשלוח ל-${provider} גם תרגומים עבריים שכבר נשמרו ואת רשימת הכתיבים שנקבעו, כהקשר ודוגמאות?\nאישור: נשלחים. ביטול: לא נשלחים; יישלחו רק טקסט המקור, ${always.replace("בכל מקרה יישלחו גם ", "")}\nהבדיקה המקומית פועלת בשני המקרים ועלולה לעצור את הריצה, והמודל לא מובטח לבחור אותו ניסוח.`);
+  }
+  if (mode === "restart") {
+    if (state.editingCueId || state.editorDrafts.size) return msg("סיים או בטל עריכות פתוחות לפני תרגום מחדש.");
+    const stamp = new Date().toLocaleString("he-IL", { dateStyle: "short", timeStyle: "short" });
+    const baseName = state.subFileName || state.videoFile?.name || "פרויקט";
+    try {
+      const snap = structuredClone(buildSessionSnapshot());
+      const id = uid("proj");
+      await saveProjectArchive({ id, name: `${baseName} · מקור לפני תרגום מחדש · ${stamp}`, cueCount: snap.cues.length, snapshot: snap });
+      const saved = (await listProjectArchives()).find((row) => row.id === id);
+      if (!saved || JSON.stringify(saved.snapshot?.cues) !== JSON.stringify(snap.cues)) throw new Error("archive mismatch");
+    } catch { return msg("לא ניתן לשמור את המקור בארכיון (בדוק מקום פנוי בדפדפן), ולכן התרגום מחדש לא התחיל. לא נשלחו כתוביות ושום דבר לא שונה."); }
+    // העבודה עוברת לעותק; המקור נשאר בארכיון ולא נכתב עליו שוב.
+    state.projectId = uid("project");
+    state.subFileName = `${baseName} (תרגום מחדש)`;
+    persistAutosave(true);
+    showToast("📂 המקור נשמר בארכיון. ממשיכים בעותק חדש לתרגום מחדש.", "info");
+  }
+  await runBatchAiTranslation({ resume: mode === "resume", alt: { order: cand.order, shareTranslated, restart: mode === "restart", establishedNames: derived.established } });
+}
+
+async function runBatchAiTranslation({ resume = false, alt = null } = {}) {
   $("aiBatchNotice").textContent = "";
   if (!state.cues.length) { $("aiBatchNotice").textContent = "טען קודם קובץ כתוביות."; return; }
   if (state.aiAbortCtrl || state.singleAiController) { $("aiBatchNotice").textContent = "יש כבר תרגום פעיל."; return; }
   if (comparisonController) { $("aiBatchNotice").textContent = "המתן לסיום השוואת המודלים או עצור אותה."; return; }
   const opts = getCurrentAiTranslateOpts();
   if (resume) opts.onlyUntranslated = true;
-  const settings = loadAiSettings();
+  let settings = loadAiSettings();
+  if (alt) {
+    // חלופה שנבחרה במפורש: סדר לריצה הזו בלבד (לא נשמר), והקשר מתורגם רק באישור.
+    settings = { ...settings, modelOrder: alt.order };
+    opts.rankedMode = true;
+    opts.shareTranslated = alt.shareTranslated;
+    opts.establishedNames = alt.establishedNames;
+    opts.enforceGlossaryTerms = true;
+    if (alt.restart) opts.onlyUntranslated = false;
+  }
+  lastStop = null; renderStopActions();
   if (!opts.rankedMode) {
     try { validateAiConfig(configFromPicker(QUICK_MODEL, opts.provider, settings)); }
     catch (err) { $("aiBatchNotice").textContent = err.message; return; }
@@ -2023,6 +2170,12 @@ async function runBatchAiTranslation({ resume = false } = {}) {
     } else plan = aiPlan(settings, { ...opts, crossCloud: false });
   }
   const runnable = plan.filter((s) => !s.skipped);
+  if (!alt && runnable.length && opts.rankedMode && opts.provider && runnable[0].provider !== opts.provider) {
+    if (!confirm(`רשימת הסדר פעילה, ולכן ההרצה תתחיל ב-${runnable[0].label} ולא ב-${AI_LABELS[opts.provider]} שמוצג בבורר. להמשיך עם ${runnable[0].label}? ביטול משאיר הכול כמו שהוא; כדי להשתמש בבורר בטל את «רשימת סדר».`)) {
+      $("aiBatchNotice").textContent = "ההרצה לא התחילה. לא נשלחו כתוביות.";
+      return;
+    }
+  }
   if (!runnable.length) {
     $("aiBatchNotice").textContent = plan.length ? "אין מסלול חינמי מאושר. בדוק את הסיבות בתוכנית או העבר מודל זמין לראש הרשימה." : "הרשימה ריקה. הוסף מודל או עבור לבחירה ידנית.";
     return;
@@ -2280,7 +2433,7 @@ async function runBatchAiTranslation({ resume = false } = {}) {
             if (cooldownMs) {
               cooldownResumeUsed = true;
               const stamp = new Date().toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
-              const waitMsg = `${stamp} — ${failedLabel}: ${reason}. ההרצה ממשיכה אוטומטית בעוד ${Math.ceil(cooldownMs / 1000)} שניות, לפי בקשת הספק. אפשר לעצור בכל רגע.`;
+              const waitMsg = `${stamp} — ${failedLabel}: ${reason}. ${requested > 0 ? `ההרצה ממשיכה אוטומטית בעוד ${Math.ceil(cooldownMs / 1000)} שניות, לפי בקשת הספק (Retry-After). זה לא מועד חידוש מכסה.` : `הספק לא ציין זמן. המתנה זהירה אחת של ${Math.ceil(cooldownMs / 1000)} שניות מהאפליקציה, לא זמן חידוש מהספק, ואז ניסיון אחד.`} אפשר לעצור בכל רגע.`;
               switchEvents.push(waitMsg);
               renderFallbackEvents(switchEvents);
               $("aiProgressLog").textContent = waitMsg;
@@ -2298,6 +2451,11 @@ async function runBatchAiTranslation({ resume = false } = {}) {
             const cloudGap = !opts.crossCloud || holdbacks.some((step) => step.skipped.includes("אישור שיתוף"));
             const next = cloudGap ? "כדי לאפשר ספק ענן נוסף, הפעל גיבוי אצל ספק נוסף ואשר את השיתוף בהרצה, או בחר ספק אחר במפורש." : "בדוק את תוכנית הגיבוי או חכה לחידוש המכסה.";
             const remaining = Math.max(0, targets.length - doneCount - skippedCount);
+            const failedStep = runnable[failedStepIdx];
+            if (failedStep.provider === "classic" || ["provider_cooldown", "auth", "billing", "account_quota", "free_key", "route_revoked", "ratelimit", "quota"].includes(failure)) failedProviders.add(failedStep.provider);
+            else failedRoutes.add(`${failedStep.provider}:${failedStep.model}`);
+            lastStop = { label: failedLabel, quota: quotaInfoFor(err, failure) };
+            if (alt) throw new Error(`${failedLabel}: ${String(reason).replace(/[.\s]+$/, "")}. ההרצה נשארה על המודל שבחרת בלבד ולא עברה למודל או לספק אחר. ${remaining} שורות עדיין לא תורגמו, ומה שנשמר לא נפגע. אפשר לבחור מסלול אחר בכפתורים שמתחת.`);
             throw new Error(`${failedLabel}: ${reason}. לא נותר מסלול חינמי מאושר בתוכנית, ו-${remaining} שורות עדיין לא תורגמו. ${next} להמשך בלי לתרגם מחדש, לחץ «המשך שורות חסרות».`);
           }
           config = resolveAiConfig({ ...settings, [`${runnable[stepIdx].provider}Model`]: runnable[stepIdx].model }, runnable[stepIdx].provider);
@@ -2337,6 +2495,7 @@ async function runBatchAiTranslation({ resume = false } = {}) {
       $("aiProgressLabel").textContent = `התרגום הסתיים · ${aiModelLabel(config)}`;
       updateAiRunIndicators({ running: false, summary: `✅ התרגום הושלם — ${doneCount} שורות` });
       clearTranslationRun().catch(() => {});
+      failedProviders.clear(); failedRoutes.clear();
     }
   } catch (err) {
     if (!state.aiAbortCtrl?.signal.aborted) {
@@ -2346,6 +2505,8 @@ async function runBatchAiTranslation({ resume = false } = {}) {
       $("aiProgressLog").textContent = error;
       showToast(error, "error");
       updateAiRunIndicators({ running: false, summary: doneCount ? `❌ התרגום נעצר — ${doneCount} שורות חדשות נשמרו` : "❌ התרגום נעצר — התרגומים הקיימים לא נפגעו" });
+
+      renderStopActions();
     }
   } finally {
     if (state.aiAbortCtrl.signal.aborted) {
@@ -5185,7 +5346,7 @@ function bindEvents() {
         const {ai,ass} = prefs;
         const safeAi = Object.fromEntries(['provider','autoFallback','rankedMode','modelOrder','localLast',...AI_CLOUD_PROVIDERS.map(p => `${p}Model`)].map(k => [k,ai[k]]));
         const recovery = JSON.stringify(buildFullBackup({project:projectBackupObject(buildSessionSnapshot()),
-          archives, settings:{ai:safeAi,ass,player:mediaControls.soundPreferences(),export:exportOptions(),playbackRate:prefs.playbackRate}, previewFontsBase64:encodeBackupFonts(localAssFonts).data, sealedKeys:null, appVersion:'1.8.35'}));
+          archives, settings:{ai:safeAi,ass,player:mediaControls.soundPreferences(),export:exportOptions(),playbackRate:prefs.playbackRate}, previewFontsBase64:encodeBackupFonts(localAssFonts).data, sealedKeys:null, appVersion:'1.8.36'}));
         assertNoPlainSecrets(recovery, knownSecrets());
         if (archives.length > 60 || new Blob([recovery]).size > SITE_BACKUP_LIMIT) throw new Error('עותק הבטיחות המקומי גדול מדי. לא בוצע שחזור.');
         clearTimeout(saveTimer);
@@ -5242,7 +5403,7 @@ function bindEvents() {
         .map((row) => ({ id: row.id, kind: row.kind, name: row.name || "", cueCount: row.cueCount || 0, updatedAt: row.updatedAt || "", snapshot: projectBackupObject(row.snapshot) }));
       if (archives.length > 60) throw new BackupError("יש יותר מ-60 פריטים בארכיון ובגרסאות בשם. אפשר לייצא את הפרויקט הפתוח בנפרד; דבר לא נמחק.");
       const backup = buildFullBackup({ project: projectBackupObject(buildSessionSnapshot()), settings: { ai, ass: { typography, legacyRtl }, player, export:exportOptions(), playbackRate:Number($("playbackRateSel").value) || 1 },
-        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.35" });
+        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.36" });
       const textOut = JSON.stringify(backup);
       assertNoPlainSecrets(textOut, Object.values(keys).flat());
       if (textOut.length > SITE_BACKUP_LIMIT) throw new BackupError("הגיבוי גדול מהמגבלה (192 MB). ייצא את הפרויקט והארכיון בנפרד.");

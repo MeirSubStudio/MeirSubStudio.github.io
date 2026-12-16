@@ -127,6 +127,8 @@ function providerError(label, status, payload, retryAfterMs = 0) {
     422: "המודל לא מקבל את פורמט הבקשה. בחר מודל טקסט אחר אצל אותו ספק.",
     429: "המכסה נגמרה או שנשלחו בקשות מהר מדי. בדוק את מכסת החשבון והמודל, או נסה מאוחר יותר."
   };
+  const keyless = label.startsWith(`${AI_LABELS.classic} /`) || label.startsWith(`${AI_LABELS.ovh} /`);
+  if (keyless) causes[401] = "הספק דחה את הבקשה האנונימית (HTTP 401). המסלול הזה אינו משתמש במפתח, ולכן זו מגבלה או שינוי אצל הספק. בחר מסלול אחר או נסה מאוחר יותר.";
   let reason = causes[status] || (status >= 500 ? "הספק לא זמין כרגע. נסה שוב, או בחר מודל אחר בעצמך." : "הספק לא השלים את הבקשה.");
   let kind = status >= 500 ? "server" : "unknown";
   if (status === 401) kind = "auth";
@@ -140,7 +142,7 @@ function providerError(label, status, payload, retryAfterMs = 0) {
   // A deterministic rejection of the model id itself (e.g. Pollinations Classic
   // repointing a catalog model at a removed upstream) is never retried as-is;
   // the caller may repair it once through the provider's own catalog alias.
-  else if (/invalid model or alias/i.test(marker)) { reason = "הספק דחה את מזהה המודל, כנראה בעקבות שינוי אצל הספק. ניסיון תיקון אוטומטי דרך הקטלוג הרשמי, ואם לא יצליח — בחר מודל אחר."; kind = "model_gone"; }
+  else if (/invalid model or alias/i.test(marker)) { reason = label.startsWith(`${AI_LABELS.classic} /`) ? "הספק דחה את מזהה המודל, כנראה בעקבות שינוי אצל הספק. ניסיון תיקון אוטומטי דרך הקטלוג הרשמי, ואם לא יצליח — בחר מודל אחר." : "הספק דחה את מזהה המודל, כנראה בעקבות שינוי אצל הספק. בחר מודל אחר ברשימה."; kind = "model_gone"; }
   else if (/insufficient_(?:balance|credits|funds)|payment_required|billing.{0,20}(?:not enabled|required)/i.test(marker)) { reason = causes[402]; kind = "billing"; }
   else if (status !== 503 && /magicube|魔粒|KEY_BUDGET_EXHAUSTED|QUEST_POLLEN_(?:ONLY|RESTRICTED)|account[ _-]?(?:daily[ _-]?)?quota|quota.{0,24}for (?:this|your) account/i.test(marker)) { reason = "מכסת החשבון הקהילתית נגמרה. לא יופעל מסלול בתשלום."; kind = "account_quota"; }
   else if (status === 429 && /daily|per[ _-]?day|per[ _-]?24h|\brpd\b|quota.{0,80}(?:limit:\s*0|daily)|insufficient_quota|quota_exceeded_for_day|insufficient[ _-]?quota/i.test(marker)) { kind = "quota"; }
@@ -150,6 +152,8 @@ function providerError(label, status, payload, retryAfterMs = 0) {
   // Flag only; never echo the provider's raw body. Lets the Classic caller try
   // the same free model under its official catalog alias exactly once.
   if (/invalid model or alias/i.test(marker)) error.invalidModel = true;
+  error.retryAfterFromHeader = retryAfterMs > 0;
+  error.resetAtMs = 0;
   error.modelQuota = kind === "quota" && /model.{0,35}(?:daily|quota|limit)|per[ _-]?model/i.test(marker);
   // Only a 401 whose body explicitly names the credential as invalid, expired
   // or leaked is proof about the key itself. A generic 401 can also mean an
@@ -171,6 +175,8 @@ export function describeOpenRouterQuota(quota) {
     : "OpenRouter לא החזיר מונה יומי; המכסה שנותרה אינה ידועה.";
 }
 function orError(stage, status, payload, headers, retryAfterMs) {
+  const headerRetryMs = retryAfterMs;
+  let resetAtMs = 0;
   const m = payload?.error?.metadata;
   const key = stage === "key";
   const where = key ? "אימות מפתח" : stage === "catalog" ? "טעינת קטלוג" : "תרגום לדוגמה או אצווה";
@@ -209,6 +215,7 @@ function orError(stage, status, payload, headers, retryAfterMs) {
       if (resetAt > now && resetAt <= now + 86400000) {
         reason += ` איפוס ב-${orTime(resetAt)} לפי שעון המכשיר.`;
         retryAfterMs = Math.max(retryAfterMs, resetAt - now);
+        resetAtMs = resetAt;
       }
     } else if (upstream && !platform) {
       reason = "ספק המודל דיווח על הגבלת קצב או עומס. זה לא מוכיח שהמכסה היומית של OpenRouter נגמרה.";
@@ -238,6 +245,9 @@ function orError(stage, status, payload, headers, retryAfterMs) {
   }
   const err = new AiRequestError(`OpenRouter (${where}${status ? `, HTTP ${status}` : ""}): ${reason}`, { status, kind, retryAfterMs });
   err.openRouterDiagnostic = true;
+  // Provider-stated times only: a documented reset instant, or a Retry-After header.
+  err.resetAtMs = resetAtMs;
+  err.retryAfterFromHeader = headerRetryMs > 0;
   return err;
 }
 
@@ -462,7 +472,7 @@ export async function fetchProviderModels(provider, signal, { force = false } = 
   if (force) catalogCache.delete(provider);
   let cached = catalogCache.get(provider);
   if (!cached || Date.now() - cached.fetchedAt >= CATALOG_TTL_MS) {
-    let ids;
+    let ids, failNote = "";
     try {
       const [body, ovhDetails] = await Promise.all(CATALOGS[provider].map((url) => requestJson(url, { signal, cache: "no-store" }, `קטלוג ${AI_LABELS[provider]}`)));
       if (provider === "openrouter") {
@@ -495,6 +505,9 @@ export async function fetchProviderModels(provider, signal, { force = false } = 
       }
     } catch (err) {
       signal?.throwIfAborted();
+      failNote = err?.kind === "network" ? " סיבה: הדפדפן לא הצליח להתחבר לקטלוג (בדוק רשת, VPN וחוסמי פרסומות/הרחבות)."
+        : err?.kind === "timeout" ? " סיבה: הקטלוג לא ענה בזמן."
+        : err?.status ? ` סיבה: הקטלוג החזיר HTTP ${err.status}.` : err?.kind === "bad_response" ? " סיבה: הקטלוג החזיר תשובה שאינה JSON." : " סיבה: תשובת הקטלוג בפורמט שהאפליקציה לא מזהה.";
       if (provider === "openrouter" && err?.openRouterDiagnostic) {
         err.kind = "catalog";
         err.message += " לא נשלח מפתח ולא נשלח טקסט לתרגום.";
@@ -503,7 +516,7 @@ export async function fetchProviderModels(provider, signal, { force = false } = 
       if (err?.status === 403) throw new AiRequestError(`קטלוג ${AI_LABELS[provider]}: HTTP 403. הספק לא אישר גישה לקטלוג הציבורי. לא נשלח מפתח ולא נשלחו כתוביות. נסה שוב מאוחר יותר או בחר מסלול חינמי אחר.`, { status: 403, kind: "catalog" });
     }
     const models = [...new Set((ids || []).filter((id) => legalModel(provider, id)))];
-    if (!models.length) throw new AiRequestError(`לא ניתן לאמת את קטלוג החינם של ${AI_LABELS[provider]}. לא נשלחו אליו כתוביות.`, { kind: "catalog" });
+    if (!models.length) throw new AiRequestError(`לא ניתן לאמת את קטלוג החינם של ${AI_LABELS[provider]}.${failNote || " סיבה: הקטלוג נטען אבל לא נמצאו בו מודלים חינמיים שהאפליקציה מזהה."} לא נשלחו אליו כתוביות.`, { kind: "catalog" });
     const favorites = AI_MODELS[provider];
     const rank = (id) => favorites.includes(id) ? favorites.indexOf(id) : 100;
     models.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
@@ -722,7 +735,8 @@ function characterReferences(cues, first, items, skip, clean, speaker, position,
   }).slice(0, 4).map(({ value }) => value);
 }
 
-export function prepareTranslationScene(cues, selectedIndices, { genre, scriptHeight, omitCue = () => false, useContinuity = true } = {}) {
+export function prepareTranslationScene(cues, selectedIndices, { genre, scriptHeight, omitCue = () => false, useContinuity: wantContinuity = true, shareTranslated = true } = {}) {
+  const useContinuity = wantContinuity && shareTranslated !== false;
   if (!selectedIndices.length) return { items: [], context: [] };
   const preserved = findPreservedRomaji(cues, { scriptHeight });
   const skip = (cue) => !cue || omitCue(cue) || preserved.has(cue);
@@ -763,10 +777,13 @@ export function prepareTranslationScene(cues, selectedIndices, { genre, scriptHe
   }
   const contextIndices = [...nearest.entries()].sort((a, b) => a[1] - b[1] || a[0] - b[0]).slice(0, 12)
     .map(([index]) => index).sort((a, b) => a - b);
-  const context = contextIndices.map((index) => {
+  // shareTranslated === false: already-saved Hebrew is never sent as context or
+  // examples (a new provider was chosen without consent for that); only source text.
+  const context = contextIndices.flatMap((index) => {
       const c = cues[index], cur = clean(c.text, 140), orig = clean(c.original, 140);
       const translated = isHebrewDialogue(cur);
-      return { ...describe(c, index), ...(orig || !translated ? { en: orig || cur } : {}), ...(translated ? { he: cur } : {}) };
+      if (translated && shareTranslated === false && !orig) return [];
+      return [{ ...describe(c, index), ...(orig || !translated ? { en: orig || cur } : {}), ...(translated && shareTranslated !== false ? { he: cur } : {}) }];
     });
   const continuity = useContinuity ? continuityReferences(cues, first, items, skip, clean) : [];
   const characters = useContinuity ? characterReferences(cues, first, items, skip, clean, speaker, position, new Set(contextIndices)) : [];
@@ -934,10 +951,54 @@ const sourceMentions = (enLower, alt) => {
   return new RegExp(`(^|[^a-z0-9])${esc}([^a-z0-9]|$)`, "i").test(enLower);
 };
 
+// Names already spelled in the saved translation, recovered deterministically:
+// each non-glossary source name is matched to the closest Hebrew token (same
+// transliteration skeleton test used for validation). One surface form means an
+// established spelling; several forms are reported as unresolved and every
+// observed form stays allowed (never guessed). Terms that are not names cannot
+// be aligned reliably and are only enforced when they are in the glossary.
+export function deriveEstablishedNames(pairs, glossaryText = "", customInstructionsText = "") {
+  const gl = glossaryNameMap(glossaryText, customInstructionsText);
+  const seen = new Map();
+  for (const { en, he } of pairs || []) {
+    const tokens = String(he || "").match(/[א-ת][א-ת׳'"`]*/g) || [];
+    for (const cand of sourceNameCandidates(en)) {
+      const key = cand.name.toLowerCase();
+      if (gl.has(key) || cand.name.includes(" ")) continue;
+      const rec = seen.get(key) || { display: cand.name, variants: new Map(), occurrences: 0, unmatched: 0 };
+      rec.occurrences++;
+      const target = latinSkeleton(cand.name);
+      let best = null, bestScore = 0;
+      for (const t of tokens) for (const strip of [0, 1]) {
+        const surf = strip ? (/^[ובכלמשה]/.test(t) ? t.slice(1) : null) : t;
+        if (!surf || surf.length < 2) continue;
+        const score = skeletonSimilarity(target, hebrewTokenSkeleton(surf));
+        if (score > bestScore) { bestScore = score; best = surf; }
+      }
+      if (best && bestScore >= 0.6) rec.variants.set(best, (rec.variants.get(best) || 0) + 1);
+      else rec.unmatched++;
+      seen.set(key, rec);
+    }
+  }
+  const established = new Map(), unresolved = [], unmatched = [];
+  for (const [key, rec] of seen) {
+    if (!rec.variants.size) { unmatched.push({ name: rec.display, count: rec.unmatched }); continue; }
+    const forms = [...rec.variants.entries()].sort((a, b) => b[1] - a[1]);
+    established.set(key, { display: rec.display, spellings: forms.map(([f]) => f) });
+    if (forms.length > 1) unresolved.push({ name: rec.display, forms });
+  }
+  return { established, unresolved, unmatched };
+}
+const spellingPresent = (heText, sp) => {
+  if (heText.includes(sp)) return true;
+  const stem = sp.replace(/(?:ים|ות|ה|ת|י)$/, "");
+  return stem.length >= 3 && stem !== sp && heText.includes(stem);
+};
+
 // Problems found in parsed rows, per requested line. Only high-confidence
 // failures are reported: a dropped/replaced source name, a dropped source
 // honorific, or a glossary/instruction name that the source line never had.
-export function validateNameFidelity(items, rows, { glossary = "", customInstructions = "" } = {}) {
+export function validateNameFidelity(items, rows, { glossary = "", customInstructions = "", establishedNames = null, enforceGlossaryTerms = false } = {}) {
   const map = glossaryNameMap(glossary, customInstructions);
   const byIndex = new Map(items.map((item) => [Number(item.i), item]));
   const problems = [];
@@ -965,7 +1026,8 @@ export function validateNameFidelity(items, rows, { glossary = "", customInstruc
     // Every source name must survive: by the explicit glossary spelling when
     // one exists, otherwise by a plausible Hebrew transliteration.
     for (const cand of sourceNameCandidates(en)) {
-      const entry = map.get(cand.name.toLowerCase());
+      const fromGlossary = map.get(cand.name.toLowerCase());
+      const entry = fromGlossary || establishedNames?.get(cand.name.toLowerCase());
       // A multi-word capitalized phrase without a glossary entry is usually a
       // descriptive title the model should translate ("Dawn Gate"), not a name
       // to transliterate; only the glossary makes its Hebrew spelling binding.
@@ -978,10 +1040,22 @@ export function validateNameFidelity(items, rows, { glossary = "", customInstruc
       }
       if (!preserved) {
         problems.push({ i: Number(row.i), kind: "dropped_name", source: cand.name,
-          detail: `השם "${cand.name}" מהמקור לא נשמר בתרגום` });
+          ...(entry ? { expected: entry.spellings, fromGlossary: Boolean(fromGlossary) } : {}),
+          detail: entry ? `השם "${cand.name}" לא נכתב בכתיב שנקבע (${entry.spellings.join(" / ")})` : `השם "${cand.name}" מהמקור לא נשמר בתרגום` });
       } else if (cand.honorific && !HEBREW_HONORIFIC.some((h) => heText.includes("-" + h))) {
         problems.push({ i: Number(row.i), kind: "dropped_honorific", source: cand.name, honorific: cand.honorific,
           detail: `הכינוי "-${cand.honorific}" של "${cand.name}" מהמקור לא נשמר בתרגום` });
+      }
+    }
+    // Glossary terms (not names) that the source line contains must appear with a glossary spelling.
+    if (enforceGlossaryTerms) {
+      const nameKeys = new Set(sourceNameCandidates(en).map((c) => c.name.toLowerCase()));
+      for (const [alt, entry] of map) {
+        if (nameKeys.has(alt) || !sourceMentions(enLower, alt)) continue;
+        if (!entry.spellings.some((sp) => spellingPresent(heText, sp))) {
+          problems.push({ i: Number(row.i), kind: "dropped_term", source: alt, expected: entry.spellings, fromGlossary: true,
+            detail: `המונח "${alt}" מהמילון לא נכתב כפי שנקבע (${entry.spellings.join(" / ")})` });
+        }
       }
     }
   }
@@ -1007,6 +1081,7 @@ function buildSystemPrompt(opts = {}) {
     opts.nikud ? "Use partial Hebrew niqqud only to disambiguate a word; attach vowel marks to the relevant Hebrew letters." : "Prefer unvocalized Hebrew; do not add full niqqud.",
     opts.criticPass ? "Before returning in this same request, check for mistranslated idioms, gender carried across the wrong role, unsupported gender or number, inconsistent names, split-sentence repetition, leftover Latin-script fragments, and misplaced punctuation." : "",
     custom ? `The user added custom translation instructions for this project. Follow them where they fit this request, and use your own judgment where they are unclear or conflict with the rules above. The JSON output contract, the cue indices and the no-extra-content rules always win over custom instructions:\n${custom}` : "",
+    opts.establishedNames?.size && opts.shareTranslated !== false ? "established_names maps source names to the Hebrew spellings already used in this project's existing translation. Use exactly these spellings for those names; they override your own transliteration." : "",
     'Return only valid JSON, exactly one object per requested i: [{"i":0,"he":"תרגום"}]. No explanations or Markdown.'
   ].filter(Boolean).join("\n");
 }
@@ -1042,8 +1117,21 @@ async function classicAliasFor(model, signal) {
   return "";
 }
 
+// Classic rejected both the catalog id and its official alias (provider-side
+// breakage, verified live). Remember it for 10 minutes: no more requests, no
+// subtitle text sent, and the run stops with a clear manual-resume message.
+let classicDownAt = 0;
+const CLASSIC_DOWN_MS = 10 * 60 * 1000;
+export const classicKnownDown = () => classicDownAt > 0 && Date.now() - classicDownAt < CLASSIC_DOWN_MS;
+export const resetClassicDown = () => { classicDownAt = 0; };
+function classicDown() {
+  classicDownAt = Date.now();
+  return new AiRequestError("Pollinations Classic מחזיר כרגע שגיאה מצד הספק (HTTP 400, מזהה מודל לא תקין), גם דרך הכינוי הרשמי. זו תקלה אצל הספק, לא באתר. הכתוביות שכבר נשמרו נשארו. כדי להמשיך: העבר את OVHcloud (ללא מפתח) או מודל אחר מעל Classic ברשימת הסדר, או בטל את Classic, ולחץ «המשך שורות חסרות».", { kind: "catalog" });
+}
+
 async function callFreeChat(systemPrompt, userPrompt, config, signal, beforeSend) {
   const { model, key, provider } = config;
+  if (provider === "classic" && classicKnownDown()) throw classicDown();
   if (provider === "classic" && systemPrompt.length + userPrompt.length > 15000) {
     throw new AiRequestError("הקטע וההקשר ארוכים מדי ל-Pollinations Classic. הקטן את האצווה או את המילון.", { kind: "size" });
   }
@@ -1072,10 +1160,15 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, beforeSend
     if (provider === "classic" && err?.invalidModel === true && !classicSessionModelFix.has(model)) {
       const alias = await classicAliasFor(model, signal);
       if (alias) {
-        classicSessionModelFix.set(model, alias);
         try { json = await postChat(alias); }
-        catch (retryErr) { throw retryErr; }
-      } else throw err;
+        catch (retryErr) {
+          if (retryErr?.invalidModel === true) throw classicDown();
+          throw retryErr;
+        }
+        classicSessionModelFix.set(model, alias);
+      } else throw classicDown();
+    } else if (provider === "classic" && err?.invalidModel === true) {
+      throw classicDown();
     } else if (provider === "openrouter" && err?.openRouterDiagnostic && err.status === 429 && quota) {
       err.message += ` לפני הבקשה: ${describeOpenRouterQuota(quota)}`;
       throw err;
@@ -1116,6 +1209,7 @@ export async function translateCueBatch({ items, context = [], continuity = [], 
   const payload = {
     ...(opts.title ? { title: String(opts.title).slice(0, 500) } : {}),
     ...(opts.glossary ? { glossary: String(opts.glossary).slice(0, 12000) } : {}),
+    ...(opts.establishedNames?.size && opts.shareTranslated !== false ? { established_names: Object.fromEntries([...opts.establishedNames.values()].slice(0, 80).map((e) => [e.display, e.spellings])) } : {}),
     reference_dialogue: context,
     ...(continuity.length ? { continuity_examples: continuity.slice(0, 6) } : {}),
     ...(characters.length ? { character_context: characters.slice(0, 4) } : {}),
@@ -1157,7 +1251,7 @@ export async function translateCueBatch({ items, context = [], continuity = [], 
   if (opts.validateSource !== false) {
     const problems = validateNameFidelity(items, output, opts);
     if (problems.length) {
-      const fidelityError = (list) => new AiRequestError(`${label}: ${list[0].detail}. האצווה לא נשמרה. נסה אצווה קטנה יותר, מודל אחר, או עדכן את המילון.`, { kind: "bad_response" });
+      const fidelityError = (list) => Object.assign(new AiRequestError(`${label}: ${list[0].detail}. האצווה לא נשמרה. נסה אצווה קטנה יותר, מודל אחר, או עדכן את המילון.`, { kind: "bad_response" }), { fidelity: true });
       // One corrective retry on the same model and credential, with the exact
       // violations spelled out, before the caller's split/retry/fallback path.
       // Classic's anonymous window allows one request per slot, so without a
@@ -1165,11 +1259,14 @@ export async function translateCueBatch({ items, context = [], continuity = [], 
       if (config.provider === "classic" && !opts.beforeCorrectiveRetry) throw fidelityError(problems);
       await opts.beforeCorrectiveRetry?.(problems);
       signal?.throwIfAborted();
+      const spell = (p) => p.expected && (p.fromGlossary || opts.shareTranslated !== false) ? ` Required spelling: ${p.expected.join(" or ")}.` : "";
       const note = "The previous attempt broke source-name fidelity: " + problems.slice(0, 4).map((p) => p.kind === "foreign_name"
         ? `"${p.found}" (${p.source}) does not appear in the source line`
         : p.kind === "dropped_honorific"
         ? `the honorific "-${p.honorific}" of "${p.source}" from the source line was dropped`
-        : `"${p.source}" from the source line was dropped or replaced`).join("; ")
+        : p.kind === "dropped_term"
+        ? `the glossary term "${p.source}" was not written as the glossary requires.${spell(p)}`
+        : `"${p.source}" from the source line was dropped or replaced.${spell(p)}`).join("; ")
         + ". Translate the same lines again: every name in the source line must appear in the Hebrew with one consistent spelling, no name from the instructions, glossary or context may be used in a line whose source does not contain it, and the JSON contract stays exactly the same.";
       const fixed = await requestAndParse(note);
       const remaining = validateNameFidelity(items, fixed, opts);
