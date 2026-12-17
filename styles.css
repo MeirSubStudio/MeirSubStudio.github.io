@@ -980,13 +980,6 @@ button.qa-stat:hover { background: rgba(99,102,241,.30); }
   #accountDialog .full-backup-box { padding-inline: .65rem; }
 }
 
-/* In-page theater reuses the full-view renderer. Keep the exit outside the video/caption plane. */
-.theater-bar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: .5rem; background: #111827; border-bottom: 1px solid #2b3448; padding: max(4px, env(safe-area-inset-top)) max(9px, env(safe-area-inset-right)) 4px max(9px, env(safe-area-inset-left)); }
-.theater-label { color: #d4dbea; font-size: .77rem; }
-#btnExitTheater { min-height: 32px; }
-#btnExitTheater kbd { color: #a9b5cb; padding: .05em .35em; border: 1px solid #596275; border-radius: 4px; }
-@media (pointer: coarse) { #btnExitTheater { min-height: 40px; } #btnExitTheater kbd { display: none; } }
-
 /* Keep one legible diagnosis beside the actual recovery controls. */
 #aiProgressLog.ai-stop-diagnosis {
   margin-block: 0.55rem 0.35rem;

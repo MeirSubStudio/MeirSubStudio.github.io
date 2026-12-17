@@ -3813,7 +3813,9 @@ function bindEvents() {
     if (!$("onVideoEditor").classList.contains("hidden") || fullDialog.open) return;
     const caption = event.target.closest("[data-visible-cue]");
     const canvas = event.target.closest(".JASSUB canvas");
-    if (!caption && !canvas && event.target !== video) return;
+    // With no media loaded, the empty stage is still an exit gesture target.
+    const emptyStage = event.target === picture && fullscreenActive();
+    if (!caption && !canvas && event.target !== video && !emptyStage) return;
     const cueId = state.subVisible && (caption ? (captionTextHit(caption, event) && caption.dataset.visibleCue) :
       assReady && canvas && assPreview.cueAt(event.clientX, event.clientY));
     if (cueId && state.cues.some((cue) => cue.id === cueId)) {
@@ -3844,7 +3846,7 @@ function bindEvents() {
   });
   $("videoStage").addEventListener("dblclick", (event) => {
     if (isTouch(event) || fullDialog.open) return;
-    if (!event.target.closest("video, .JASSUB canvas")) return;
+    if (!event.target.closest("video, .JASSUB canvas") && !(event.target === picture && fullscreenActive())) return;
     if (!$("onVideoEditor").classList.contains("hidden")) return;
     $("btnFullscreen").click();
   });
@@ -3859,7 +3861,7 @@ function bindEvents() {
     savePlaybackPosition(); persistAutosave(true);
   };
   const playerShell = $("playerShell");
-  const fullscreenButton = $("btnFullscreen"), theaterButton = $("btnTheater"), exitTheater = $("btnExitTheater");
+  const fullscreenButton = $("btnFullscreen"), theaterButton = $("btnTheater");
   let viewInitiator = fullscreenButton;
   const fullscreenActive = () => document.fullscreenElement === playerShell || playerShell.classList.contains("player-expanded");
   const fullDialog = $("fullscreenSubtitleDialog"), fullClose = $("btnCloseFullscreenSubtitles");
@@ -3991,7 +3993,6 @@ function bindEvents() {
     const expanded = playerShell.classList.contains("player-expanded");
     fullscreenButton.setAttribute("aria-pressed", String(document.fullscreenElement === playerShell));
     theaterButton.setAttribute("aria-pressed", String(expanded));
-    $("theaterBar").hidden = !expanded;
     $("btnExitFullscreenEditor").textContent = expanded ? "צא ממצב קולנוע" : "צא ממסך מלא";
     if (changed) {
       lastTap = null;
@@ -4013,7 +4014,6 @@ function bindEvents() {
     updateFullscreen();
   }
   theaterButton.onclick = () => { viewInitiator = theaterButton; expandInPage(true); };
-  exitTheater.onclick = () => expandInPage(false);
   document.addEventListener("fullscreenchange", updateFullscreen);
   fullscreenButton.onclick = async () => {
     if (playerShell.classList.contains("player-expanded")) return expandInPage(false);
@@ -5570,7 +5570,7 @@ function bindEvents() {
         const {ai,ass} = prefs;
         const safeAi = Object.fromEntries(['provider','autoFallback','rankedMode','modelOrder','localLast',...AI_CLOUD_PROVIDERS.map(p => `${p}Model`)].map(k => [k,ai[k]]));
         const recovery = JSON.stringify(buildFullBackup({project:projectBackupObject(buildSessionSnapshot()),
-          archives, settings:{ai:safeAi,ass,player:mediaControls.soundPreferences(),export:exportOptions(),playbackRate:prefs.playbackRate}, previewFontsBase64:encodeBackupFonts(localAssFonts).data, sealedKeys:null, appVersion:'1.8.41'}));
+          archives, settings:{ai:safeAi,ass,player:mediaControls.soundPreferences(),export:exportOptions(),playbackRate:prefs.playbackRate}, previewFontsBase64:encodeBackupFonts(localAssFonts).data, sealedKeys:null, appVersion:'1.8.42'}));
         assertNoPlainSecrets(recovery, knownSecrets());
         if (archives.length > 60 || new Blob([recovery]).size > SITE_BACKUP_LIMIT) throw new Error('עותק הבטיחות המקומי גדול מדי. לא בוצע שחזור.');
         clearTimeout(saveTimer);
@@ -5628,7 +5628,7 @@ function bindEvents() {
         .map((row) => ({ id: row.id, kind: row.kind, name: row.name || "", cueCount: row.cueCount || 0, updatedAt: row.updatedAt || "", snapshot: projectBackupObject(row.snapshot) }));
       if (archives.length > 60) throw new BackupError("יש יותר מ-60 פריטים בארכיון ובגרסאות בשם. אפשר לייצא את הפרויקט הפתוח בנפרד; דבר לא נמחק.");
       const backup = buildFullBackup({ project: projectBackupObject(buildSessionSnapshot()), settings: { ai, ass: { typography, legacyRtl }, player, export:exportOptions(), playbackRate:Number($("playbackRateSel").value) || 1 },
-        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.41" });
+        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.42" });
       const textOut = JSON.stringify(backup);
       assertNoPlainSecrets(textOut, allSecrets);
       if (textOut.length > SITE_BACKUP_LIMIT) throw new BackupError("הגיבוי גדול מהמגבלה (192 MB). ייצא את הפרויקט והארכיון בנפרד.");
@@ -5767,7 +5767,7 @@ function bindEvents() {
     if (fullDialog.open) return;
     if (fullscreenActive() && e.key === "Tab") {
       // Keep keyboard focus on the stage and on the visible DOM captions, not in the app behind it.
-      const order = [stage, $("btnExitTheater"), ...$("activeSubDisplay").querySelectorAll("button")].filter((node) => node.getClientRects().length);
+      const order = [stage, ...$("activeSubDisplay").querySelectorAll("button")].filter((node) => node.getClientRects().length);
       const active = order.indexOf(document.activeElement);
       const i = active === -1 ? 0 : (active + (e.shiftKey ? -1 : 1) + order.length) % order.length;
       e.preventDefault(); order[i]?.focus({ preventScroll: true }); return;

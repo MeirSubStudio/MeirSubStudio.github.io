@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.41" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.42" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -172,10 +172,6 @@
       <div id="playingFile" class="playing-file" hidden>
         <span class="playing-file-icon" aria-hidden="true"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/></svg></span>
         <div class="playing-file-body"><span class="playing-file-kicker">קובץ הווידאו בנגן</span><bdi id="playingFileName" dir="auto" class="playing-file-name"></bdi></div>
-      </div>
-      <div id="theaterBar" class="theater-bar" hidden>
-        <span class="theater-label">מצב קולנוע בתוך הדף</span>
-        <button id="btnExitTheater" type="button" class="btn btn-xs btn-glass" title="יציאה ממצב קולנוע (Esc)">צא ממצב קולנוע <kbd dir="ltr">Esc</kbd></button>
       </div>
       <div id="videoStage" class="video-stage">
         <!-- מסך פתיחה / גרירה כשאין וידאו -->
@@ -392,7 +388,7 @@
               <option value="2">2.0x</option>
             </select>
             <button type="button" id="btnToggleSubVisible" class="icon-btn active-soft" title="הצג / הסתר כתוביות על המסך">💬</button>
-            <button type="button" id="btnTheater" class="btn btn-xs btn-glass" aria-pressed="false" title="הגדלת הנגן בתוך הדף, בלי להפעיל מסך מלא של הדפדפן">מצב קולנוע</button>
+            <button type="button" id="btnTheater" class="btn btn-xs btn-glass" aria-pressed="false" title="מצב קולנוע בלי סרגל. ליציאה: Esc, לחיצה כפולה או הקשה כפולה מחוץ לכתוביות.">מצב קולנוע</button>
             <button type="button" id="btnFullscreen" class="icon-btn" aria-label="מסך מלא" aria-pressed="false" title="מסך מלא (F). לחץ על כתובית שמוצגת כדי לערוך.">⛶</button>
           </div>
         </div>
@@ -575,7 +571,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.41</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.42</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -1170,6 +1166,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.41"></script>
+  <script type="module" src="./app.js?v=1.8.42"></script>
 </body>
 </html>
