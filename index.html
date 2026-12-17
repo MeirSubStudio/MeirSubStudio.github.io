@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.40" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.41" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -575,7 +575,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.40</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.41</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -588,6 +588,15 @@
           <button type="button" class="btn btn-xs btn-glass" data-ai-jump="aiInstructionsSection">הקשר והעדפות</button>
           <button type="button" class="btn btn-xs btn-glass" data-ai-jump="aiExtrasSection">השוואה ושחזור</button>
         </nav>
+        <section id="aiRunChoice" class="ai-run-choice" aria-labelledby="aiRunChoiceTitle" hidden>
+          <h4 id="aiRunChoiceTitle" tabindex="-1">באיזה מסלול לתרגם?</h4>
+          <p id="aiRunChoiceText" class="small-note"></p>
+          <div class="btn-row">
+            <button type="button" id="btnAiUsePickerOnce" class="btn btn-sm btn-primary"></button>
+            <button type="button" id="btnAiUseRankedOnce" class="btn btn-sm btn-glass">המשך לפי סדר הגיבוי</button>
+            <button type="button" id="btnAiDismissRunChoice" class="btn btn-sm btn-glass">ביטול</button>
+          </div>
+        </section>
         <div id="aiProgressBox" class="progress-panel hidden">
           <div class="progress-top">
             <span id="aiProgressLabel">מתרגם...</span>
@@ -606,12 +615,13 @@
           <div class="ai-engine-grid">
             <div class="ai-engine-choice">
           <div class="form-group">
+            <p id="aiManualModeHint" class="small-note" hidden>כדי להשתמש בבורר להמשך קובץ, כבה למעלה ״לפי סדר הגיבוי״, בחר ספק ומודל ולחץ ״המשך שורות חסרות״.</p>
             <label for="aiProviderQuick">ספק לתרגום ידני ולבדיקה</label>
             <select id="aiProviderQuick" class="input-glass">
               <option value="modelscope">ModelScope · קהילה חינמית</option>
               <option value="pollinations">Pollinations · מפתח Quest בלבד</option>
               <option value="ovh">OVHcloud · אנונימי ומוגבל</option>
-              <option value="classic">Pollinations Classic · מסלול ישן</option>
+              <option value="classic">Pollinations Classic · בדיקת דוגמה בלבד</option>
               <option value="gemini">Google Gemini · ישיר, עם מפתח</option>
               <option value="groq">GroqCloud · ישיר, עם מפתח</option>
               <option value="openrouter">OpenRouter · מודלים בחינם בלבד</option>
@@ -686,11 +696,12 @@
         <section class="ai-engine-panel" aria-labelledby="aiManualTitle">
           <div class="ai-section-head">
             <h4 id="aiManualTitle">תרגום ידני מחוץ ל-SubStudio</h4>
-            <p id="aiManualHelp" class="small-note muted">הקישורים נפתחים בכרטיסייה חדשה. העתק את טקסט הכתוביות והדבק אותו בעצמך ב-DeepL או בצ׳אט Instinct בטלגרם. הלחיצה לא מעתיקה ולא שולחת כתוביות או מפתחות.</p>
+            <p id="aiManualHelp" class="small-note muted">הקישורים נפתחים בכרטיסייה חדשה. העתק את טקסט הכתוביות והדבק אותו בעצמך בשירות שבחרת. הלחיצה לא מעתיקה ולא שולחת כתוביות או מפתחות. Muse עשוי לדרוש כניסה לחשבון Meta, וזמינותו תלויה באזור.</p>
           </div>
           <div class="btn-row">
             <a id="deeplQuickOpen" class="btn btn-sm btn-glass" href="https://www.deepl.com/en/translator/l/en/he" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-describedby="aiManualHelp">פתח את DeepL ↗</a>
             <a id="instinctQuickOpen" class="btn btn-sm btn-glass" href="https://t.me/instinct_telegram_bot" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-describedby="aiManualHelp">פתח צ׳אט Instinct בטלגרם ↗</a>
+            <a id="museQuickOpen" class="btn btn-sm btn-glass" href="https://muse.ai/" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-describedby="aiManualHelp">פתח צ׳אט Muse של Meta ↗</a>
           </div>
         </section>
         <details class="ai-group" id="aiFallbackSection">
@@ -843,6 +854,7 @@
         </details>
       </div>
       <div class="modal-footer ai-workspace-footer">
+        <p id="aiRunFeedback" class="small-note" role="status" aria-live="polite"></p>
         <button type="button" id="btnAiCancelRun" class="btn btn-sm btn-danger hidden">עצור תרגום</button>
         <button type="button" id="btnAiResumeRun" class="btn btn-sm btn-glass" title="דלג על שורות שכבר תורגמו, גם אם האפשרות הראשית לא מסומנת">המשך שורות חסרות</button>
         <button type="button" id="btnAiStartRun" class="btn btn-sm btn-primary">התחל תרגום</button>
@@ -1092,7 +1104,7 @@
           <section id="fullBackupBox" class="full-backup-box" aria-labelledby="fullBackupTitle">
             <h4 id="fullBackupTitle">🗄️ גיבוי מלא של האתר</h4>
             <p class="muted small-note">כולל: הפרויקט הפתוח עם כל העריכות, הארכיון המקומי, ההגדרות (ספק, מודלים, סדר גיבוי, אישורי שיתוף, עיצוב ASS, עוצמת קול ועיצוב כתוביות) וגופנים שנטענו לתצוגה. לא כולל: קובץ הווידאו, שנטען מחדש ידנית, ומפתחות API, אלא אם תבחר אותם בנפרד למטה. הכול נעשה במכשיר, בלי שליחה לשום מקום.</p>
-            <label class="small-note"><input type="checkbox" id="fullBackupKeys"> כלול גם את כל מפתחות ה-API, מוצפנים בסיסמה</label>
+            <label class="small-note"><input type="checkbox" id="fullBackupKeys"> כלול מפתחות API נתמכים, מוצפנים בסיסמה (ללא Gemini ו-GroqCloud)</label>
             <div id="fullBackupPassBox" hidden>
               <label class="small-note">סיסמה לגיבוי (8 תווים לפחות) <input type="password" id="fullBackupPass" class="input-glass" autocomplete="new-password" dir="ltr"></label>
               <label class="small-note">הקלד שוב <input type="password" id="fullBackupPass2" class="input-glass" autocomplete="new-password" dir="ltr"></label>
@@ -1158,6 +1170,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.40"></script>
+  <script type="module" src="./app.js?v=1.8.41"></script>
 </body>
 </html>

@@ -496,6 +496,8 @@ kbd {
 
 /* צ'יפ תרגום ברקע */
 .ai-bg-status { position: fixed; bottom: 14px; inset-inline-start: 14px; z-index: 1200; display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 14px; font-size: 0.85rem; max-width: min(480px, 92vw); box-shadow: 0 8px 30px rgba(0,0,0,0.45); }
+#aiTranslateModal:not(.hidden) ~ #aiBgStatus { visibility: hidden; pointer-events: none; }
+#aiTranslateModal:not(.hidden) ~ #toastContainer { z-index: 199; }
 .ai-bg-actions { display: flex; align-items: center; gap: 6px; }
 
 /* מחוון פינתי על הווידאו (נראה גם במסך מלא) */
@@ -698,6 +700,14 @@ body.player-expanded > .toast-container .toast { pointer-events: none; }
 .ai-group-body .toggle-grid { grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); }
 .ai-workspace-footer { flex: none; padding: 9px 14px; justify-content: flex-start; background: #172033; }
 .ai-workspace-footer .btn { min-height: 36px; }
+#aiRunFeedback { flex: 0 0 100%; color: #d5deed; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+#aiRunFeedback:empty { display: none; }
+#aiRunFeedback[data-state="notice"] { color: #f9d796; }
+.ai-run-choice { background: #202c4d; border: 1px solid #6c70bd; border-radius: 12px; padding: 9px 12px; flex: none; }
+.ai-run-choice > p { margin-block: 3px 8px; unicode-bidi: plaintext; overflow-wrap: anywhere; }
+.ai-run-choice .btn { min-height: 36px; white-space: normal; text-align: start; }
+.ai-run-choice #btnAiUsePickerOnce { display: grid; align-content: center; justify-items: start; gap: 2px; }
+.ai-run-choice #btnAiUsePickerOnce bdi { overflow-wrap: anywhere; font-size: .75rem; }
 .ai-workspace #btnAiStartRun { margin-inline-start: auto; }
 @media (max-width: 560px) {
   #aiTranslateModal { padding: max(6px, env(safe-area-inset-top)) 6px max(6px, env(safe-area-inset-bottom)); }

@@ -149,7 +149,15 @@ function providerError(label, status, payload, retryAfterMs = 0) {
   else if (status === 413) kind = "batch_size";
   else if (status === 405) kind = "request_format";
   const explicitKeyRejection = /API_KEY_(?:INVALID|EXPIRED)|(?:api[ _-]?key|authentication).{0,50}(?:not valid|invalid|expired|leaked)|invalid.{0,24}(?:api[ _-]?key|credential)/i.test(marker);
-  if (status === 400 && /API_KEY_SERVICE_BLOCKED|API_KEY_HTTP_REFERRER_BLOCKED|FAILED_PRECONDITION|SERVICE_DISABLED/i.test(marker) && label.startsWith("Google Gemini /")) {
+  if ([400, 401].includes(status) && /ACCESS_TOKEN_TYPE_UNSUPPORTED/i.test(marker) && label.startsWith("Google Gemini /")) {
+    reason = "Google דחה את סוג האימות שקיבל. ודא שזה מפתח API מעמוד המפתחות של Google AI Studio, לא טוקן OAuth. אם יצרת אותו עכשיו, המתן כדקה ובדוק שוב. המפתח השמור לא נמחק.";
+    kind = "auth";
+  }
+  else if (status === 401 && !explicitKeyRejection && label.startsWith("Google Gemini /")) {
+    reason = "Google לא אישר את האימות. מפתח חדש עשוי להזדקק לדקה כדי להיכנס לתוקף. בדוק ב-AI Studio שהמפתח פעיל ושהפרויקט שלו מאפשר שימוש ב-Gemini API. המפתח השמור לא נמחק.";
+    kind = "auth";
+  }
+  else if (status === 400 && /API_KEY_SERVICE_BLOCKED|API_KEY_HTTP_REFERRER_BLOCKED|FAILED_PRECONDITION|SERVICE_DISABLED/i.test(marker) && label.startsWith("Google Gemini /")) {
     reason = "Gemini דחה את הגישה. בדוק ב-AI Studio שהמפתח מוגבל ל-Gemini API, שהפרויקט מאומת לחינם ושהשירות זמין באזור ובחשבון שלך. אין להפעיל חיוב כדי לפתור את הבעיה.";
     kind = "auth";
   }
@@ -185,6 +193,7 @@ function providerError(label, status, payload, retryAfterMs = 0) {
   // Mixed auth/limit reports are not proof of an independently bad key.
   // Err on the side of keeping the active key when the provider is ambiguous.
   const limitEvidence = /quota|rate.?limit|too many requests|resource.?exhausted|budget|payment|billing|credit|balance|throttl|limit.{0,18}(?:reached|exceeded|exhausted)|quest|pollen|magicube|魔粒/i.test(marker);
+  error.geminiAuthDiagnostic = label.startsWith("Google Gemini /") && kind === "auth";
   error.credentialSpecific = explicitKeyRejection && !limitEvidence && retryAfterMs === 0 && kind === "auth" && status === 401;
   return error;
 }
@@ -358,17 +367,36 @@ export function sanitizeModelOrder(value) {
 }
 
 let memorySettings;
-// Direct providers accept exactly one manually activated key, kept in memory.
-// A static site cannot attest a Gemini project or Groq organization billing plan.
+// One explicitly confirmed key for each direct provider. Gemini is saved on
+// this browser origin only; the separate record never passes through shared
+// settings, backup/export or credential rotation. Groq remains tab-only.
+// A static site cannot attest provider billing plans.
+export const GEMINI_LOCAL_KEY = "meir_substudio_gemini_key_local_v1";
 const tabKeys = new Map();
+const GEMINI_KEY_FORMAT = /^[A-Za-z0-9_.-]{20,512}$/;
+function activeDirectKey(provider) {
+  if (provider !== "gemini") return tabKeys.get(provider) || "";
+  try {
+    const data = JSON.parse(localStorage.getItem(GEMINI_LOCAL_KEY) || "null");
+    return data?.confirmedFree === true && typeof data.key === "string" && GEMINI_KEY_FORMAT.test(data.key) ? data.key : "";
+  } catch { return ""; }
+}
 export function setTabAiCredential(provider, value, { confirmFree = false } = {}) {
   if (!isTabKeyProvider(provider) || typeof value !== "string") throw new AiRequestError("נדרש מפתח אחד של ספק ישיר בכרטיסייה.", { kind: "config" });
   const key = normalizeKey(value);
   if (key) {
     validateAiConfig({ provider, model: AI_MODELS[provider][0], key });
     if (!confirmFree) throw new AiRequestError("יש לאשר שהמפתח שייך למסלול החינמי של הספק.", { kind: "free_key" });
-    tabKeys.set(provider, key);
-  } else tabKeys.delete(provider);
+  }
+  if (provider === "gemini") {
+    try {
+      if (key) localStorage.setItem(GEMINI_LOCAL_KEY, JSON.stringify({ key, confirmedFree: true }));
+      else localStorage.removeItem(GEMINI_LOCAL_KEY);
+    } catch {
+      throw new AiRequestError(key ? "הדפדפן לא אפשר לשמור את מפתח Gemini באתר הזה. בדוק הרשאת אחסון מקומי ונסה שוב." : "הדפדפן לא אפשר להסיר את מפתח Gemini. בדוק הרשאת אחסון מקומי ונסה שוב.", { kind: "config" });
+    }
+  } else if (key) tabKeys.set(provider, key);
+  else tabKeys.delete(provider);
   globalThis.dispatchEvent?.(new Event("substudio:ai-prefs"));
   return loadAiSettings();
 }
@@ -385,7 +413,10 @@ const sanitizeCredentials = (value) => {
 const cleanSettings = (raw, includeTabKeys = true) => {
   const keyProviders = Object.keys(AI_KEY_LINKS).filter(p => includeTabKeys || !isTabKeyProvider(p));
   const credentials = Object.fromEntries(keyProviders.map((p) => {
-    if (isTabKeyProvider(p)) return [p, tabKeys.has(p) ? [tabKeys.get(p)] : []];
+    if (isTabKeyProvider(p)) {
+      const key = activeDirectKey(p);
+      return [p, key ? [key] : []];
+    }
     const list = sanitizeCredentials(raw[`${p}Keys`]);
     const active = normalizeKey(raw[`${p}Key`]);
     if (active) {
@@ -465,10 +496,10 @@ export function validateAiConfig(config) {
     return;
   }
   if (!config.key) throw new AiRequestError(`חסר מפתח ${AI_LABELS[provider]}. ${isTabKeyProvider(provider)
-    ? "המפתח למסלול הישיר אינו נשמר לאחר רענון. הזן ואשר אותו בכרטיסייה הנוכחית."
+    ? provider === "gemini" ? "שמור מפתח Google AI Studio בדפדפן הזה ואשר שהפרויקט במסלול החינמי." : "מפתח GroqCloud נשמר רק עד רענון או סגירה. הזן ואשר אותו בכרטיסייה הנוכחית."
     : "הוסף אותו בהגדרות."}`, { kind: "config" });
-  if (isTabKeyProvider(provider) && (typeof config.key !== "string" || !(provider === "groq" ? /^gsk_[A-Za-z0-9_-]{1,500}$/ : /^[A-Za-z0-9_-]{20,512}$/).test(config.key))) {
-    throw new AiRequestError(provider === "groq" ? "הדבק מפתח של GroqCloud שמתחיל ב-gsk_. זה לא Grok." : "הדבק מפתח של Google AI Studio בלבד, ללא רווחים או תווים מיוחדים.", { kind: "config" });
+  if (isTabKeyProvider(provider) && (typeof config.key !== "string" || !(provider === "groq" ? /^gsk_[A-Za-z0-9_-]{1,500}$/ : GEMINI_KEY_FORMAT).test(config.key))) {
+    throw new AiRequestError(provider === "groq" ? "הדבק מפתח של GroqCloud שמתחיל ב-gsk_. זה לא Grok." : "המפתח לא נשמר: פורמט לא מתאים למפתח Google AI Studio. נקודות מותרות במפתחות החדשים. העתק את המפתח המלא ללא רווחים; לא נשלחה בדיקה ל-Google.", { kind: "config" });
   }
   if (provider === "openrouter" && (typeof config.key !== "string" || !OPENROUTER_KEY.test(config.key))) throw new AiRequestError("הדבק מפתח OpenRouter אישי שמתחיל ב-sk-or-v1-.", { kind: "config" });
   if (typeof config.key !== "string" || !/^[!-~]{1,512}$/.test(config.key) || (provider === "pollinations" && !/^sk_[A-Za-z0-9_-]+$/.test(config.key))) {
@@ -650,8 +681,8 @@ async function attestQuestKey(key, signal) {
   }
 }
 function requireFreeTabKey(config) {
-  if (isTabKeyProvider(config.provider) && tabKeys.get(config.provider) !== config.key) {
-    throw new AiRequestError("המפתח למסלול הישיר אינו פעיל בכרטיסייה או שלא אושר כמפתח במסלול החינמי. לא נשלחו כתוביות.", { kind: "free_key" });
+  if (isTabKeyProvider(config.provider) && activeDirectKey(config.provider) !== config.key) {
+    throw new AiRequestError("המפתח למסלול הישיר אינו פעיל עוד או שלא אושר כמפתח במסלול החינמי. הבקשה לא נשלחה.", { kind: "free_key" });
   }
 }
 
@@ -1262,10 +1293,11 @@ const CLASSIC_DOWN_MS = 10 * 60 * 1000;
 export const classicKnownDown = () => classicDownAt > 0 && Date.now() - classicDownAt < CLASSIC_DOWN_MS;
 export const resetClassicDown = () => { classicDownAt = 0; classicPauseError = null; };
 function classicDown({ mark = true, aliasTried = false } = {}) {
-  if (mark) classicDownAt = Date.now();
-  return new AiRequestError(aliasTried
+  const error = new AiRequestError(aliasTried
     ? "Pollinations Classic דחה את המודל ואת הכינוי הרשמי שלו (HTTP 400). התקלה היא במסלול הישן, לא במפתח שלך."
     : "Pollinations Classic דחה את המודל (HTTP 400). אין למסלול הישן כרגע חלופה מאומתת.", { status: 400, kind: "classic_model" });
+  if (mark) { classicDownAt = Date.now(); classicPauseError = error; }
+  return error;
 }
 
 // Tab-local health, no settings deletion. A provider can repair or re-add a model.
@@ -1422,6 +1454,18 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, { beforeCl
     : json?.choices?.[0]?.message?.content;
   if (typeof text !== "string" || !text.trim()) throw new AiRequestError(`${aiModelLabel(config)}: התקבלה תגובה ללא תרגום.`, { kind: "bad_response", retryable: true });
   return text.trim();
+}
+
+// The legacy provider advertises a free model but rejects its backing model ID.
+// Keep saved settings and the separate synthetic test; never send project text.
+export const CLASSIC_PROJECT_PAUSED = "Pollinations Classic לא זמין לתרגום כתוביות כרגע: הספק דוחה את המודל (HTTP 400). אפשר לבדוק רק משפט דוגמה. בחר מסלול אחר להמשך.";
+export async function translateProjectCues(job) {
+  const config = job.config ?? resolveAiConfig(undefined, job.opts?.provider);
+  job.signal?.throwIfAborted();
+  if (config.provider === "classic") {
+    throw Object.assign(new AiRequestError(CLASSIC_PROJECT_PAUSED, { kind: "classic_unavailable" }), { stage: "preflight" });
+  }
+  return translateCueBatch({ ...job, config });
 }
 
 export async function translateCueBatch({ items, context = [], continuity = [], characters = [], opts = {}, signal, config = resolveAiConfig(undefined, opts.provider) }) {
