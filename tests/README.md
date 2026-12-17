@@ -86,4 +86,9 @@ Run `node tests/browser.mjs modeltop` with Chrome. The desktop keyboard and mobi
 
 - `node tests/provider-diagnostics.mjs` uses fixtures for OVH quota headers after successful requests and on HTTP 429, no second generation when the quota is known to be exhausted, Classic 503, truncated output, request size, content filtering and literal-safe JSON parsing.
 - `node tests/browser.mjs modeldiagnosis` reproduces two HTTP 503s from simulated Gemini models, checks separate messages for each attempted or skipped route and prevents data disclosure to an unapproved fallback. A 15-row ASS fixture demonstrates the count discrepancy (11 under the old continuation counter versus 7 eligible), and asserts the actual requests, stop text, resume button, confirmation and approved fallback all use the same 7 rows while preserving the other rows. The test also checks splitting a truncated response and reporting no request when a direct key is missing.
-- `node tests/offline-cache.mjs` starts a loopback static site and an isolated Chrome session, stops the origin responding, checks the cached 1.8.40 assets and promotes a model without any external network calls.
+- `node tests/offline-cache.mjs` starts a loopback static site and an isolated Chrome session, stops the origin responding, checks the cached release assets and promotes a model without any external network calls.
+
+
+## SubStudio 1.8.42 fullscreen viewing
+
+`node tests/browser.mjs srt,ass,cinematouch,hitfill,extras,dpr` checks native fullscreen, the fallback path when the Fullscreen API is unavailable, and the dedicated in-page cinema button with portrait and landscape touch emulation. Mouse and touch events at the former exit-strip position must leave fullscreen active with no editor or transport visible. Visible SRT lines and real ASS bitmap captions open the editor for the expected cue. Background, hidden and clipped regions do not. The suite also checks draft preservation, deliberate line-gap selection, exit gestures, startup offline and fractional display scaling.

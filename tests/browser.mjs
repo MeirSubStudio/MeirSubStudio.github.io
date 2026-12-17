@@ -134,9 +134,19 @@ async function full(p) {
   );
 }
 async function isClosed(p) {
-  assert.equal(await ff(p).evaluate((d) => d.open), false);
+  assert.equal(await ff(p).evaluate((d) => d.open), false, 'no fullscreen editor');
+  assert.equal(await p.locator('#playerShell').evaluate((node) => node.classList.contains('is-full-view')), true, 'the player stays fullscreen');
+  assert.equal(await p.locator('#theaterBar').isVisible(), false, 'no app exit strip');
   assert.equal(await p.locator('#fullscreenControls').count(), 0);
-  assert.equal(await p.locator('.player-controls').isVisible(), false);
+  assert.equal(await p.locator('.player-controls').isVisible(), false, 'no transport over the viewing area');
+}
+async function clickTopEdge(p, touch = false) {
+  // The former in-page exit strip covered this point. Require the stage to
+  // reach it, then exercise a real input event rather than calling a handler.
+  assert.equal(await p.evaluate(() => !!document.elementFromPoint(20, 8)?.closest('#videoStage')), true, 'top edge belongs to the video stage');
+  if (touch) await p.touchscreen.tap(20, 8);
+  else await p.mouse.click(20, 8);
+  await isClosed(p);
 }
 async function hoverSweep(p, kind, mode) {
   const bounds = await p.locator('#videoStage').boundingBox();
@@ -165,8 +175,8 @@ async function ordinary(p, mode) {
   );
   await check(p, () => document.querySelectorAll('.sub-live-box').length === 2);
   await hoverSweep(p, 'srt', mode);
-  await p.mouse.click(20, 8);
-  await isClosed(p);
+  await clickTopEdge(p);
+  await shots(p, `${mode}-srt-after-top-click`);
   await p.locator('#videoPlayer').evaluate((v) => v.pause());
   await p.getByRole('button', { name: /Second ordinary cue/ }).click();
   assert.equal(await activeText(p), 'Second ordinary cue');
@@ -323,8 +333,7 @@ async function ass(p, mode) {
     });
     await p.waitForTimeout(90);
   }
-  await p.mouse.click(80, 11);
-  await isClosed(p);
+  await clickTopEdge(p);
   await p.locator('video').evaluate((v) => {
     v.pause();
     v.currentTime = 15;
@@ -1133,6 +1142,55 @@ async function continuity() {
     await c.close();
   }
 }
+async function cinemaTouch() {
+  // Exercise the explicit cinema button in addition to fallback fullscreen.
+  // Use both the DOM SRT renderer and painted libass pixels with real taps.
+  for (const [orientation, viewport] of [['landscape', { width: 870, height: 450 }], ['portrait', { width: 390, height: 844 }]]) {
+    for (const kind of ['srt', 'ass']) {
+      const [c, p] = await openContext(false, true, { viewport });
+      try {
+        await prepare(p, kind);
+        await p.locator('#btnTheater').tap();
+        assert.equal(await p.evaluate(() => document.fullscreenElement), null);
+        await clickTopEdge(p, true);
+        await p.waitForTimeout(400);
+        const sideY = Math.round(viewport.height / 2);
+        await p.touchscreen.tap(28, sideY);
+        await isClosed(p);
+        let point;
+        if (kind === 'srt') {
+          point = await wordGap(p, /Second ordinary cue/);
+        } else {
+          await p.locator('.JASSUB:not(.ass-hidden) canvas').waitFor();
+          for (let i = 0; i < 15 && !point; i++) {
+            point = await sampleAss(p, 673, 48, 915, 129);
+            if (!point) await p.waitForTimeout(150);
+          }
+        }
+        assert(point, `visible ${kind} target on touch`);
+        await shots(p, `touch-${orientation}-cinema-${kind}-clear`);
+        await p.touchscreen.tap(point.x, point.y);
+        assert.equal(await activeText(p), kind === 'srt' ? 'Second ordinary cue' : 'RIGHT TITLE');
+        await shots(p, `touch-${orientation}-cinema-${kind}-editor`);
+        await p.locator('#btnCloseFullscreenSubtitles').tap();
+        await isClosed(p);
+        await p.touchscreen.tap(24, sideY);
+        await p.touchscreen.tap(25, sideY);
+        await check(p, () => !document.querySelector('#playerShell').classList.contains('is-full-view'));
+        assert.equal(await p.locator('.player-controls').isVisible(), true);
+        console.log(`PASS explicit touch cinema ${orientation} ${kind}: top edge and background stay clean, rendered caption opens, double tap exits`);
+      } finally { await c.close(); }
+    }
+  }
+  const [c, p] = await openContext(true, true);
+  try {
+    // Removing the strip must not trap a touch user before media is loaded.
+    await p.locator('#btnTheater').tap();
+    await clickTopEdge(p, true);
+    await p.touchscreen.tap(21, 9);
+    await check(p, () => !document.querySelector('#playerShell').classList.contains('is-full-view'));
+  } finally { await c.close(); }
+}
 async function extras() {
   const [c, p] = await openContext(true, true);
   try {
@@ -1185,7 +1243,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.33'),
+        k.endsWith(':v1.8.42'),
       ),
     );
     await cc.unrouteAll();
@@ -1197,7 +1255,7 @@ async function extras() {
         typeof document.querySelector('#btnOpenAiModal').onclick === 'function',
     );
     await click(pp, 'btnOpenAiModal');
-    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.29/);
+    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.42/);
     console.log(
       'PASS ordinary transparent padding miss, Escape close, installed service worker and offline reload',
     );
@@ -1451,22 +1509,32 @@ async function gapInAss(p, left, top, right, bottom) {
         y1 = Math.floor((top * c.height) / 408),
         y2 = Math.floor((bottom * c.height) / 408),
         ctx = c.getContext('2d');
-      for (let y = y1 + 2; y < y2 - 2; y++) {
-        const data = ctx.getImageData(x1, y, x2 - x1, 1).data,
-          runs = [];
-        let s = -1;
-        for (let i = 0; i < data.length / 4; i++) {
-          if (data[i * 4 + 3] > 16) { if (s < 0) s = i; }
-          else if (s >= 0) { runs.push([s, i - 1]); s = -1; }
+      const w = x2 - x1;
+      const painted = ctx.getImageData(x1, y1, w, y2 - y1).data;
+      const alpha = (x, y) => painted[((y - y1) * w + x - x1) * 4 + 3];
+      // Browser click coordinates are integer CSS coordinates. Pick an actual
+      // dispatchable point inside the gap, not a fractional coordinate that
+      // can land on the preceding scanline at subpixel letterbox offsets.
+      const toCanvasY = (y) => Math.floor((y - r.top) * c.height / r.height);
+      const toCanvasX = (x) => Math.floor((x - r.left) * c.width / r.width);
+      const middle = r.top + ((y1 + y2) / 2 * r.height) / c.height;
+      const rows = [];
+      for (let clientY = Math.ceil(r.top + (y1 + 2) * r.height / c.height);
+        toCanvasY(clientY) < y2 - 2; clientY++) rows.push(clientY);
+      rows.sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle));
+      for (const clientY of rows) {
+        const y = toCanvasY(clientY), runs = [];
+        let start = -1;
+        for (let x = x1; x <= x2; x++) {
+          if (x < x2 && alpha(x, y) > 16) { if (start < 0) start = x; }
+          else if (start >= 0) { runs.push([start, x - 1]); start = -1; }
         }
-        if (s >= 0) runs.push([s, data.length / 4 - 1]);
         for (let i = 0; i + 1 < runs.length; i++) {
-          const g0 = runs[i][1] + 1, g1 = runs[i + 1][0] - 1;
-          if (g1 - g0 >= 3)
-            return {
-              x: r.left + ((x1 + (g0 + g1) / 2 + 0.5) * r.width) / c.width,
-              y: r.top + ((y + 0.5) * r.height) / c.height,
-            };
+          const lo = runs[i][1] + 1, hi = runs[i + 1][0] - 1;
+          if (hi - lo < 3) continue;
+          const clientX = Math.round(r.left + ((lo + hi + 1) / 2 * r.width) / c.width);
+          const x = toCanvasX(clientX);
+          if (x >= lo && x <= hi) return { x: clientX, y: clientY };
         }
       }
       return null;
@@ -4736,7 +4804,7 @@ async function modelDiagnosis() {
   } finally { await c.close(); }
 }
 
-const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qanow,qacue,qaall,fullbackup,openrouter,orretry,style,drag,qawidth,livestyle,qaactions,cuelayout,modeltop,modeldiagnosis').split(
+const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qanow,qacue,qaall,fullbackup,openrouter,orretry,style,drag,qawidth,livestyle,qaactions,cuelayout,modeltop,modeldiagnosis,cinematouch').split(
   ',',
 );
 try {
@@ -4780,6 +4848,7 @@ try {
   if (tasksToRun.includes('cursor'))
     for (const mode of ['app', 'native']) await fullscreenCursor(mode);
   if (tasksToRun.includes('extras')) await extras();
+  if (tasksToRun.includes('cinematouch')) await cinemaTouch();
   if (tasksToRun.includes('hitfill'))
     for (const mode of ['app', 'native'])
       for (const kind of ['srt', 'ass']) {
