@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import {AI_MODELS, loadAiSettings, saveAiSettings, setTabAiCredential, resolveAiConfig, translateCueBatch,
+import {AI_MODELS, GEMINI_LOCAL_KEY, loadAiSettings, saveAiSettings, setTabAiCredential, resolveAiConfig, translateCueBatch,
   prepareLocalTranslator, fetchProviderModels, buildRankedTranslationPlan, buildTranslationPlan, fallbackFailureKind, nextPlanStepIndex} from '../translator-engine.js';
 import {items, opts, renderResult} from './provider-live-synthetic.mjs';
 
 const store = new Map(), settingsKey = 'meir_substudio_settings_free_v1';
-globalThis.localStorage = {getItem:k=>store.get(k), setItem:(k,v)=>store.set(k,v)};
-const gemini = 'qa_synthetic_gemini_key_a947', groq = 'gsk_synthetic_no_real_key_b684';
+globalThis.localStorage = {getItem:k=>store.get(k), setItem:(k,v)=>store.set(k,v), removeItem:k=>store.delete(k)};
+const gemini = 'AQ.synthetic_not_a_key.a947', groq = 'gsk_synthetic_no_real_key_b684';
 const geminiModel = AI_MODELS.gemini[0], groqModel = AI_MODELS.groq[0];
 const rows = ['אם מאיה תתקשר,', 'תגיד לה שאנחנו בדרך. היעד: השער הכחול.', 'קלי קלות, נכון?',
   'כן, בטח. אנחנו עדיין חייבים לנועם 20 דולר.', 'מאיה: רגע! זה היה שער 7 או שער 11?'];
@@ -78,7 +78,24 @@ assert.deepEqual(loadAiSettings().groqKeys,[replacement]);
 await assert.rejects(translateCueBatch({items,opts,config:{provider:'groq',model:groqModel,key:groq}}),e=>e.kind==='free_key');
 setTabAiCredential('groq', ''); await assert.rejects(run('groq'), e=>e.kind==='config');
 assert.equal(loadAiSettings().geminiKey,gemini);
-console.log('PASS direct-provider fixtures: fixed endpoints and correct auth, no network before confirmation, no cross-provider secret or caption disclosure, tab keys not persistent, timestamp/RTL export, name fidelity, truncation and quota');
+assert.equal(JSON.parse(store.get(GEMINI_LOCAL_KEY)).key, gemini);
+const reloaded = await import('../translator-engine.js?fresh-tab');
+assert.equal(reloaded.loadAiSettings().geminiKey,gemini);
+assert.equal(reloaded.loadAiSettings().groqKey,'');
+assert.throws(()=>setTabAiCredential('gemini','AQ.contains spaces.a947',{confirmFree:true}),e=>e.kind==='config');
+assert.equal(reloaded.loadAiSettings().geminiKey,gemini);
+setTabAiCredential('gemini','AQ.synthetic_replacement.12345',{confirmFree:true});
+assert.equal(reloaded.loadAiSettings().geminiKey,'AQ.synthetic_replacement.12345');
+await assert.rejects(translateCueBatch({items,opts,config:{provider:'gemini',model:geminiModel,key:gemini}}),e=>e.kind==='free_key');
+setTabAiCredential('gemini','');
+assert.equal(reloaded.loadAiSettings().geminiKey,'');
+assert(!store.has(GEMINI_LOCAL_KEY));
+const write = localStorage.setItem;
+localStorage.setItem = () => { throw new Error('Storage denied'); };
+assert.throws(()=>setTabAiCredential('gemini',gemini,{confirmFree:true}),/הדפדפן לא אפשר לשמור/);
+assert.equal(loadAiSettings().geminiKey,'');
+localStorage.setItem = write;
+console.log('PASS direct-provider fixtures: fixed endpoints and correct auth, no network before confirmation, no cross-provider secret or caption disclosure, Gemini local-only persistence, storage denial and removal, Groq tab-only, timestamp/RTL export, name fidelity, truncation and quota');
 
 let lateNative, destroyed = false;
 globalThis.Translator = {availability:async()=> 'downloadable', create:()=>new Promise(resolve=>{lateNative=resolve;})};

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const out = process.env.PROOF || path.join(process.cwd(), 'test-screenshots');
 await fs.mkdir(out, { recursive: true });
 const here = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(here, '..'),
+const root = process.env.SUBSTUDIO_TEST_ROOT ? path.resolve(process.env.SUBSTUDIO_TEST_ROOT) : path.resolve(here, '..'),
   fixtures = path.join(here, 'fixtures');
 const routes = {
   '.html': 'text/html; charset=utf-8',
@@ -347,13 +347,13 @@ const ms = ['Qwen/Qwen3.8-27B', 'Qwen/Qwen3.6-Plus', 'Qwen/Qwen3.6-35B-A3B'];
 const ovh = 'DeepSeek-V4.1-Flash-1017',
   msHost = 'api-inference.modelscope.cn',
   ovhHost = 'oai.endpoints.kepler.ai.cloud.ovh.net';
-const orHost = 'openrouter.ai', orModel = 'z-ai/glm-5.3:free', orKey = 'sk-or-v1-synthetic-mask-test-9236';
+const orHost = 'openrouter.ai', orModel = 'z-ai/glm-5.3:free', orAltModel = 'google/gemma-4-26b-a4b-it:free', orKey = 'sk-or-v1-synthetic-mask-test-9236';
 const settingsKey = 'meir_substudio_settings_free_v1';
 const dummy = ['fixture', 'saved', 'alpha'].join('-'),
   replacement = ['fixture', 'new', 'beta'].join('-'),
   typed = ['fixture', 'unsaved', 'gamma'].join('-');
-async function aiPage(initial = {}) {
-  const c = await browser.newContext({ ...flags, serviceWorkers: 'block' });
+async function aiPage(initial = {}, viewport = null) {
+  const c = await browser.newContext({ ...flags, ...(viewport ? {viewport, hasTouch:viewport.width<500} : {}), serviceWorkers: 'block' });
   const p = await c.newPage();
   p.setDefaultTimeout(4500);
   watch(p);
@@ -363,6 +363,7 @@ async function aiPage(initial = {}) {
     calls = [],
     sampleCount = 0,
     orUsed = 12,
+    extraFreeModels = [],
     translationStep = null,
     replyFor = null;
   const respond = (r, json, status = 200) => r.fulfill({ json, status });
@@ -373,7 +374,7 @@ async function aiPage(initial = {}) {
     if (url.hostname === orHost && url.pathname === '/api/v1/models') {
       assert.equal(req.headers().authorization, undefined);
       const entry = { architecture: { input_modalities: ['text'], output_modalities: ['text'] }, pricing: { prompt: '0', completion: '0' } };
-      return respond(r, { data: [{...entry, id: orModel}, {...entry, id: 'z-ai/glm-5.3'}, {...entry, id: 'example/paid:free', pricing: { prompt: '1', completion: '0' }}] });
+      return respond(r, { data: [{...entry, id: orModel}, ...extraFreeModels.map(id=>({...entry,id})), {...entry, id: 'z-ai/glm-5.3'}, {...entry, id: 'example/paid:free', pricing: { prompt: '1', completion: '0' }}] });
     }
     if (url.hostname === orHost && url.pathname === '/api/v1/key') {
       assert.equal(req.headers().authorization, `Bearer ${orKey}`);
@@ -417,7 +418,7 @@ async function aiPage(initial = {}) {
         x.en?.startsWith('Piece of cake'),
       );
       if (sample) sampleCount++;
-      const status = sample ? next : (translationStep?.(request) ?? 200);
+      const status = sample ? next : ((await translationStep?.(request)) ?? 200);
       if (sample && hold) {
         await new Promise((resolve) => (gate = resolve));
         gate = null;
@@ -481,6 +482,7 @@ async function aiPage(initial = {}) {
     },
     release: () => gate?.(),
     setOrUsed: (x) => { orUsed = x; },
+    addFreeModel:(id)=>extraFreeModels.push(id),
     setTranslation: (x) => {
       translationStep = x;
     },
@@ -622,46 +624,54 @@ async function credentials() {
   }
 }
 async function manualLinks() {
-  const destination = 'https://t.me/instinct_telegram_bot';
+  const links = {
+    deeplQuickOpen: 'https://www.deepl.com/en/translator/l/en/he',
+    instinctQuickOpen: 'https://t.me/instinct_telegram_bot',
+    museQuickOpen: 'https://muse.ai/',
+  };
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     const [c, p] = await openContext(false, false, {viewport:{width, height}, hasTouch:width < 500, serviceWorkers:'block'});
     try {
       const requests = [];
-      await c.route('https://t.me/**', async (r) => {
+      await c.route(/^https:\/\/(www\.deepl\.com|t\.me|muse\.ai)\//, async (r) => {
         const req = r.request();
         requests.push({url:req.url(), method:req.method(), body:req.postData(), navigation:req.isNavigationRequest(), headers:await req.allHeaders()});
-        await r.fulfill({contentType:'text/html',body:'<title>Mock Instinct Telegram destination</title>'});
+        await r.fulfill({contentType:'text/html',body:'<title>Manual translation destination fixture</title>'});
       });
+      await p.locator('#fileInputSubs').setInputFiles(path.join(fixtures, 'provider-evaluation.srt'));
+      await p.waitForFunction(() => +document.querySelector('#cueCountBadge').textContent === 5);
       await click(p, 'btnOpenAiModal');
       const panel = p.locator('section[aria-labelledby="aiManualTitle"]');
-      const instinct = panel.locator('#instinctQuickOpen');
-      assert.equal(await panel.locator('#deeplQuickOpen').getAttribute('href'), 'https://www.deepl.com/en/translator/l/en/he');
       assert.match(await panel.innerText(), /הדבק אותו בעצמך/);
-      assert.equal(await instinct.getAttribute('href'), destination);
-      assert.equal(await instinct.getAttribute('target'), '_blank');
-      assert.equal(await instinct.getAttribute('rel'), 'noopener noreferrer');
-      assert.equal(await instinct.getAttribute('referrerpolicy'), 'no-referrer');
+      assert.deepEqual(await panel.locator('a').evaluateAll(links=>links.map(a=>a.id)), Object.keys(links));
       await panel.evaluate((el) => el.scrollIntoView({block:'center'}));
-      await shots(p, `SubStudio-1.8.39-manual-translation-${width}`);
+      await shots(p, `SubStudio-1.8.41-manual-translation-${width}`);
       const provider = await p.locator('#aiProviderQuick').inputValue();
-      const [popup] = await Promise.all([p.waitForEvent('popup'), instinct.click()]);
-      await popup.waitForLoadState();
-      assert.equal(await popup.title(), 'Mock Instinct Telegram destination');
-      assert.equal(await popup.evaluate(() => window.opener), null);
-      assert.equal(requests.length, 1);
-      const [request] = requests;
-      assert.equal(request.url, destination);
-      assert.equal(request.method, 'GET');
-      assert.equal(request.body, null);
-      assert.equal(request.navigation, true);
-      assert.equal(request.headers.referer, undefined);
-      assert.equal(request.headers.authorization, undefined);
+      for (const [id, destination] of Object.entries(links)) {
+        const link = panel.locator('#' + id);
+        assert.equal(await link.getAttribute('href'), destination);
+        assert.equal(await link.getAttribute('target'), '_blank');
+        assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
+        assert.equal(await link.getAttribute('referrerpolicy'), 'no-referrer');
+        await p.bringToFront();
+        const [popup] = await Promise.all([c.waitForEvent('page'), link.click()]).catch(e=>{ throw new Error(`${id} popup at ${width}`, {cause:e}); });
+        await popup.waitForLoadState();
+        assert.equal(await popup.title(), 'Manual translation destination fixture');
+        assert.equal(await popup.evaluate(() => window.opener), null);
+        const request = requests.at(-1);
+        assert.equal(request.url, destination);
+        assert.equal(request.method, 'GET');
+        assert.equal(request.body, null);
+        assert.equal(request.navigation, true);
+        assert.equal(request.headers.referer, undefined);
+        assert.equal(request.headers.authorization, undefined);
+        await popup.close();
+      }
+      assert.equal(requests.length, 3);
       assert.equal(await p.locator('#aiProviderQuick').inputValue(), provider);
-    } finally {
-      await c.close();
-    }
+    } finally { await c.close(); }
   }
-  console.log('PASS adjacent manual links, desktop/mobile, isolated Telegram navigation without subtitle or key data');
+  console.log('PASS DeepL, Instinct and Muse links on desktop and mobile: standalone GET only, no referrer, project text or keys');
 }
 async function openRouter() {
   const {p, c, calls, setNext, setOrUsed} = await aiPage();
@@ -748,6 +758,170 @@ async function openRouter() {
     console.log('PASS OpenRouter masked credential, filtered catalog, zero-price test payload, billing stop, settings and default ranked order');
   } finally { await c.close(); }
 }
+async function rankedStartFlow() {
+  const baseline = !!process.env.SUBSTUDIO_TEST_ROOT;
+  for (const width of baseline ? [1280] : [1280, 390]) {
+    const classic = {provider:'classic',model:'openai-fast'};
+    const x = await aiPage({provider:'openrouter',openrouterKey:orKey,openrouterModel:orModel,
+      rankedMode:true,autoFallback:true,crossCloudV182:false,modelOrder:[classic,{provider:'ovh',model:ovh}]}, {width,height:width===390?844:900});
+    const {p,c,calls,setOrUsed,setTranslation} = x;
+    let dialogs=[];
+    p.on('dialog', d=>{dialogs.push(d.message());return d.dismiss();});
+    const waits = (expr, value) => p.waitForFunction(expr, value, {timeout:15000});
+    const shot = async (tag) => shots(p, `SubStudio-${baseline?'1.8.40':'1.8.41'}-${tag}-${width}`);
+    const saved = () => p.evaluate(async()=> (await (await import('/storage-db.js')).loadActiveSession()).cues);
+    const pendingLines = () => calls.filter(c=>!c.payload.translate_these_lines[0]?.en.startsWith('Piece of cake')).flatMap(c=>c.payload.translate_these_lines.map(r=>r.en));
+    const initialHebrew = 'תרגום קודם שלא משתנה.';
+    const open=()=>click(p,'btnOpenAiModal');
+    const close=()=>p.locator('[data-close-modal="aiTranslateModal"]').click();
+    const populate = async (n) => {
+      const sec=i=>String(i).padStart(2,'0');
+      const buffer=Buffer.from(Array.from({length:n},(_,i)=>`${i+1}\n00:00:${sec(i*2+1)},000 --> 00:00:${sec(i*2+2)},800\n${i===0?initialHebrew:`This is fixture line number ${i}.`}\n`).join('\n'));
+      await p.locator('#fileInputSubs').setInputFiles({name:`start-flow-${n}.srt`,mimeType:'application/x-subrip',buffer});
+      await waits((n)=>+document.querySelector('#cueCountBadge').textContent===n,n);
+    };
+    try {
+      await click(p,'btnAiStartRun');
+      if (!baseline) {
+        assert.match(await p.locator('#aiRunFeedback').textContent(),/טען קודם/);
+        assert.equal(calls.length,0);
+      }
+      await close(); await populate(5); await open();
+      await click(p,'btnQuickAiTest');
+      await waits(()=>document.querySelector('#aiQuickResult').dataset.state==='passed');
+      await p.locator('#aiEngineTitle').evaluate(e=>e.scrollIntoView({block:'start',behavior:'instant'}));
+      const beforeBody = await p.locator('#aiWorkspaceBody').evaluate(e=>e.scrollTop);
+      assert(beforeBody>30);
+      assert.equal(calls.length,1);
+      await click(p,'btnAiStartRun');
+      if (baseline) {
+        assert(dialogs.some(t=>t.includes('Pollinations Classic')&&t.includes('OpenRouter')));
+        assert.match(await p.locator('#aiBatchNotice').textContent(), /לא התחילה/);
+        assert.equal(await p.locator('#aiWorkspaceBody').evaluate(e=>{
+          const note=e.querySelector('#aiBatchNotice').getBoundingClientRect(); return note.bottom<e.getBoundingClientRect().top;
+        }),true,'clicked the sticky Start while the acknowledgment was above the visible region');
+        assert.equal(calls.length,1);
+        console.log('PASS reproduced original 1.8.40: OpenRouter sample succeeded; Start consulted ranked Classic; with prompt dismissed, no project request and notice offscreen');
+        continue;
+      }
+      assert.equal(await p.locator('#aiRunChoice').isVisible(),true);
+      assert.match(await p.locator('#aiRunFeedback').textContent(),/נדרשת בחירת מסלול/);
+      assert.match(await p.locator('#aiRunChoiceText').textContent(),/OpenRouter/);
+      assert.equal(calls.length,1);
+      await shot('start-route-choice');
+      await click(p,'btnAiDismissRunChoice');
+      assert.match(await p.locator('#aiRunFeedback').textContent(),/בוטלה.*לא נשלחו/);
+      await click(p,'btnAiStartRun');
+      await click(p,'btnAiUseRankedOnce');
+      assert.match(await p.locator('#aiBatchNotice').textContent(),/Classic.*HTTP 400/);
+      assert.match(await p.locator('#aiRunFeedback').textContent(),/לא התחיל/);
+      assert.equal(calls.length,1);
+      await shot('blocked-ranked');
+      await click(p,'btnAiStartRun');
+      await click(p,'btnAiUsePickerOnce');
+      await waits(()=>document.querySelector('#aiRunFeedback').textContent.includes('תורגמו 4'));
+      assert.equal(calls.length,2);
+      assert.equal(calls.at(-1).host,orHost);
+      assert.equal(calls.at(-1).body.model,orModel);
+      assert.equal((await saved())[0].text,initialHebrew);
+      assert.equal(pendingLines().length,4);
+      assert.equal(await p.locator('#aiUseRanked').isChecked(),true);
+      assert.equal(await p.locator('#aiOrderList > li').first().getAttribute('data-order-key'),'classic:openai-fast');
+      assert.equal(await p.locator('#aiBgStatus').isVisible(),false);
+      const oldCalls = calls.length;
+      await click(p,'btnAiResumeRun');
+      assert.match(await p.locator('#aiRunFeedback').textContent(),/אין שורות מתאימות/);
+      assert.equal(calls.length,oldCalls);
+      if (width===390) continue;
+      await close(); await populate(26); await open();
+      await p.locator('#aiUseRanked').uncheck();
+      await p.locator('#aiBatchSize').evaluate(el=>{el.value='20';el.dispatchEvent(new Event('change'));});
+      let held=0, releaseSecond;
+      const gate = new Promise(resolve=>releaseSecond=resolve);
+      setTranslation(async()=>{if (++held===2) await gate; return 200;});
+      await click(p,'btnAiStartRun');
+      await waits(()=>document.querySelector('#aiRunFeedback').textContent.includes('80%'));
+      await waits(()=>!document.querySelector('#btnAiCancelRun').classList.contains('hidden'));
+      await click(p,'btnAiCancelRun');
+      releaseSecond();
+      await waits(()=>document.querySelector('#aiProgressLabel').textContent==='התרגום בוטל');
+      assert.match(await p.locator('#aiRunFeedback').textContent(),/נשמרו 20/);
+      const afterCancel = await saved();
+      assert.equal(afterCancel[0].text,initialHebrew);
+      assert.equal(afterCancel.filter(c=>c.text==='שורת בדיקה בעברית.').length,20);
+      setTranslation(()=>200);
+      const beforeResume=calls.length;
+      await click(p,'btnAiResumeRun');
+      await waits(()=>document.querySelector('#aiRunFeedback').textContent.includes('תורגמו 5'));
+      const resumed = calls.slice(beforeResume).flatMap(c=>c.payload.translate_these_lines.map(r=>r.en));
+      assert.deepEqual(resumed, Array.from({length:5},(_,i)=>`This is fixture line number ${i+21}.`));
+      await p.reload(); await waits(()=>document.querySelector('#cueCountBadge').textContent==='26');
+      assert.equal((await saved())[0].text,initialHebrew);
+      assert.equal((await saved()).filter(c=>c.text==='שורת בדיקה בעברית.').length,25);
+      await populate(4); await open();
+      setOrUsed(50);
+      const beforeQuota=calls.length;
+      await click(p,'btnAiStartRun');
+      await waits(()=>document.querySelector('#aiProgressLabel').textContent==='התרגום נעצר');
+      assert.match(await p.locator('#aiProgressLog').textContent(),/המכסה החינמית היומית נגמרה/);
+      assert.equal(calls.length,beforeQuota,'quota preflight sends no project text');
+      await shot('openrouter-quota-visible');
+    } finally { await c.close(); }
+  }
+  if (!baseline) console.log('PASS ranked/manual choice on desktop/mobile; actual clicks through sample, no-file blocker, ranked stop, full run, cancel checkpoint, missing-only resume, local reload and visible quota block');
+}
+async function automaticModelFallback() {
+  const x=await aiPage({provider:'openrouter', openrouterKey:orKey, openrouterModel:orModel,
+    rankedMode:true, autoFallback:true, crossCloudV182:false,
+    modelOrder:[{provider:'openrouter',model:orModel},{provider:'openrouter',model:orAltModel},{provider:'ovh',model:ovh}]}, {width:1280,height:900});
+  const {p,c,calls,addFreeModel,setTranslation}=x;
+  addFreeModel(orAltModel);
+  const waits=(f,v)=>p.waitForFunction(f,v,{timeout:15000});
+  const source=(n)=>`This is another ordinary sentence number ${n}.`;
+  const hebrew='משפט קודם שלא נשלח.';
+  const load=async(label)=>{
+    const two=n=>String(n).padStart(2,'0');
+    const srt=Array.from({length:24},(_,i)=>`${i+1}\n00:00:${two(i*2+1)},000 --> 00:00:${two(i*2+2)},000\n${i?source(i):hebrew}\n`).join('\n');
+    await p.locator('#fileInputSubs').setInputFiles({name:`fallback-${label}.srt`,mimeType:'application/x-subrip',buffer:Buffer.from(srt)});
+    await waits(()=>document.querySelector('#cueCountBadge').textContent==='24');
+    await click(p,'btnOpenAiModal');
+    await p.locator('#aiBatchSize').evaluate(e=>{e.value='20';e.dispatchEvent(new Event('change'));});
+  };
+  try {
+    await p.locator('[data-close-modal="aiTranslateModal"]').click();
+    await load('resume-from-failure');
+    let attempts=0;
+    setTranslation(req=>++attempts>1 && req.body.model===orModel?404:200);
+    await click(p,'btnAiStartRun');
+    await waits(()=>document.querySelector('#aiRunFeedback').textContent.includes('תורגמו 23'));
+    assert.deepEqual(calls.map(x=>x.body.model),[orModel,orModel,orAltModel]);
+    assert.deepEqual(calls[0].payload.translate_these_lines.map(r=>r.en),Array.from({length:20},(_,i)=>source(i+1)));
+    assert.deepEqual(calls[1].payload.translate_these_lines,calls[2].payload.translate_these_lines);
+    assert.deepEqual(calls[2].payload.translate_these_lines.map(r=>r.en),[source(21),source(22),source(23)]);
+    assert(calls.every(call=>call.host===orHost));
+    const saved=await p.evaluate(async()=> (await (await import('/storage-db.js')).loadActiveSession()).cues);
+    assert.equal(saved[0].text,hebrew); assert.equal(saved.filter(c=>c.text==='שורת בדיקה בעברית.').length,23);
+    const details=p.locator('#aiFallbackDetails');
+    await details.evaluate(el=>el.open=true);
+    assert.match(await details.innerText(),/HTTP 404/);
+    assert.match(await details.innerText(),/מעבר מ-OpenRouter/);
+    await waits(()=>document.querySelector('#aiProgressFill').getBoundingClientRect().width >= 0.99 * document.querySelector('.progress-track').getBoundingClientRect().width);
+    await shots(p,'SubStudio-1.8.41-auto-model-switch');
+    await p.locator('[data-close-modal="aiTranslateModal"]').click();
+    // Reopen the old model only after its 10-minute model-specific cooldown.
+    await p.clock.setFixedTime(new Date(Date.now()+11*60000));
+    await load('no-model-left');
+    setTranslation(()=>503);
+    const before=calls.length;
+    await click(p,'btnAiResumeRun');
+    await waits(()=>document.querySelector('#aiProgressLabel').textContent==='התרגום נעצר');
+    assert.deepEqual(calls.slice(before).map(x=>x.body.model),[orModel,orAltModel]);
+    assert.match(await p.locator('#aiProgressLog').textContent(),/לא נשאר מסלול מאושר.*נותרו 23/);
+    assert(calls.every(call=>call.host===orHost));
+    assert.match(await details.innerText(),/לא נוסה.*OVHcloud/);
+    console.log('PASS automatic model failover: model-specific 404 -> same provider/free model; first 20 rows unchanged, 3 remaining targets on replacement; bounded exhaustion after two simulated 503s; no unauthorized OVH call');
+  } finally { await c.close(); }
+}
 async function openRouterRetry() {
   const x = await aiPage({
     provider: 'openrouter',
@@ -801,14 +975,13 @@ async function openRouterRetry() {
     await click(p, 'btnOpenAiModal');
     const before2 = calls.length;
     await click(p, 'btnAiStartRun');
-    await check(p, () => document.querySelector('#aiProgressLog').textContent.includes('60 שניות'));
+    await check(p, () => document.querySelector('#aiProgressLabel').textContent === 'התרגום נעצר');
     assert.equal(calls.length - before2, 1, 'no immediate retry without Retry-After');
     assert.match(await p.locator('#aiProgressLog').innerText(), /HTTP 429/);
     assert.equal(await p.locator('#aiProgressPct').textContent(), '0%');
-    await click(p, 'btnAiCancelRun');
-    await check(p, () => !document.querySelector('#btnAiStartRun').disabled);
-    assert.equal(calls.length - before2, 1, 'cancel interrupts the fallback wait without another send');
-    console.log('PASS OpenRouter: short retry honors Retry-After, daily cap stops, ambiguous 429 waits and can be cancelled');
+    assert.match(await p.locator('#aiProgressLog').innerText(), /לא יישלחו בקשות נוספות/);
+    assert.equal(calls.length - before2, 1, 'ambiguous throttle does not silently wait or resend');
+    console.log('PASS OpenRouter: short retry honors Retry-After, daily cap and ambiguous 429 visibly stop');
   } finally { await c.close(); }
 }
 async function continuity() {
@@ -1254,7 +1427,7 @@ async function multkeys() {
     assert(calls4.every((q) => q.key === `Bearer ${keys[0]}`));
     const log = await p4.locator('#aiProgressLog').innerText();
     assert.match(log, /לא נשמרו שורות חדשות/);
-    assert.match(log, /נותרו 1 שורות לתרגום/);
+    assert.match(log, /נותרו 1 שורות חסרות בהרצה הזו/);
     assert.notEqual(await p4.locator('#aiProgressPct').innerText(), '100%');
     await shots(p4, 'multi-key-exhaustion');
     w.setTranslation(() => 200);
@@ -2510,6 +2683,7 @@ async function fullBackup() {
     await pa.evaluate(([key, keys]) => {
       localStorage.setItem(key, JSON.stringify({ provider: 'openrouter', openrouterModel: 'z-ai/glm-5.3:free', rankedMode: false, autoFallback: false, crossCloudV182: true,
         modelscopeKey: keys.modelscope[1], modelscopeKeys: keys.modelscope, pollinationsKeys: keys.pollinations, openrouterKeys: keys.openrouter }));
+      localStorage.setItem('meir_substudio_gemini_key_local_v1', JSON.stringify({key:'AQ.fixture_backup_exclusion.a87',confirmedFree:true}));
       localStorage.setItem('meir_substudio_ass_typography_v184', 'april');
       localStorage.setItem('meir_substudio_ass_legacy_visual_rtl_v184', 'true');
       localStorage.setItem('meir_substudio_player_audio_v1', JSON.stringify({ volume: 0.3, muted: true, restoreVolume: 0.6 }));
@@ -2553,11 +2727,13 @@ async function fullBackup() {
     for (const name of ['with-keys.json', 'no-keys.json']) {
       const text = await fs.readFile(files[name], 'utf8');
       for (const k of allKeys) assert(!text.includes(k), `${name} has no plaintext key`);
-      assert(!/hunter2/.test(text), 'password is not stored');
+      assert(!/hunter2|fixture_backup_exclusion|gemini_key_local/.test(text), 'password and local Gemini key are not stored');
       assert(!/"(?:modelscope|pollinations|openrouter)Keys?"/.test(text), 'no key fields at all');
     }
     const enc = JSON.parse(await fs.readFile(files['with-keys.json'], 'utf8'));
     assert.equal(enc.keys.kdf, 'PBKDF2-SHA256'); assert.equal(enc.keys.cipher, 'AES-256-GCM');
+    const encryptedProviders = await pa.evaluate(async (keys)=>Object.keys(await (await import('/site-backup.js')).openKeys(keys,'hunter2-correct')).sort(),enc.keys);
+    assert.deepEqual(encryptedProviders, ['modelscope','openrouter','pollinations']);
     assert.equal(JSON.parse(await fs.readFile(files['no-keys.json'], 'utf8')).keys, null);
   } finally { await a.close(); }
 
@@ -4238,8 +4414,8 @@ async function directProviders() {
   const [c,p] = await openContext(false, false, {viewport:{width:1440,height:1000},serviceWorkers:'block'});
   const calls=[], dialogs=[];
   const gem='generativelanguage.googleapis.com', groq='api.groq.com';
-  const fake={gemini:'synthetic_qa_key_only_gemini_7926',groq:'gsk_synthetic_qa_only_9834'};
-  let deny=true, failGemini=false, rejectGroq=false;
+  const fake={gemini:'AQ.fixture_only_not_real.7926',groq:'gsk_synthetic_qa_only_9834'};
+  let deny=true, failGemini=false, rejectGroq=false, authGemini=false;
   const demo=['אם מאיה תתקשר,','תגיד לה שאנחנו בדרך. היעד: השער הכחול.','קלי קלות, נכון?',
     'כן, בטח. אנחנו עדיין חייבים לנועם 20 דולר.','מאיה: רגע! זה היה שער 7 או שער 11?'];
   await c.route(/^https:\/\/(generativelanguage\.googleapis\.com|api\.groq\.com)\//,async r=>{
@@ -4252,6 +4428,7 @@ async function directProviders() {
     else {assert.equal(h.authorization,`Bearer ${fake.groq}`);assert.equal(h['x-goog-api-key'],undefined);}
     calls.push({host,sample});
     if(rejectGroq&&host===groq)return r.fulfill({status:401,json:{error:{message:'Invalid API key',code:'invalid_api_key'}}});
+    if(authGemini&&host===gem)return r.fulfill({status:401,json:{error:{status:'UNAUTHENTICATED',message:'Never echo '+fake.gemini,details:[{reason:'ACCESS_TOKEN_TYPE_UNSUPPORTED'}]}}});
     if(failGemini&&host===gem)return r.fulfill({status:429,json:{error:{status:'RESOURCE_EXHAUSTED',message:'daily quota'}}});
     const content=JSON.stringify(sample.map(({i,en})=>({i,he:en.includes('Piece of cake')&&!en.includes('right')?'קלי קלות, יאללה!':demo[i]})));
     return r.fulfill({json:host===gem?{candidates:[{finishReason:'STOP',content:{parts:[{text:content}]}}]}
@@ -4274,7 +4451,15 @@ async function directProviders() {
     await p.locator('#aiProviderQuick').selectOption('gemini');
     await p.locator('#aiProviderQuick').scrollIntoViewIfNeeded();
     await shots(p,'SubStudio-1.8.38-Gemini-setup');
-    await add('gemini','setGeminiKey'); await click(p,'btnQuickAiTest');
+    await p.locator('#setGeminiKey').fill('AQ.invalid has spaces.1234');
+    await p.locator('#aiDirectFreeConfirm').check();
+    await click(p,'btnSaveSettings');
+    assert.match(await p.locator('#aiCredentialStatus').textContent(), /פורמט.*לא נשלחה בדיקה/);
+    assert.equal(calls.length, 0);
+    await add('gemini','setGeminiKey');
+    assert.equal(calls.length, 0);
+    assert.match(await p.locator('#aiCredentialStatus').textContent(), /נשמר בדפדפן.*עדיין לא בדק/);
+    await click(p,'btnQuickAiTest');
     await check(p,()=>document.querySelector('#aiQuickResult').dataset.state==='passed');
     await add('groq','setGroqKey'); await click(p,'btnQuickAiTest');
     await check(p,()=>document.querySelector('#aiQuickResult').dataset.state==='passed');
@@ -4293,11 +4478,12 @@ async function directProviders() {
     await shots(p,'SubStudio-1.8.38-GroqCloud-single-key-simulated');
     const beforeRun = calls.length;
     assert.equal(await p.evaluate(()=>/"(?:gemini|groq)Keys?"/.test(localStorage.getItem('meir_substudio_settings_free_v1'))),false);
-    await p.evaluate(async()=>{const m=await import('/translator-engine.js?v=1.8.40');
+    await p.evaluate(async()=>{const m=await import('/translator-engine.js?v=1.8.41');
       m.saveAiSettings({provider:'gemini',rankedMode:true,autoFallback:true,crossCloudV182:false,modelOrder:[
         {provider:'gemini',model:m.AI_MODELS.gemini[0]},{provider:'gemini',model:m.AI_MODELS.gemini[1]},{provider:'groq',model:m.AI_MODELS.groq[0]}]});
       document.querySelector('#aiGlossaryInput').value='Maya = מאיה\nNoam = נועם\nBlue Gate = השער הכחול\nGate = שער';
     });
+    await p.locator('#aiProviderQuick').selectOption('gemini');
     await p.locator('#aiFallbackSection').evaluate(e=>e.open=true);
     await p.locator('#aiCheckCrossCloud').check();
     failGemini=true; await click(p,'btnAiStartRun');
@@ -4313,9 +4499,29 @@ async function directProviders() {
     await shots(p,'SubStudio-1.8.38-translation-simulated');
     await p.reload(); await check(p,()=>document.querySelector('#cueCountBadge').textContent==='5');
     await click(p,'btnOpenAiModal'); await p.locator('#aiProviderQuick').selectOption('gemini');
+    assert.equal(await p.locator('#btnQuickAiTest').isDisabled(),false);
+    assert.equal(await p.locator('.ai-credential-mask').textContent(), '••••7926');
+    assert.equal(await p.locator('#setGeminiKey').inputValue(), '');
+    assert.match(await p.locator('#aiAccessBadge').textContent(), /מפתח שמור בדפדפן/);
+    await p.locator('#setGeminiKeyGroup').scrollIntoViewIfNeeded();
+    await shots(p,'SubStudio-1.8.41-Gemini-local-key');
+    authGemini=true;
+    await click(p,'btnQuickAiTest');
+    await check(p,()=>document.querySelector('#aiQuickResult').dataset.state==='failed');
+    const diagnosis = await p.locator('#aiQuickResult').textContent();
+    assert.match(diagnosis, /HTTP 401.*Google דחה את סוג האימות.*המפתח השמור לא נמחק/);
+    assert.doesNotMatch(diagnosis, /Never echo|fixture_only_not_real/);
+    assert.equal(await p.locator('.ai-credential-mask').count(),1);
+    await p.locator('#aiProviderQuick').selectOption('groq');
     assert.equal(await p.locator('#btnQuickAiTest').isDisabled(),true);
     assert.equal(await p.locator('.ai-credential-mask').count(),0);
-    console.log('PASS browser Direct Gemini/GroqCloud: separate in-tab keys and optional samples, no fallback after denial, no same-provider model rotation on quota, per-run approval, complete mock translation, reload checkpoint');
+    await p.locator('#aiProviderQuick').selectOption('gemini');
+    await p.locator('[data-cred-action=remove]').click();
+    assert.equal(await p.locator('#btnQuickAiTest').isDisabled(),true);
+    await p.reload(); await click(p,'btnOpenAiModal');
+    assert.equal(await p.locator('.ai-credential-mask').count(),0);
+    assert.equal(await p.locator('#btnQuickAiTest').isDisabled(),true);
+    console.log('PASS browser Direct Gemini/GroqCloud: dotted Gemini key locally retained/reused/revoked, Groq tab only, local versus Google errors distinguished, no fallback after denial, no same-provider model rotation on quota, per-run approval, complete mock translation, reload checkpoint');
   } finally {await c.close();}
 }
 async function modelPromotion() {
@@ -4340,7 +4546,7 @@ async function modelPromotion() {
       const chainFirst = p.locator('#aiChainPreview .chain-name').first();
       const rowName = (i) => rows.nth(i).locator('bdi').textContent();
       await openOrder();
-      assert.match(await p.locator('.ai-free-pill').textContent(), /1\.8\.40/);
+      assert.match(await p.locator('.ai-free-pill').textContent(), /1\.8\.41/);
       const initial = await keys();
       const originalSettings = await settings();
       assert.ok(initial.length >= 10);
@@ -4379,7 +4585,7 @@ async function modelPromotion() {
         const r = el.getBoundingClientRect();
         return el.contains(document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2));
       }), 'The batch button must be reachable from deep in the list');
-      if (!mobile) await shots(p, 'SubStudio-1.8.40-selection');
+      if (!mobile) await shots(p, 'SubStudio-1.8.41-selection');
       const newFirst = await rowName(picks[0]);
       if (mobile) await bulk.tap(); else await bulk.click();
       const promoted = [...picks.map((i) => single[i]), ...single.filter((_, i) => !picks.includes(i))];
@@ -4395,7 +4601,7 @@ async function modelPromotion() {
       assert.deepEqual(unrelated, oldUnrelated);
       assert.deepEqual(newOrder.map(({provider,model}) => `${provider}:${model}`), promoted);
       assert.ok(await p.locator('.order-panel').evaluate((el) => el.scrollWidth <= el.clientWidth));
-      await shots(p, `SubStudio-1.8.40-promoted-${width}`);
+      await shots(p, `SubStudio-1.8.41-promoted-${width}`);
 
       await chooser(2).check();
       await p.getByRole('button', {name:'סגור חלון תרגום AI'}).click();
@@ -4475,7 +4681,7 @@ async function modelDiagnosis() {
       return route.fulfill({json: groq ? {choices:[{finish_reason:'stop',message:{content}}]} : {candidates:[{finishReason:'STOP',content:{parts:[{text:content}]}}]}});
     });
     await p.evaluate(async ({gemKey, groqKey}) => {
-      const m = await import('/translator-engine.js?v=1.8.40');
+      const m = await import('/translator-engine.js?v=1.8.41');
       m.saveAiSettings({provider:'gemini', rankedMode:true, autoFallback:true, crossCloudV182:true,
         modelOrder:[{provider:'gemini',model:'gemini-3.5-flash-lite'},{provider:'gemini',model:'gemini-3.8-flash'},
           {provider:'classic',model:'openai-fast'},{provider:'groq',model:'openai/gpt-oss-120b'}]});
@@ -4501,7 +4707,7 @@ async function modelDiagnosis() {
     assert.doesNotMatch(routeLog, /fixture_gemini|echoed private/);
     assert.ok(questions.every((text) => !text.includes('גם ל-') || !text.includes('Classic')));
     await p.locator('#aiProgressBox').evaluate(el => el.scrollIntoView({block:'start',behavior:'instant'}));
-    await shots(p,'SubStudio-1.8.40-diagnosis-simulated');
+    await shots(p,'SubStudio-1.8.41-diagnosis-simulated');
 
     failKind = 'length';
     await resume.click();
@@ -4513,6 +4719,7 @@ async function modelDiagnosis() {
     const savedBefore = await p.evaluate(async () => (await (await import('/storage-db.js')).loadActiveSession()).cues);
     assert.equal(savedBefore.filter(c => c.text === 'נבדקה דרך חדשה.').length, expected.newCount);
 
+    await p.evaluate(async()=> (await import('/translator-engine.js?v=1.8.41')).setTabAiCredential('gemini',''));
     // A fresh untranslated project after reload has no direct keys. Verify
     // planning describes zero API attempts and keeps both unapproved clouds out.
     await p.reload();
@@ -4590,6 +4797,8 @@ try {
   if (tasksToRun.includes('manuallinks')) await manualLinks();
   if (tasksToRun.includes('modeltop')) await modelPromotion();
   if (tasksToRun.includes('modeldiagnosis')) await modelDiagnosis();
+  if (tasksToRun.includes('startflow')) await rankedStartFlow();
+  if (tasksToRun.includes('autofallback')) await automaticModelFallback();
   if (tasksToRun.includes('openrouter')) await openRouter();
   if (tasksToRun.includes('orretry')) await openRouterRetry();
   if (tasksToRun.includes('continuity')) await continuity();
