@@ -645,6 +645,8 @@ body.player-expanded > .toast-container .toast { pointer-events: none; }
 .ai-engine-panel { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; display: grid; gap: 9px; }
 .ai-engine-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .86fr); gap: 10px; }
 .ai-engine-choice, .ai-provider-access { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.form-group .ai-direct-confirm { display: flex; gap: 7px; align-items: flex-start; cursor: pointer; }
+.ai-provider-access .ai-direct-confirm > input { width: 14px; height: 14px; flex: 0 0 14px; margin: 2px 0 0; accent-color: var(--accent, #7867ff); }
 .ai-engine-choice > button { align-self: flex-start; }
 .ai-workspace .form-group { gap: 4px; }
 .ai-workspace .form-group > :is(select,input,textarea) { min-width: 0; max-width: 100%; }
@@ -949,3 +951,15 @@ button.qa-stat:hover { background: rgba(99,102,241,.30); }
 #btnExitTheater { min-height: 32px; }
 #btnExitTheater kbd { color: #a9b5cb; padding: .05em .35em; border: 1px solid #596275; border-radius: 4px; }
 @media (pointer: coarse) { #btnExitTheater { min-height: 40px; } #btnExitTheater kbd { display: none; } }
+
+/* Keep one legible diagnosis beside the actual recovery controls. */
+#aiProgressLog.ai-stop-diagnosis {
+  margin-block: 0.55rem 0.35rem;
+  padding-inline-start: 0.65rem;
+  border-inline-start: 3px solid #fca5a5;
+  color: #fee2e2;
+  white-space: pre-line;
+  line-height: 1.55;
+}
+#aiFallbackDetails { margin-block-start: 0.5rem; }
+#aiFallbackDetails summary { cursor: pointer; }

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://accounts.google.com/gsi/client https://apis.google.com 'wasm-unsafe-eval'; connect-src 'self' https://api-inference.modelscope.cn https://openrouter.ai https://gen.pollinations.ai https://text.pollinations.ai https://oai.endpoints.kepler.ai.cloud.ovh.net https://catalog.endpoints.ai.ovh.net https://cdn.jsdelivr.net https://accounts.google.com/gsi/ https://openidconnect.googleapis.com/v1/userinfo https://www.googleapis.com/drive/v3/ https://www.googleapis.com/upload/drive/v3/ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; frame-src https://accounts.google.com/gsi/ https://meir-substudio.firebaseapp.com/__/auth/; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: blob: https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://accounts.google.com/gsi/client https://apis.google.com 'wasm-unsafe-eval'; connect-src 'self' https://api-inference.modelscope.cn https://openrouter.ai https://generativelanguage.googleapis.com https://api.groq.com https://gen.pollinations.ai https://text.pollinations.ai https://oai.endpoints.kepler.ai.cloud.ovh.net https://catalog.endpoints.ai.ovh.net https://cdn.jsdelivr.net https://accounts.google.com/gsi/ https://openidconnect.googleapis.com/v1/userinfo https://www.googleapis.com/drive/v3/ https://www.googleapis.com/upload/drive/v3/ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; frame-src https://accounts.google.com/gsi/ https://meir-substudio.firebaseapp.com/__/auth/; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: blob: https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'" />
   <meta name="theme-color" content="#090d16" />
   <meta name="description" content="Meir SubStudio — סטודיו מקצועי לתרגום, עריכה, עיצוב ואיחוד כתוביות לסרטים וסדרות מאנגלית לעברית תקנית." />
   <meta name="author" content="מאיר חדד (Meir Hadad)" />
@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.36" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.39" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -575,7 +575,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.36</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.39</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -596,7 +596,7 @@
           <div class="progress-track"><div id="aiProgressFill" class="progress-fill"></div></div>
           <div id="aiProgressLog" class="muted small-note" role="status"></div>
           <p id="fbAiStatus" class="small-note muted" hidden></p>
-          <ul id="aiFallbackList" class="fallback-list hidden"></ul>
+          <details id="aiFallbackDetails" class="hidden"><summary class="small-note">פרטי מעבר בין מודלים</summary><ul id="aiFallbackList" class="fallback-list"></ul></details>
         </div>
         <p id="aiBatchNotice" class="small-note" role="status"></p>
         <div id="aiStopActions" class="hidden" role="group" aria-label="פעולות אחרי עצירת תרגום"></div>
@@ -612,6 +612,8 @@
               <option value="pollinations">Pollinations · מפתח Quest בלבד</option>
               <option value="ovh">OVHcloud · חינם ללא מפתח</option>
               <option value="classic">Pollinations Classic · חינם ללא מפתח</option>
+              <option value="gemini">Google Gemini · ישיר, עם מפתח</option>
+              <option value="groq">GroqCloud · ישיר, עם מפתח</option>
               <option value="openrouter">OpenRouter · מודלים בחינם בלבד</option>
               <option value="local">תרגום מקומי בדפדפן · ללא מפתח</option>
             </select>
@@ -651,6 +653,19 @@
                 <a class="api-key-link" href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">צור מפתח ב-OpenRouter ↗</a></div>
               <input type="password" id="setOpenRouterKey" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" spellcheck="false" autocorrect="off" autocapitalize="none" maxlength="512" class="input-glass" dir="ltr" placeholder="sk-or-v1-…" />
             </div>
+            <div id="setGeminiKeyGroup" class="form-group" hidden>
+              <div class="api-key-header"><label for="setGeminiKey">Google Gemini API Key</label>
+                <a class="api-key-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">צור מפתח ב-Google AI Studio ↗</a></div>
+              <input type="password" id="setGeminiKey" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" spellcheck="false" maxlength="512" class="input-glass" dir="ltr" />
+            </div>
+            <div id="setGroqKeyGroup" class="form-group" hidden>
+              <div class="api-key-header"><label for="setGroqKey">GroqCloud API Key</label>
+                <a class="api-key-link" href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">צור מפתח ב-GroqCloud ↗</a></div>
+              <input type="password" id="setGroqKey" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" spellcheck="false" maxlength="512" class="input-glass" dir="ltr" />
+            </div>
+            <div id="aiDirectFreeGroup" class="form-group" hidden>
+              <label class="ai-direct-confirm small-note"><input type="checkbox" id="aiDirectFreeConfirm" /><span>בדקתי שהמפתח שייך למסלול חינמי ללא חיוב פעיל.</span></label>
+            </div>
             <div id="aiSaveCredentialActions" class="btn-row" hidden>
               <button type="button" id="btnSaveSettings" class="btn btn-sm btn-primary">הוסף מפתח</button>
             </div>
@@ -666,11 +681,16 @@
             </div>
           </section>
           </div>
-        <p id="aiLegacyNotice" class="small-note muted hidden">מפתחות מהגדרות ישנות של Gemini, Groq ו-OpenRouter לא מיובאים. ל-OpenRouter יש להוסיף מפתח במפורש. מפתח ModelScope שנשמר בגרסת החינם והפרויקט נשמרו.</p>
+        <p id="aiLegacyNotice" class="small-note muted hidden">מפתחות מהגדרות ישנות של Gemini, Groq ו-OpenRouter לא מיובאים. ל-Gemini, ל-GroqCloud ול-OpenRouter יש להוסיף מפתח במפורש. מפתח ModelScope שנשמר בגרסת החינם והפרויקט נשמרו.</p>
         </section>
-        <section class="ai-engine-panel" aria-labelledby="deeplManualTitle">
-          <div class="ai-section-head"><div><h4 id="deeplManualTitle">DeepL · תרגום ידני</h4><p class="small-note muted">נפתח בכרטיסייה חדשה. SubStudio לא שולח כתוביות או מפתחות בלחיצה.</p></div>
-            <a id="deeplQuickOpen" class="btn btn-sm btn-glass" href="https://www.deepl.com/en/translator/l/en/he" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">פתח את DeepL ↗</a>
+        <section class="ai-engine-panel" aria-labelledby="aiManualTitle">
+          <div class="ai-section-head">
+            <h4 id="aiManualTitle">תרגום ידני מחוץ ל-SubStudio</h4>
+            <p id="aiManualHelp" class="small-note muted">הקישורים נפתחים בכרטיסייה חדשה. העתק את טקסט הכתוביות והדבק אותו בעצמך ב-DeepL או בצ׳אט Instinct בטלגרם. הלחיצה לא מעתיקה ולא שולחת כתוביות או מפתחות.</p>
+          </div>
+          <div class="btn-row">
+            <a id="deeplQuickOpen" class="btn btn-sm btn-glass" href="https://www.deepl.com/en/translator/l/en/he" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-describedby="aiManualHelp">פתח את DeepL ↗</a>
+            <a id="instinctQuickOpen" class="btn btn-sm btn-glass" href="https://t.me/instinct_telegram_bot" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-describedby="aiManualHelp">פתח צ׳אט Instinct בטלגרם ↗</a>
           </div>
         </section>
         <details class="ai-group" id="aiFallbackSection">
@@ -692,7 +712,7 @@
         </div>
         <section class="panel-section order-panel" aria-labelledby="aiOrderTitle">
           <h4 id="aiOrderTitle">סדר מודלים לתרגום מאנגלית לעברית</h4>
-          <p class="small-note muted">Pollinations Classic נתן את העברית הטבעית יותר מבין שני המנועים שסיימו את פרק הניסיון. שאר המודלים לא דורגו במבחן פרק מלא. Classic חינמי ללא מפתח, אבל מוגבל לאצווה אחת בכל 45 שניות ולמכסה יומית לפי כתובת IP. אפשר לשנות את הסדר; המודל הראשון קובע את הספק הראשי.</p>
+          <p class="small-note muted">ברירת המחדל מתחילה ב-OVHcloud ללא מפתח. Classic לא נכלל כברירת מחדל, כי הספק עלול לדחות את מזהה המודל שלו גם כשהוא מופיע בקטלוג. אפשר להוסיף אותו ידנית. המודל הראשון ברשימה קובע את הספק הראשי.</p>
           <ol id="aiOrderList"></ol>
           <details class="ai-more-models" id="aiMoreModels">
             <summary><span>עוד מודלים לבחירה</span><small id="aiMoreModelsCount"></small></summary>
@@ -786,7 +806,7 @@
             <p id="aiCompareCaption" class="small-note muted"></p>
             <div class="form-grid-2">
               <div class="form-group"><label for="aiCompareProvider">ספק למודל ב׳</label>
-                <select id="aiCompareProvider" class="input-glass"><option value="modelscope">ModelScope</option><option value="pollinations">Pollinations Quest</option><option value="ovh">OVHcloud</option><option value="classic">Pollinations Classic</option><option value="openrouter">OpenRouter</option></select>
+                <select id="aiCompareProvider" class="input-glass"><option value="modelscope">ModelScope</option><option value="pollinations">Pollinations Quest</option><option value="ovh">OVHcloud</option><option value="classic">Pollinations Classic</option><option value="gemini">Google Gemini</option><option value="groq">GroqCloud</option><option value="openrouter">OpenRouter</option></select>
               </div>
               <div class="form-group"><label for="aiCompareModel">מזהה מודל ב׳</label>
                 <input id="aiCompareModel" class="input-glass" dir="ltr" placeholder="בחר מהרשימה או הזן מזהה" maxlength="160" list="aiCompareModelsList" autocomplete="off" />
@@ -1132,6 +1152,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.36"></script>
+  <script type="module" src="./app.js?v=1.8.39"></script>
 </body>
 </html>
