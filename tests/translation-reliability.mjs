@@ -23,7 +23,7 @@ async function scenario(name, settings, act, result, shot=false){
  await c.addInitScript(({pref,settings})=>{if(!localStorage.getItem(pref))localStorage.setItem(pref,JSON.stringify(settings));},{pref,settings});
  await c.route('**/*', async r=>{
   const req=r.request(), u=new URL(req.url()); if(u.origin===host)return r.continue();
-  let json,status=200,headers={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-expose-headers':'Retry-After'};
+  let json,status=200,headers={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-expose-headers':'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'};
   if(u.hostname===ovh&&u.pathname==='/v1/models')json=catalogs['ovh-models'];
   else if(u.hostname==='catalog.endpoints.ai.ovh.net')json=catalogs['ovh-meta'];
   else if(u.hostname===klass&&u.pathname==='/models')json=catalogs['classic-models'];
@@ -56,7 +56,7 @@ async function scenario(name, settings, act, result, shot=false){
  const log=()=>p.locator('#aiProgressLog').innerText();
  const wait=()=>p.waitForFunction(()=>!document.querySelector('#btnAiResumeRun').disabled&&document.querySelector('#aiProgressLog').textContent.length>0,null,{timeout:60000});
  await wait();
- if(shot&&out){await p.locator('#aiProgressBox').scrollIntoViewIfNeeded(); if(name==='classic-fallback')await p.locator('#aiFallbackDetails > summary').click(); await p.screenshot({path:path.join(out,`SubStudio-${name}.png`)});}
+ if(shot&&out){await p.locator('#aiProgressBox').scrollIntoViewIfNeeded(); if(name==='classic-fallback')await p.locator('#aiFallbackDetails').evaluate(el=>{el.open=true;}); await p.screenshot({path:path.join(out,`SubStudio-${name}.png`)});}
  await result({p,c,calls,dialogs,click,wait,log});
  assert.deepEqual(errors,[]); console.log('PASS',name,calls.map(c=>c.model).join(', '));
  }finally{await c.close();}
@@ -67,10 +67,15 @@ try{await Promise.all([
   await p.reload();await p.waitForFunction(()=>+document.querySelector('#cueCountBadge').textContent===6);assert.deepEqual(await p.evaluate(async()=>(await (await import('/storage-db.js')).loadActiveSession()).cues.map(c=>c.text)),['מירה הגיעה.',...Array(5).fill('מירה חיכתה לרכבת.')]);
  },true),
  scenario('denied',{provider:'classic',crossCloudV182:true, modelOrder:order(C,M)},()=>({status:400,json:bad}),async({p,calls,log})=>{
-  assert.deepEqual(calls.map(x=>x.model),[C,'openai']);assert.match(await log(),/HTTP 400.*OVHcloud/);assert.match(await p.locator('[data-stop-action=resume]').innerText(),new RegExp(M));
+  assert.deepEqual(calls.map(x=>x.model),[C,'openai']);assert.match(await log(),/HTTP 400.*במסלול הישן/);assert.match(await p.locator('[data-stop-action=resume]').innerText(),new RegExp(M));
  },true),
  scenario('quota',{provider:'ovh', modelOrder:order(M,D)},()=>({status:429,json:{error:{message:'rate limit'}},headers:{'Retry-After':'3600'}}),async({p,calls,log})=>{
   assert.deepEqual(calls.map(x=>x.model),[M]);assert.match(await log(),/HTTP 429/);assert.match(await p.locator('#aiQuotaInfo').innerText(),/Retry-After/);
+ },true),
+ scenario('annual-quota',{provider:'ovh', modelOrder:order(M,D)},()=>({status:429,json:{error:{message:'rate limit'}},headers:{'Retry-After':'1235755','RateLimit-Limit':'1','RateLimit-Remaining':'0','RateLimit-Reset':'1235755'}}),async({p,calls,log})=>{
+  assert.deepEqual(calls.map(x=>x.model),[M]);
+  assert.match(await log(),/מכסת המודל האנונימית נוצלה.*HTTP 429.*לכל המוקדם.*לא תחכה ברקע/);
+  assert.equal(await p.locator('[data-stop-action=resume]').count(),0);
  },true),
  scenario('pinned',{provider:'classic',modelOrder:order(C,D,Q)},({provider,model})=>provider===klass?{status:400,json:bad}:model===D?{status:404,json:{error:{message:'model not found'}}}:null,async({p,calls,wait,log})=>{
   const resume=p.locator('[data-stop-action=resume]');assert.match(await resume.innerText(),new RegExp(D)); await resume.click();await wait(); assert.match(await log(),/רק המודל שבחרת/);assert.deepEqual(calls.map(x=>x.model),[C,'openai',D]);assert.match(await resume.innerText(),new RegExp(Q));

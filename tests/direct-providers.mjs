@@ -60,7 +60,7 @@ for (const p of ['gemini','groq']) {
 }
 mode='misspell'; await assert.rejects(run('gemini'),e=>e.fidelity===true);
 assert.equal(effects.length,4,'only one corrective retry');
-mode='truncated'; await assert.rejects(run('gemini'),e=>e.kind==='bad_response'&&/נקטעה/.test(e.message));
+mode='truncated'; await assert.rejects(run('gemini'),e=>e.kind==='batch_size'&&/נקטעה/.test(e.message));
 mode='quota';
 await assert.rejects(run('groq'),e=>{
   assert(!e.message.includes(groq)); assert.equal(fallbackFailureKind(e),'direct_quota');

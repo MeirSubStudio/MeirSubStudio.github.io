@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.39" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.40" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -575,7 +575,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.39</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.40</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -596,7 +596,7 @@
           <div class="progress-track"><div id="aiProgressFill" class="progress-fill"></div></div>
           <div id="aiProgressLog" class="muted small-note" role="status"></div>
           <p id="fbAiStatus" class="small-note muted" hidden></p>
-          <details id="aiFallbackDetails" class="hidden"><summary class="small-note">פרטי מעבר בין מודלים</summary><ul id="aiFallbackList" class="fallback-list"></ul></details>
+          <details id="aiFallbackDetails" class="hidden"><summary class="small-note">מה נוסה ומה דולג</summary><ul id="aiFallbackList" class="fallback-list"></ul></details>
         </div>
         <p id="aiBatchNotice" class="small-note" role="status"></p>
         <div id="aiStopActions" class="hidden" role="group" aria-label="פעולות אחרי עצירת תרגום"></div>
@@ -610,8 +610,8 @@
             <select id="aiProviderQuick" class="input-glass">
               <option value="modelscope">ModelScope · קהילה חינמית</option>
               <option value="pollinations">Pollinations · מפתח Quest בלבד</option>
-              <option value="ovh">OVHcloud · חינם ללא מפתח</option>
-              <option value="classic">Pollinations Classic · חינם ללא מפתח</option>
+              <option value="ovh">OVHcloud · אנונימי ומוגבל</option>
+              <option value="classic">Pollinations Classic · מסלול ישן</option>
               <option value="gemini">Google Gemini · ישיר, עם מפתח</option>
               <option value="groq">GroqCloud · ישיר, עם מפתח</option>
               <option value="openrouter">OpenRouter · מודלים בחינם בלבד</option>
@@ -712,8 +712,15 @@
         </div>
         <section class="panel-section order-panel" aria-labelledby="aiOrderTitle">
           <h4 id="aiOrderTitle">סדר מודלים לתרגום מאנגלית לעברית</h4>
-          <p class="small-note muted">ברירת המחדל מתחילה ב-OVHcloud ללא מפתח. Classic לא נכלל כברירת מחדל, כי הספק עלול לדחות את מזהה המודל שלו גם כשהוא מופיע בקטלוג. אפשר להוסיף אותו ידנית. המודל הראשון ברשימה קובע את הספק הראשי.</p>
-          <ol id="aiOrderList"></ol>
+          <p class="small-note muted">המודל הראשון ברשימה קובע את הספק הראשי. מודל בלי מפתח תקף או מכסה זמינה לא יעבוד בהכרח גם אם הוא מופיע בקטלוג. מעבר לספק ענן נוסף דורש אישור שלך בכל הרצה.</p>
+          <p class="small-note muted" id="aiOrderSelectionHelp">למודל אחד, לחץ על ״לראש״ בשורה שלו. לכמה מודלים, סמן אותם ולחץ על ״העבר לראש הרשימה״. הסדר היחסי ביניהם יישמר.</p>
+          <div class="order-toolbar" id="aiOrderToolbar" tabindex="-1" role="group" aria-label="העברת מודלים מסומנים" aria-describedby="aiOrderSelectionHelp">
+            <button type="button" id="btnAiOrderToTop" class="btn btn-xs btn-primary" disabled><span aria-hidden="true">⇡</span> העבר לראש הרשימה</button>
+            <span id="aiOrderSelectionCount" class="small-note">לא נבחרו מודלים</span>
+            <button type="button" id="btnAiOrderClearSelection" class="btn btn-xs btn-glass" disabled>נקה בחירה</button>
+            <p id="aiOrderStatus" class="small-note" role="status"></p>
+          </div>
+          <ol id="aiOrderList" role="list" aria-labelledby="aiOrderTitle"></ol>
           <details class="ai-more-models" id="aiMoreModels">
             <summary><span>עוד מודלים לבחירה</span><small id="aiMoreModelsCount"></small></summary>
             <div class="ai-more-models-body">
@@ -725,7 +732,6 @@
             <button type="button" id="btnAiOrderAdd" class="btn btn-sm btn-primary">הוסף לרשימה את המודל שנבחר בספק</button>
             <button type="button" id="btnAiOrderReset" class="btn btn-sm btn-glass">שחזר את סדר הפתיחה</button>
           </div>
-          <p id="aiOrderStatus" class="small-note" role="status"></p>
         </section>
         <div id="aiChainPreview" class="chain-preview" aria-live="polite"></div>
           </div>
@@ -1152,6 +1158,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.39"></script>
+  <script type="module" src="./app.js?v=1.8.40"></script>
 </body>
 </html>

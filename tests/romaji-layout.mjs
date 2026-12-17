@@ -72,7 +72,8 @@ assert.equal(disabled.match(/^Dialogue:.*Kokoro ni todoke$/gm)?.length,2);
 assert(disabled.includes(String.raw`\pos(965,101)`));
 
 assert.equal(fallbackFailureKind({status:429,kind:'quota',retryAfterMs:0},{exhausted:true}),'provider_cooldown');
-assert.equal(fallbackFailureKind({status:429,kind:'quota',modelQuota:true},{exhausted:true}),'quota');
+// An exhausted 429 blocks automatic requests to this provider in this run.
+assert.equal(fallbackFailureKind({status:429,kind:'quota',modelQuota:true},{exhausted:true}),'provider_cooldown');
 const plan = [{provider:'ovh'},{provider:'ovh'},{provider:'classic'},{provider:'local'}];
 assert.equal(nextPlanStepIndex(plan,0,'provider_cooldown',()=>true),2);
 assert.equal(nextPlanStepIndex(plan,0,'route_revoked',step=>step.provider==='local'),3);

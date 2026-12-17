@@ -93,8 +93,8 @@ export function aiSelectionNotice(config) {
     : "מותר רק מזהה רשמי ממסלול החינם הנבחר. אין גם סיומות, כתובות, סוכנים או מודלים קהילתיים של צד שלישי.";
   if (config.provider === "openrouter") return "רק מודלי :free עם מחיר אפס בקטלוג החי. אין מעבר למודל בתשלום.";
   if (isTabKeyProvider(config.provider)) return "רשימת מודלים מובנית עם מסלול חינמי לפי תיעוד הספק. הזכאות והמכסה תלויות בחשבון שלך.";
-  if (config.provider === "classic") return "GPT-6 Luna ללא מפתח. מכסה לפי כתובת IP ואצוות קצרות בלבד.";
-  if (config.provider === "ovh" && !Object.hasOwn(MODEL_NOTES, config.model)) return "מסלול אנונימי ללא מפתח. OVHcloud מגביל את הקצב לפי כתובת IP ומודל.";
+  if (config.provider === "classic") return "מסלול ישן ללא מפתח. שירות הטקסט אינו אמין כרגע; אפשר לבצע בדיקה קצרה, אבל אל תסתמך עליו לתרגום מלא.";
+  if (config.provider === "ovh") return "מסלול אנונימי ללא מפתח. בפועל חלק מהמודלים עשויים לאפשר רק בקשת ניסיון אחת לפני השהיה ארוכה. תשובת דוגמה אינה מבטיחה שאפשר לתרגם קובץ שלם.";
   return "";
 }
 
@@ -131,7 +131,8 @@ function providerError(label, status, payload, retryAfterMs = 0) {
     404: "המודל לא נמצא או שאין לך גישה אליו. בחר מודל אחר אצל אותו ספק.",
     405: "השרת לא קיבל את שיטת הבקשה. פתח את כתובת האתר המעודכנת ונסה לרענן. אם זה נמשך, בדוק חסימת רשת או פרוקסי.",
     410: "הספק הפסיק להציע את המודל הזה. בחר מודל אחר אצל אותו ספק.",
-    422: "המודל לא מקבל את פורמט הבקשה. בחר מודל טקסט אחר אצל אותו ספק.",
+    413: "בקשת התרגום גדולה מדי לספק. הקטן את האצווה או את המילון.",
+    422: "הספק לא קיבל את פורמט הבקשה או את התוכן.",
     429: "המכסה נגמרה או שנשלחו בקשות מהר מדי. בדוק את מכסת החשבון והמודל, או נסה מאוחר יותר."
   };
   const keyless = label.startsWith(`${AI_LABELS.classic} /`) || label.startsWith(`${AI_LABELS.ovh} /`);
@@ -141,7 +142,12 @@ function providerError(label, status, payload, retryAfterMs = 0) {
   if (status === 401) kind = "auth";
   else if (status === 402) kind = "billing";
   else if (status === 404 || status === 410) kind = "model_gone";
+  else if (status === 503 && /Pollinations Classic/.test(label) && /legacy.{0,80}(?:paused|disabled|shut down)/i.test(marker)) {
+    kind = "classic_unavailable"; reason = "Pollinations הודיע שהמסלול הישן לתרגום טקסט מושהה. זה אינו כשל במפתח או בכתוביות.";
+  }
   else if (status === 429) kind = "quota";
+  else if (status === 413) kind = "batch_size";
+  else if (status === 405) kind = "request_format";
   const explicitKeyRejection = /API_KEY_(?:INVALID|EXPIRED)|(?:api[ _-]?key|authentication).{0,50}(?:not valid|invalid|expired|leaked)|invalid.{0,24}(?:api[ _-]?key|credential)/i.test(marker);
   if (status === 400 && /API_KEY_SERVICE_BLOCKED|API_KEY_HTTP_REFERRER_BLOCKED|FAILED_PRECONDITION|SERVICE_DISABLED/i.test(marker) && label.startsWith("Google Gemini /")) {
     reason = "Gemini דחה את הגישה. בדוק ב-AI Studio שהמפתח מוגבל ל-Gemini API, שהפרויקט מאומת לחינם ושהשירות זמין באזור ובחשבון שלך. אין להפעיל חיוב כדי לפתור את הבעיה.";
@@ -158,6 +164,13 @@ function providerError(label, status, payload, retryAfterMs = 0) {
   else if (status !== 503 && /magicube|魔粒|KEY_BUDGET_EXHAUSTED|QUEST_POLLEN_(?:ONLY|RESTRICTED)|account[ _-]?(?:daily[ _-]?)?quota|quota.{0,24}for (?:this|your) account/i.test(marker)) { reason = "מכסת החשבון הקהילתית נגמרה. לא יופעל מסלול בתשלום."; kind = "account_quota"; }
   else if (status === 429 && /daily|per[ _-]?day|per[ _-]?24h|\brpd\b|quota.{0,80}(?:limit:\s*0|daily)|insufficient_quota|quota_exceeded_for_day|insufficient[ _-]?quota/i.test(marker)) { kind = "quota"; }
   else if (status === 429 && /rate.?limit|too many requests|per[ _-]?(?:minute|second)|\brpm\b|\btpm\b/i.test(marker)) { kind = "ratelimit"; }
+  if ([400, 422].includes(status) && /context_length_exceeded|output_token_limit_exceeded|payload_too_large|max(?:imum)? context length/i.test(marker)) {
+    kind = "batch_size"; reason = causes[413];
+  } else if ([400, 422].includes(status) && /content_policy_violation|content_filter|safety block/i.test(marker)) {
+    kind = "content_blocked"; reason = "הספק דיווח שסינון התוכן חסם את הבקשה.";
+  } else if ([400, 422].includes(status) && kind === "unknown") {
+    kind = "request_format";
+  }
   const retryable = kind === "server" || kind === "ratelimit";
   const error = new AiRequestError(`${label}: HTTP ${status || "?"}. ${reason}`, { status, retryable, kind, retryAfterMs });
   // Flag only; never echo the provider's raw body. Lets the Classic caller try
@@ -265,7 +278,7 @@ function orError(stage, status, payload, headers, retryAfterMs) {
   return err;
 }
 
-async function requestJson(url, init, label) {
+async function requestJson(url, init, label, onHeaders) {
   const orStage = url === `${OPENROUTER_BASE}/key` ? "key" : url === `${OPENROUTER_BASE}/models` ? "catalog"
     : url === `${OPENROUTER_BASE}/chat/completions` ? "chat" : "";
   const controller = new AbortController();
@@ -277,6 +290,7 @@ async function requestJson(url, init, label) {
   const cancelAbortTimer = bgSetTimeout(() => controller.abort(), 60000);
   try {
     const res = await fetch(url, { ...init, signal: controller.signal, redirect: "error", credentials: "omit", referrerPolicy: "no-referrer" });
+    onHeaders?.(res.headers, res.status);
     const retryHeader = res.headers.get("retry-after")?.trim();
     const seconds = Number(retryHeader);
     const retryAfterMs = !retryHeader ? 0 : Math.max(0, Number.isFinite(seconds) ? seconds * 1000 : (Date.parse(retryHeader) - Date.now()) || 0);
@@ -450,7 +464,9 @@ export function validateAiConfig(config) {
     if (config.key || (provider === "local" && config.model)) throw new AiRequestError("אסור לצרף מפתח למסלול זה.", { kind: "config" });
     return;
   }
-  if (!config.key) throw new AiRequestError(`חסר מפתח ${AI_LABELS[provider]}. הוסף אותו בהגדרות.`, { kind: "config" });
+  if (!config.key) throw new AiRequestError(`חסר מפתח ${AI_LABELS[provider]}. ${isTabKeyProvider(provider)
+    ? "המפתח למסלול הישיר אינו נשמר לאחר רענון. הזן ואשר אותו בכרטיסייה הנוכחית."
+    : "הוסף אותו בהגדרות."}`, { kind: "config" });
   if (isTabKeyProvider(provider) && (typeof config.key !== "string" || !(provider === "groq" ? /^gsk_[A-Za-z0-9_-]{1,500}$/ : /^[A-Za-z0-9_-]{20,512}$/).test(config.key))) {
     throw new AiRequestError(provider === "groq" ? "הדבק מפתח של GroqCloud שמתחיל ב-gsk_. זה לא Grok." : "הדבק מפתח של Google AI Studio בלבד, ללא רווחים או תווים מיוחדים.", { kind: "config" });
   }
@@ -503,6 +519,7 @@ export function buildRankedTranslationPlan(settings = loadAiSettings(), { crossC
 }
 
 export function fallbackFailureKind(err, { exhausted = false } = {}) {
+  if (err?.kind === "ovh_long_quota") return err.kind;
   // A long server-directed cooldown should not trigger new requests to another model at that provider.
   if (err?.status === 429 && err.retryAfterMs > 30000) return "provider_cooldown";
   // Once a short Retry-After has been respected without recovery, do not try
@@ -513,7 +530,7 @@ export function fallbackFailureKind(err, { exhausted = false } = {}) {
 }
 
 export function nextPlanStepIndex(runnable, index, kind, isApproved, blockedProviders = new Set()) {
-  if (["auth", "billing", "account_quota", "catalog", "classic_model", "free_key", "provider_cooldown", "direct_quota", "route_revoked"].includes(kind)) blockedProviders.add(runnable[index].provider);
+  if (["auth", "billing", "account_quota", "catalog", "classic_model", "classic_unavailable", "ovh_long_quota", "provider_cooldown", "direct_quota", "free_key", "route_revoked"].includes(kind)) blockedProviders.add(runnable[index].provider);
   for (let i = index + 1; i < runnable.length; i++) {
     if (!blockedProviders.has(runnable[i].provider) && isApproved(runnable[i])) return i;
   }
@@ -584,6 +601,7 @@ export async function fetchProviderModels(provider, signal, { force = false } = 
         err.message += " לא נשלח מפתח ולא נשלח טקסט לתרגום.";
         throw err;
       }
+      if (provider === "classic" && err?.kind === "classic_unavailable") { classicDownAt = Date.now(); classicPauseError = err; throw err; }
       if (err?.status === 403) throw new AiRequestError(`קטלוג ${AI_LABELS[provider]}: HTTP 403. הספק לא אישר גישה לקטלוג הציבורי. לא נשלח מפתח ולא נשלחו כתוביות. נסה שוב מאוחר יותר או בחר מסלול חינמי אחר.`, { status: 403, kind: "catalog" });
     }
     const models = [...new Set((ids || []).filter((id) => legalModel(provider, id)))];
@@ -1191,7 +1209,7 @@ function buildSystemPrompt(opts = {}) {
     "Choose Hebrew gender and number independently for the speaker (first person), the addressee or group (second person), and each referenced character (third person). For example, if a woman speaks to a known man about another woman, use feminine first-person agreement where marked, masculine singular second-person agreement, and feminine third-person agreement. Do not apply the speaker's gender to the other roles.",
     "For character forms, explicit user glossary and character notes win. Otherwise link an explicit pronoun, relationship or form of address to a character only when the source context makes that link clear. Speaker tags can identify who is speaking, not whom a pronoun or 'you' refers to; a name alone is not evidence of gender or number. Use established Hebrew forms from character_context, continuity_examples and reference_dialogue for the same person in the same role only when compatible with direct evidence. These examples may contain a previous translation's guess, so do not repeat unsupported or conflicting gender as fact.",
     "If evidence is weak, contradictory or missing, prefer natural Hebrew that does not assert an unknown gender or number whenever the Hebrew stays natural, rather than guessing (for example, 'יש לך זמן?' for an ambiguous 'Do you have time?' or 'אין לי כוח' for 'I have no energy'). Do not add speaker labels, invent relationships, change meaning, or explain your inference in the output.",
-    "Use the provided aim_chars as a soft visible-character budget from the cue duration. Prefer up to 2 lines and 42 characters per line. Condense redundant fillers before sacrificing meaning. Keep speaker turns distinct. Do not delete negations, numbers, names, or plot facts just to fit.",
+    "Use the provided aim_chars as a soft visible-character budget from the cue duration. Prefer up to 2 lines and 42 characters per line. Condense redundant fillers before sacrificing meaning. Keep speaker turns distinct. Do not delete negations, numbers, names, or plot facts just to fit. Keep numeric identifiers, gate numbers, timestamps and exact quantities unchanged in value; use digits for explicit numeric identifiers.",
     "Store text in logical reading order: sentence-ending punctuation follows the sentence in the string. Use natural Hebrew punctuation rather than copying English placement. Keep decimal points, time notation, intentional ellipses and Latin acronyms intact. Never visually reverse text or emit directional controls, HTML or ASS syntax.",
     opts.nikud ? "Use partial Hebrew niqqud only to disambiguate a word; attach vowel marks to the relevant Hebrew letters." : "Prefer unvocalized Hebrew; do not add full niqqud.",
     opts.criticPass ? "Before returning in this same request, check for mistranslated idioms, gender carried across the wrong role, unsupported gender or number, inconsistent names, split-sentence repetition, leftover Latin-script fragments, and misplaced punctuation." : "",
@@ -1202,7 +1220,7 @@ function buildSystemPrompt(opts = {}) {
 }
 
 function extractJsonArray(rawText) {
-  const clean = String(rawText || "").replace(/```json|```/gi, "").trim();
+  const clean = String(rawText || "").trim().replace(/^<think>[\s\S]*?<\/think>\s*/i, "").replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1").trim();
   try {
     const direct = JSON.parse(clean);
     if (Array.isArray(direct)) return direct;
@@ -1239,33 +1257,66 @@ async function classicAliasFor(model, signal) {
 // Classic rejected both the catalog id and its official alias (provider-side
 // breakage, verified live). Remember it for 10 minutes: no more requests, no
 // subtitle text sent, and the run stops with a clear manual-resume message.
-let classicDownAt = 0;
+let classicDownAt = 0, classicPauseError = null;
 const CLASSIC_DOWN_MS = 10 * 60 * 1000;
 export const classicKnownDown = () => classicDownAt > 0 && Date.now() - classicDownAt < CLASSIC_DOWN_MS;
-export const resetClassicDown = () => { classicDownAt = 0; };
+export const resetClassicDown = () => { classicDownAt = 0; classicPauseError = null; };
 function classicDown({ mark = true, aliasTried = false } = {}) {
   if (mark) classicDownAt = Date.now();
   return new AiRequestError(aliasTried
-    ? "הספק דחה את מזהה המודל ואת הכינוי הרשמי שלו."
-    : "הספק דחה את מזהה המודל; לא נמצאה חלופה מאומתת לאותו מודל.", { status: 400, kind: "classic_model" });
+    ? "Pollinations Classic דחה את המודל ואת הכינוי הרשמי שלו (HTTP 400). התקלה היא במסלול הישן, לא במפתח שלך."
+    : "Pollinations Classic דחה את המודל (HTTP 400). אין למסלול הישן כרגע חלופה מאומתת.", { status: 400, kind: "classic_model" });
 }
 
 // Tab-local health, no settings deletion. A provider can repair or re-add a model.
 const modelBackoffUntil = new Map();
 export const modelTemporarilyUnavailable = (p, m) => (modelBackoffUntil.get(`${p}:${m}`) || 0) > Date.now();
 const providerRetryUntil = new Map();
+const ovhModelQuota = new Map();
+const printRetryAt = (ms) => new Date(ms).toLocaleString("he-IL", { dateStyle: "medium", timeStyle: "short" });
+function recordOvhQuota(model, headers, status) {
+  if (status !== 200 && status !== 429) return;
+  const zero = headers.get("ratelimit-remaining") === "0" || headers.get("x-ratelimit-remaining-year") === "0";
+  const limit = headers.get("ratelimit-limit") ?? headers.get("x-ratelimit-limit-year");
+  // OVH/Kong exposes RateLimit-Reset in seconds. Require a visible exhausted
+  // one-request policy and a long duration; never infer a reset from a bare 429.
+  const seconds = Number(headers.get("retry-after") ?? headers.get("ratelimit-reset"));
+  if (zero && limit === "1" && Number.isSafeInteger(seconds) && seconds > 86400 && seconds <= 370 * 86400) {
+    ovhModelQuota.set(model, { until: Date.now() + seconds * 1000, status: status === 429 ? status : 0 });
+  }
+}
+function ovhQuotaError(model) {
+  const quota = ovhModelQuota.get(model);
+  const remaining = (quota?.until || 0) - Date.now();
+  if (remaining <= 0) return null;
+  return Object.assign(new AiRequestError(
+    `OVHcloud דיווח שמכסת המודל האנונימית נוצלה${quota.status ? " (HTTP 429)" : ""}. לפי הספק, אפשר לנסות שוב לכל המוקדם ב-${printRetryAt(quota.until)} (שעון המכשיר). האפליקציה לא תחכה ברקע עד אז ולא תעבור אוטומטית למודל אחר ב-OVHcloud.`,
+    { status: quota.status, kind: "ovh_long_quota", retryAfterMs: remaining }),
+    { retryAfterFromHeader: quota.status === 429, retryAtMs: quota.until });
+}
+export function aiRouteLimit(config) {
+  return config.provider === "ovh" ? ovhQuotaError(config.model)?.message || "" : "";
+}
 export const providerCoolingDown = (provider) => (providerRetryUntil.get(provider) || 0) > Date.now();
 function guardProviderCooldown(provider) {
   const remaining = (providerRetryUntil.get(provider) || 0) - Date.now();
   if (remaining > 0) throw Object.assign(new AiRequestError("זמן ההמתנה שהספק ביקש עדיין לא הסתיים.", { status: 429, kind: "provider_cooldown", retryAfterMs: remaining }), { retryAfterFromHeader: true });
 }
 const ovhLastSend = new Map();
-const ovhPacedModels = new Set(OVH_MODELS); // Catalog confirmed 2 anonymous calls/minute for these routes.
+const ovhPacedModels = new Set(OVH_MODELS); // Conservative short pacing only; runtime limits can be far stricter.
 async function callFreeChat(systemPrompt, userPrompt, config, signal, { beforeCloudSend, onProviderPacing, pinnedModel } = {}) {
   const { model, key, provider } = config;
   const id = `${provider}:${model}`;
+  const guardOvhQuota = () => {
+    const error = provider === "ovh" && ovhQuotaError(model);
+    if (error) { error.stage = "preflight"; throw error; }
+  };
+  guardOvhQuota();
   guardProviderCooldown(provider);
-  if (provider === "classic" && classicKnownDown()) throw classicDown({ mark: false });
+  if (provider === "classic" && classicKnownDown()) {
+    const error = classicPauseError || classicDown({ mark: false });
+    throw Object.assign(new AiRequestError(error.message, { status:error.status, kind:error.kind }), {stage:"preflight"});
+  }
   if (modelTemporarilyUnavailable(provider, model)) {
     throw new AiRequestError("המסלול דחה את מזהה המודל לאחרונה, ולכן מדולג זמנית בכרטיסייה זו.", { kind: "model_backoff" });
   }
@@ -1274,7 +1325,11 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, { beforeCl
   }
   let quota;
   try { quota = await checkFreeCloudConfig(config, signal); }
-  catch (err) { if (err?.kind === "model_gone") modelBackoffUntil.set(id, Date.now() + 600000); throw err; }
+  catch (err) {
+    if (err?.kind === "model_gone") modelBackoffUntil.set(id, Date.now() + 600000);
+    if (err instanceof AiRequestError) err.stage = "preflight";
+    throw err;
+  }
   signal?.throwIfAborted();
   const headers = { "Content-Type": "application/json" };
   // No Authorization, cookies, payment negotiation, tool, redirect, user-defined
@@ -1282,6 +1337,7 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, { beforeCl
   if (provider === "gemini") headers["x-goog-api-key"] = key;
   else if (Object.hasOwn(AI_KEY_LINKS, provider)) headers.Authorization = `Bearer ${key}`;
   const postChat = async (modelId) => {
+    guardOvhQuota();
     if (provider === "ovh" && ovhPacedModels.has(model)) {
       // Recheck after waiting so two sends in one tab cannot claim the same slot.
       for (let previous; (previous = ovhLastSend.get(model)) !== undefined;) {
@@ -1293,6 +1349,7 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, { beforeCl
       }
     }
     signal?.throwIfAborted();
+    guardOvhQuota();
     guardProviderCooldown(provider);
     requireFreeTabKey(config); // Check again at the send, including corrective retries.
     beforeCloudSend?.(provider);
@@ -1313,7 +1370,9 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, { beforeCl
         } : {}), messages: [
         { role: "system", content: systemPrompt }, { role: "user", content: userPrompt }
       ] })
-    }, aiModelLabel(config)).catch((err) => {
+    }, aiModelLabel(config), provider === "ovh" ? (responseHeaders, status) => recordOvhQuota(model, responseHeaders, status) : undefined).catch((err) => {
+      const modelQuota = provider === "ovh" && err?.status === 429 && ovhQuotaError(model);
+      if (modelQuota) throw modelQuota;
       if (err?.status === 429 && isTabKeyProvider(provider)) err.directQuota = true;
       if (err?.status === 429 && err.retryAfterFromHeader && err.retryAfterMs > 0) {
         providerRetryUntil.set(provider, Math.max(providerRetryUntil.get(provider) || 0, Date.now() + err.retryAfterMs));
@@ -1324,11 +1383,15 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, { beforeCl
   let json;
   try { json = await postChat(provider === "classic" && !pinnedModel && classicSessionModelFix.get(model) || model); }
   catch (err) {
+    if (provider === "classic" && err?.kind === "classic_unavailable") {
+      classicDownAt = Date.now(); classicPauseError = err; throw err;
+    }
     if (provider === "classic" && err?.invalidModel === true && !pinnedModel && !classicSessionModelFix.has(model)) {
       const alias = await classicAliasFor(model, signal);
       if (alias) {
         try { json = await postChat(alias); }
         catch (retryErr) {
+          if (retryErr?.kind === "classic_unavailable") { classicDownAt = Date.now(); classicPauseError = retryErr; throw retryErr; }
           if (retryErr?.invalidModel === true) throw classicDown({ aliasTried: true });
           throw retryErr;
         }
@@ -1347,11 +1410,12 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, { beforeCl
   if (provider === "openrouter" && json?.usage?.cost !== undefined && json.usage.cost !== 0 && json.usage.cost !== "0") {
     throw new AiRequestError("OpenRouter החזיר נתון עלות שאינו אפס. התרגום נעצר ולא נשמר. בדוק את הפעילות בחשבונך.", { kind: "billing" });
   }
-  if (provider === "gemini" && (json?.promptFeedback?.blockReason || ["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "RECITATION"].includes(json?.candidates?.[0]?.finishReason))) {
-    throw new AiRequestError(`${aiModelLabel(config)}: המודל לא החזיר תרגום בגלל מגבלת תוכן. האצווה לא נשמרה.`, { kind: "bad_response" });
+  const finish = provider === "gemini" ? json?.candidates?.[0]?.finishReason : json?.choices?.[0]?.finish_reason;
+  if ((provider === "gemini" && json?.promptFeedback?.blockReason) || ["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "RECITATION", "content_filter"].includes(finish)) {
+    throw new AiRequestError(`${aiModelLabel(config)}: הספק דיווח שסינון התוכן חסם את הבקשה. האצווה לא נשמרה.`, { kind: "content_blocked" });
   }
-  if ((provider === "gemini" && json?.candidates?.[0]?.finishReason === "MAX_TOKENS") || (provider === "groq" && json?.choices?.[0]?.finish_reason === "length")) {
-    throw new AiRequestError(`${aiModelLabel(config)}: התשובה נקטעה במגבלת האורך. האצווה לא נשמרה. נסה אצווה קצרה יותר.`, { kind: "bad_response" });
+  if (finish === "MAX_TOKENS" || finish === "length") {
+    throw new AiRequestError(`${aiModelLabel(config)}: התשובה נקטעה במגבלת האורך. האצווה לא נשמרה.`, { kind: "batch_size" });
   }
   const parts = json?.candidates?.[0]?.content?.parts;
   const text = provider === "gemini" ? (Array.isArray(parts) ? parts.filter(part => part?.thought !== true && typeof part?.text === "string").map(part => part.text).join("") : "")
@@ -1446,7 +1510,14 @@ export async function translateCueBatch({ items, context = [], continuity = [], 
         ? `the glossary term "${p.source}" was not written as the glossary requires.${spell(p)}`
         : `"${p.source}" from the source line was dropped or replaced.${spell(p)}`).join("; ")
         + ". Translate the same lines again: every name in the source line must appear in the Hebrew with one consistent spelling, no name from the instructions, glossary or context may be used in a line whose source does not contain it, and the JSON contract stays exactly the same.";
-      const fixed = await requestAndParse(note);
+      let fixed;
+      try { fixed = await requestAndParse(note); }
+      catch (err) {
+        // A provider error on the corrective retry must not hide why the
+        // first (rejected) answer was never written to the subtitles.
+        if (err instanceof AiRequestError) err.correctingFidelity = true;
+        throw err;
+      }
       const remaining = validateNameFidelity(items, fixed, opts);
       if (remaining.length) throw fidelityError(remaining);
       return fixed;

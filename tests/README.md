@@ -75,3 +75,15 @@ Run `node --experimental-default-type=module tests/translation-reliability.mjs` 
 ## SubStudio 1.8.39 manual links
 
 `node tests/browser.mjs manuallinks` checks desktop and mobile layouts, the unchanged DeepL destination, and the isolated Telegram tab opening a fixed URL without a request body, referrer, or authorization header. The destination is mocked in this test; no real messages are sent.
+
+
+## SubStudio 1.8.40 model order
+
+Run `node tests/browser.mjs modeltop` with Chrome. The desktop keyboard and mobile touch scenarios check immediate promotion of a single model, bulk promotion from deep in the list, stable ordering, unchanged non-order settings, ranked-route preview, reload persistence, disabled no-op states, focus, existing arrow/removal controls and defaults reset. No providers are called.
+
+
+## SubStudio 1.8.40 failure diagnosis
+
+- `node tests/provider-diagnostics.mjs` uses fixtures for OVH quota headers after successful requests and on HTTP 429, no second generation when the quota is known to be exhausted, Classic 503, truncated output, request size, content filtering and literal-safe JSON parsing.
+- `node tests/browser.mjs modeldiagnosis` reproduces two HTTP 503s from simulated Gemini models, checks separate messages for each attempted or skipped route and prevents data disclosure to an unapproved fallback. A 15-row ASS fixture demonstrates the count discrepancy (11 under the old continuation counter versus 7 eligible), and asserts the actual requests, stop text, resume button, confirmation and approved fallback all use the same 7 rows while preserving the other rows. The test also checks splitting a truncated response and reporting no request when a direct key is missing.
+- `node tests/offline-cache.mjs` starts a loopback static site and an isolated Chrome session, stops the origin responding, checks the cached 1.8.40 assets and promotes a model without any external network calls.
