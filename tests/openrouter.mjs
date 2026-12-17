@@ -76,6 +76,12 @@ status = 429;
 metadata = {provider_code:'429_UNTRUSTED',raw:'untrusted secret',provider_name:'untrusted secret'};
 await assert.rejects(run(),e => safe(e) && /HTTP 429.*ספק המודל דיווח.*11 שניות.*12\/50/.test(e.message) && fallbackFailureKind(e,{exhausted:true})==='provider_cooldown');
 metadata = undefined;
+const beforeCooldown = chatCount();
+await assert.rejects(run(), {kind:'provider_cooldown', status:429, retryAfterFromHeader:true});
+assert.equal(chatCount(),beforeCooldown,'honor the provider Retry-After across manual runs in this tab');
+const realNow = Date.now;
+Date.now = () => realNow() + 12000;
+headers = undefined;
 await assert.rejects(run(),e => safe(e) && /לא מאפשרת להבדיל/.test(e.message));
 headers = {'X-RateLimit-Limit':'20','X-RateLimit-Remaining':'0','X-RateLimit-Reset': String(Date.now()+40000)};
 await assert.rejects(run(),e => safe(e) && /הגביל את הבקשות: נותרו 0 מתוך 20.*איפוס/.test(e.message) && e.retryAfterMs>30000);
@@ -91,3 +97,5 @@ headers = {'Retry-After':'45'};
 metadata = {error_type:'provider_overloaded'};
 await assert.rejects(run(),e => safe(e) && /HTTP 503.*ספק המודל עמוס.*45 שניות/.test(e.message) && e.kind==='provider_cooldown');
 console.log('PASS OpenRouter quota-only and preflight with no completion, sanitized 401/402/403/429/503, ambiguous vs upstream/platform, and bounded metadata');
+
+Date.now = realNow;

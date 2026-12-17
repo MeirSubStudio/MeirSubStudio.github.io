@@ -60,3 +60,18 @@ Run `node tests/browser.mjs stableviewport` with Chrome as above. It measures bo
 `node tests/browser.mjs completeheader` loads long mixed-direction video/subtitle names and verifies that all rendered text and seven toolbar buttons fit and remain clickable at 1440, 390 and 320 CSS pixels. `node tests/browser.mjs japaneseaudio` uses the same synthetic media as `audioquality`, remuxed without changes to video/audio with English container default and a Japanese (or French) variant. It verifies actual alternate audio playback, Japanese-only preference marking, manual override persistence and fallback to container audio. Set `FFMPEG_CORE_DIR` as for `audioquality`.
 
 `node tests/browser.mjs cloudsetup,cloud` tests owner-configured Drive sign-in, the no-config presentation with no input field, and legacy client recognition without re-entry using fake Google responses. Run `firebasegoogle` as above for the independent Firebase sign-in. Neither uses a real user's backup.
+
+
+## SubStudio 1.8.37 translation recovery
+
+Run `node --experimental-default-type=module tests/translation-reliability.mjs` with Chrome and `playwright-core` installed. `CHROME` overrides the Chromium path and `PROOF` enables screenshots in a specified directory. All provider requests use synthetic responses; this suite does not contact provider APIs or send any user content.
+
+## SubStudio 1.8.38 provider checks
+
+- `node tests/direct-providers.mjs`: mocked Gemini and GroqCloud with the same five-cue fixture. Checks fixed destinations, distinct authentication, free-plan opt-in, masking/persistence boundary at the adapter, approval gating, glossary and name checks, RTL/timing round-trip, truncated response and quota handling. Also checks cancellation of a pending local translator download.
+- `node tests/browser.mjs directproviders,openrouter,orretry,fullbackup`: simulated browser checks for the two new connection flows, ranked cross-provider permission, checkpoint, OpenRouter guards, and existing backups. Use `PROOF=/path` for screenshots. Both tests use synthetic credentials and do not contact real inference APIs.
+- `SUBSTUDIO_LIVE=1 node tests/provider-live-synthetic.mjs` opt-in only: one live synthetic fixture attempt to the anonymous OVHcloud route. Set `SUBSTUDIO_LIVE_ROUTE=classic` for the separate anonymous Classic route. Does not use keys, run paid requests or retry. A nonzero result may be a live provider error. Do not keep retrying a throttle. Example outcomes are in `TRANSLATION-VERIFICATION.md`.
+
+## SubStudio 1.8.39 manual links
+
+`node tests/browser.mjs manuallinks` checks desktop and mobile layouts, the unchanged DeepL destination, and the isolated Telegram tab opening a fixed URL without a request body, referrer, or authorization header. The destination is mocked in this test; no real messages are sent.

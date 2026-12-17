@@ -12,18 +12,18 @@ globalThis.localStorage = { getItem: (k) => mem.get(k), setItem: (k, v) => mem.s
 const oldKey = 'meir_substudio_settings_v1';
 const newKey = 'meir_substudio_settings_free_v1';
 const primary = AI_MODELS.modelscope[0], second = AI_MODELS.modelscope[1], third = AI_MODELS.modelscope[2];
-const defaults = { provider: 'modelscope', modelscopeKey: '', modelscopeKeys: [], pollinationsKey: '', pollinationsKeys: [], openrouterKey: '', openrouterKeys: [], ...Object.fromEntries(Object.entries(AI_MODELS).filter(([p])=>p!=='local').map(([p, list])=>[`${p}Model`,list[0]])), autoFallback: true, rankedMode: true, modelOrder: DEFAULT_MODEL_ORDER, crossCloudV182: false, localLast: false };
+const defaults = { provider: 'ovh', modelscopeKey: '', modelscopeKeys: [], pollinationsKey: '', pollinationsKeys: [], openrouterKey: '', openrouterKeys: [], geminiKey: '', geminiKeys: [], groqKey: '', groqKeys: [], ...Object.fromEntries(Object.entries(AI_MODELS).filter(([p])=>p!=='local').map(([p, list])=>[`${p}Model`,list[0]])), autoFallback: true, rankedMode: true, modelOrder: DEFAULT_MODEL_ORDER, crossCloudV182: false, localLast: false, orderVersion: 2 };
 const savedLegacy = JSON.stringify({ provider: 'gemini', autoFallback: true, crossProvider: true, freeLast: true,
   fallbackApprovedV2: true, geminiKey: 'legacy-gemini', groqKey: 'legacy-groq', openRouterKey: 'legacy-or' });
 mem.set(oldKey, savedLegacy);
 assert(legacyAiSettingsPresent());
 assert.deepEqual(loadAiSettings(), defaults);
-const saved = saveAiSettings({ modelscopeKey: 'test-only', modelscopeModel: second, geminiKey: 'not-serialized' });
+const saved = saveAiSettings({ provider: 'modelscope', modelscopeKey: 'test-only', modelscopeModel: second, geminiKey: 'not-serialized' });
 assert.deepEqual(buildTranslationPlan(saved).map(s => s.model), [second, third, primary]);
 assert.equal(buildTranslationPlan(saved, { autoFallback: false }).length, 1);
 assert.equal(buildTranslationPlan(saved, { localLast: true }).at(-1).provider, 'modelscope');
 assert.equal(buildTranslationPlan(saveAiSettings({ localLast: true }), { localLast: true }).at(-1).provider, 'local');
-assert.equal(buildTranslationPlan(saved, { provider: 'gemini' }).length, 0);
+assert.match(buildTranslationPlan(saved, { provider: 'gemini' })[0].skipped, /Google Gemini/);
 assert(buildTranslationPlan(saved, { model: `${primary}:DashScope` })[0].skipped);
 assert.equal(mem.get(oldKey), savedLegacy);
 assert(!mem.get(newKey).includes('not-serialized'));
@@ -61,12 +61,12 @@ for (const err of [
   { kind: 'bad_response' }, { kind: 'provider_cooldown' }, { kind: 'server', status: 503 }
 ]) assert.equal(credentialRotationAllowed(err), false, JSON.stringify(err));
 saveAiSettings({ modelscopeKeys: ['test-only'], modelscopeKey: 'test-only' });
-mem.set(newKey, JSON.stringify({ provider: 'groq', modelscopeModel: `${primary}:DashScope`, crossProvider: true }));
+mem.set(newKey, JSON.stringify({ provider: 'grok', modelscopeModel: `${primary}:DashScope`, crossProvider: true }));
 assert.deepEqual(loadAiSettings(), defaults);
 assert.equal(resolveAiConfig(loadAiSettings(), 'openrouter').key, '');
 
 assert.equal(buildTranslationPlan(saved,{crossCloud:true}).every(s=>s.provider==='modelscope'),true);
-const multi = saveAiSettings({crossCloudV182:true,pollinationsKey:'sk_synthetic',modelscopeKey:'test-only'});
+const multi = saveAiSettings({provider:'modelscope',crossCloudV182:true,pollinationsKey:'sk_synthetic',modelscopeKey:'test-only'});
 assert.equal(buildTranslationPlan(multi).every(s=>s.provider==='modelscope'),true);
 assert.deepEqual(buildTranslationPlan(multi,{crossCloud:true}).slice(3).map(s=>s.provider),['pollinations','ovh','classic']);
 assert.equal(resetRecommendedAiSettings().crossCloudV182,false);
@@ -167,6 +167,11 @@ postReply = () => respond({error:{message:'access denied for this request'}},401
 await assert.rejects(translateCueBatch({items,config}), e => e.kind === 'auth' && e.status === 401 && !e.credentialSpecific && !credentialRotationAllowed(e));
 postReply = () => respond({error:{code:'API_KEY_INVALID',message:'the api key is not valid'}},401);
 await assert.rejects(translateCueBatch({items,config}), e => e.kind === 'auth' && e.status === 401 && e.credentialSpecific === true && credentialRotationAllowed(e));
+for (const [status, message] of [[401,'invalid API key; account quota exhausted'],[401,'invalid API key; billing not enabled'],
+  [402,'invalid API key; insufficient credits'],[429,'invalid API key; rate limit exceeded']]) {
+  postReply = () => respond({error:{code:'API_KEY_INVALID',message}},status);
+  await assert.rejects(translateCueBatch({items,config}), e=>e.status===status&&!credentialRotationAllowed(e));
+}
 postReply = () => respond(success);
 assert.match(await testAiConnection(config),/שורה/);
 assert.match(JSON.parse(calls.at(-1).init.body).messages[0].content,/Never return a bare caption/);
@@ -218,12 +223,13 @@ const newCalls = [];
 const live = catalogs(AI_MODELS);
 let quest = safeKey;
 let classic = () => respond(success);
+let questStatus = 200;
 globalThis.fetch = async (url,init) => {
   newCalls.push({url,init});
   assert.equal(init.credentials,'omit'); assert.equal(init.redirect,'error');
   assert.equal(init.referrerPolicy,'no-referrer');
   if (url in live) {assert(!init.headers && !init.body); return respond(live[url]);}
-  if (url===urls.pollKey) { assert.equal(init.headers.Authorization,'Bearer sk_synthetic'); assert(!init.body); return respond(quest); }
+  if (url===urls.pollKey) { assert.equal(init.headers.Authorization,'Bearer sk_synthetic'); assert(!init.body); return respond(quest, questStatus); }
   const chat = JSON.parse(init.body);
   assert.equal(chat.messages[0].role,'system'); assert(chat.messages[1].content.includes('A short line') || chat.messages[1].content.includes('Piece of cake'));
   assert.deepEqual(Object.keys(init.headers).sort(),url===urls.pollChat?['Authorization','Content-Type']:['Content-Type']);
@@ -246,8 +252,10 @@ for (const [invalid,expectedMessage] of [
   quest = invalid;
   await assert.rejects(translateCueBatch({items,config:pconfig}),e=>e.kind==='free_key' && expectedMessage.test(e.message) && /לא נשלחו כתוביות/.test(e.message) && !e.message.includes('never') && !credentialRotationAllowed(e));
 }
+questStatus = 401; quest = {error:{code:'API_KEY_INVALID',message:'invalid API key'}};
+await assert.rejects(translateCueBatch({items,config:pconfig}),e=>e.status===401 && !credentialRotationAllowed(e) && /לא נשלחו כתוביות/.test(e.message));
 assert(!newCalls.some(x=>x.url===urls.pollChat));
-quest = safeKey;
+questStatus = 200; quest = safeKey;
 assert.match(await testAiConnection(pconfig),/שורה/);
 assert(newCalls.some(x=>x.url===urls.pollChat));
 quest = {...safeKey,permissions:{...safeKey.permissions, account:[]}};
@@ -258,7 +266,12 @@ for (const [p,model] of [['pollinations','paid/Flash'],['pollinations','unknown/
   await assert.rejects(translateCueBatch({items,config:{...cfg(p,p==='pollinations'?'sk_synthetic':''),model}}),{kind:'model_gone'});
 }
 for (const p of ['classic','ovh']) await assert.rejects(translateCueBatch({items,config:cfg(p,'must-not-send')}),{kind:'config'});
+// The engine paces this route; make its perf clock advance between calls in this offline test.
+const now = performance.now.bind(performance);
+let jump = 0;
+Object.defineProperty(performance,'now',{configurable:true,value:()=>now()+jump});
 assert.match((await translateCueBatch({items,config:cfg('ovh')}))[0].he,/שורה/);
+jump = 32000;
 const before = newCalls.filter(x=>x.url===urls.ovhChat).length;
 await assert.rejects(translateCueBatch({items,config:cfg('ovh'),opts:{beforeCloudSend:()=>{throw Error('revoked');}}}),/revoked/);
 assert.equal(newCalls.filter(x=>x.url===urls.ovhChat).length,before);

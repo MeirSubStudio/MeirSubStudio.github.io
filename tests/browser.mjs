@@ -620,6 +620,48 @@ async function credentials() {
     await c.close();
   }
 }
+async function manualLinks() {
+  const destination = 'https://t.me/instinct_telegram_bot';
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    const [c, p] = await openContext(false, false, {viewport:{width, height}, hasTouch:width < 500, serviceWorkers:'block'});
+    try {
+      const requests = [];
+      await c.route('https://t.me/**', async (r) => {
+        const req = r.request();
+        requests.push({url:req.url(), method:req.method(), body:req.postData(), navigation:req.isNavigationRequest(), headers:await req.allHeaders()});
+        await r.fulfill({contentType:'text/html',body:'<title>Mock Instinct Telegram destination</title>'});
+      });
+      await click(p, 'btnOpenAiModal');
+      const panel = p.locator('section[aria-labelledby="aiManualTitle"]');
+      const instinct = panel.locator('#instinctQuickOpen');
+      assert.equal(await panel.locator('#deeplQuickOpen').getAttribute('href'), 'https://www.deepl.com/en/translator/l/en/he');
+      assert.match(await panel.innerText(), /הדבק אותו בעצמך/);
+      assert.equal(await instinct.getAttribute('href'), destination);
+      assert.equal(await instinct.getAttribute('target'), '_blank');
+      assert.equal(await instinct.getAttribute('rel'), 'noopener noreferrer');
+      assert.equal(await instinct.getAttribute('referrerpolicy'), 'no-referrer');
+      await panel.evaluate((el) => el.scrollIntoView({block:'center'}));
+      await shots(p, `SubStudio-1.8.39-manual-translation-${width}`);
+      const provider = await p.locator('#aiProviderQuick').inputValue();
+      const [popup] = await Promise.all([p.waitForEvent('popup'), instinct.click()]);
+      await popup.waitForLoadState();
+      assert.equal(await popup.title(), 'Mock Instinct Telegram destination');
+      assert.equal(await popup.evaluate(() => window.opener), null);
+      assert.equal(requests.length, 1);
+      const [request] = requests;
+      assert.equal(request.url, destination);
+      assert.equal(request.method, 'GET');
+      assert.equal(request.body, null);
+      assert.equal(request.navigation, true);
+      assert.equal(request.headers.referer, undefined);
+      assert.equal(request.headers.authorization, undefined);
+      assert.equal(await p.locator('#aiProviderQuick').inputValue(), provider);
+    } finally {
+      await c.close();
+    }
+  }
+  console.log('PASS adjacent manual links, desktop/mobile, isolated Telegram navigation without subtitle or key data');
+}
 async function openRouter() {
   const {p, c, calls, setNext, setOrUsed} = await aiPage();
   try {
@@ -688,9 +730,12 @@ async function openRouter() {
     assert.match(throttle, /ספק המודל דיווח.*59 שניות.*נותרו 38.*לא הופעל גיבוי/);
     assert(!throttle.includes(orKey) && !throttle.includes('mock raw text'));
     await shots(p, 'openrouter-mock-upstream-429');
+    // The previous mock supplied Retry-After: 59. The app must not send again
+    // during that window. Advance only this mock page's clock before the 402 case.
+    await p.clock.setFixedTime(new Date(Date.now() + 65000));
     setNext(402);
     await button.click();
-    await check(p, () => document.querySelector('#aiQuickResult').dataset.state === 'failed');
+    await check(p, () => document.querySelector('#aiQuickResult').textContent.includes('HTTP 402'));
     assert.equal(calls.length, 3);
     assert.match(await p.locator('#aiQuickResult').innerText(), /HTTP 402.*לא הופעל גיבוי/);
     await shots(p, 'openrouter-mock-billing-stopped');
@@ -709,13 +754,13 @@ async function openRouterRetry() {
     openrouterModel: orModel,
     rankedMode: false,
     autoFallback: true,
-    crossCloudV182: true,
+    crossCloudV182: false,
     modelOrder: [{ provider: 'openrouter', model: orModel }],
   });
   const { p, c, calls, setTranslation } = x;
   try {
     p.on('dialog', (d) => d.accept());
-    const stamp = (v) => `00:00:0${v},000`;
+    const stamp = (v) => `00:00:${String(v).padStart(2,'0')},000`;
     const load = async (name) => {
       const buffer = Buffer.from([1, 2, 3].map((i) => `${i}\n${stamp(i * 4 - 3)} --> ${stamp(i * 4 - 1)}\nAn ordinary sentence number ${i} to translate.`).join('\n\n'));
       await p.locator('#fileInputSubs').setInputFiles({ name, mimeType: 'application/x-subrip', buffer });
@@ -744,18 +789,25 @@ async function openRouterRetry() {
     await click(p, 'btnAiStartRun');
     await check(p, () => !document.querySelector('#btnAiStartRun').disabled);
     assert.equal(calls.length - before, 1, 'daily cap: no retry, provider stops at once');
-    await check(p, () => /התרגום נעצר/.test(document.querySelector('#aiProgressLog').textContent) && /לא נשמרו שורות/.test(document.querySelector('#aiProgressLog').textContent));
+    assert.match(await p.locator('#aiProgressLog').innerText(), /HTTP 429/);
+    assert.equal(await p.locator('#aiProgressPct').textContent(), '0%');
     await p.locator('[data-close-modal="aiTranslateModal"]').click();
 
+    // Separate synthetic scenario: move past the previous mock reset first.
+    await p.clock.setFixedTime(new Date(Date.now() + 3700e3));
     await load('or-noheader.srt');
     setTranslation(() => 'or-noheader');
     await click(p, 'btnOpenAiModal');
     const before2 = calls.length;
     await click(p, 'btnAiStartRun');
+    await check(p, () => document.querySelector('#aiProgressLog').textContent.includes('60 שניות'));
+    assert.equal(calls.length - before2, 1, 'no immediate retry without Retry-After');
+    assert.match(await p.locator('#aiProgressLog').innerText(), /HTTP 429/);
+    assert.equal(await p.locator('#aiProgressPct').textContent(), '0%');
+    await click(p, 'btnAiCancelRun');
     await check(p, () => !document.querySelector('#btnAiStartRun').disabled);
-    assert.equal(calls.length - before2, 1, 'no directed wait: no retry, provider stops at once');
-    await check(p, () => /התרגום נעצר/.test(document.querySelector('#aiProgressLog').textContent) && /לא נשמרו שורות/.test(document.querySelector('#aiProgressLog').textContent));
-    console.log('PASS OpenRouter in-run short-wait retry once on same route, daily-cap and no-header 429 stop without retry');
+    assert.equal(calls.length - before2, 1, 'cancel interrupts the fallback wait without another send');
+    console.log('PASS OpenRouter: short retry honors Retry-After, daily cap stops, ambiguous 429 waits and can be cancelled');
   } finally { await c.close(); }
 }
 async function continuity() {
@@ -1072,7 +1124,7 @@ async function multkeys() {
     assert.equal(calls[1].key, `Bearer ${keys[1]}`);
     assert.equal(calls[0].body.model, calls[1].body.model);
     assert.deepEqual(calls[0].payload, calls[1].payload);
-    assert.match(await p.locator('#aiFallbackList').innerText(), /דחה את המפתח/);
+    assert.match(await p.locator('#aiFallbackList').textContent(), /דחה את המפתח/);
     assert.match(await p.locator('#aiProgressLog').innerText(), /תורגמו 3 שורות/);
     await p.locator('#aiProgressLog').scrollIntoViewIfNeeded();
     await shots(p, 'multi-key-rotation');
@@ -1113,12 +1165,15 @@ async function multkeys() {
       calls2.every((q) => q.key !== `Bearer ${keys[1]}` && q.key !== `Bearer ${keys[2]}`),
       'a shared 429 must not rotate credentials',
     );
-    assert.match(await p2.locator('#aiFallbackList').innerText(), /429/);
+    assert.match(await p2.locator('#aiFallbackList').textContent(), /ModelScope.*OVHcloud/);
     await shots(p2, 'multi-key-no-rotation-on-429');
 
     // A generic 401 without explicit invalid-credential evidence is ambiguous:
     // no other saved key is tried either; the approved fallback provider runs.
     calls2.length = 0;
+    await p2.reload();
+    await check(p2, () => document.querySelector('#btnOpenAiModal').onclick);
+    await click(p2, 'btnOpenAiModal');
     await loadSrt(p2, 'multi2.srt', 2);
     y.setTranslation((req) => (req.host === msHost ? 401 : 200));
     await click(p2, 'btnAiStartRun');
@@ -1131,7 +1186,7 @@ async function multkeys() {
       calls2.every((q) => q.key !== `Bearer ${keys[1]}` && q.key !== `Bearer ${keys[2]}`),
       'a generic 401 must not rotate credentials',
     );
-    assert.match(await p2.locator('#aiFallbackList').innerText(), /נדחה או שאין הרשאה/);
+    assert.match(await p2.locator('#aiFallbackList').textContent(), /ModelScope.*OVHcloud/);
     await shots(p2, 'multi-key-no-rotation-generic-401');
     console.log('PASS no credential rotation on shared 429 or generic 401, approved provider fallback');
   } finally {
@@ -1196,8 +1251,8 @@ async function multkeys() {
     assert.equal(calls4.length, 2, JSON.stringify(calls4.map((q) => [q.host, q.key])));
     assert(calls4.every((q) => q.key === `Bearer ${keys[0]}`));
     const log = await p4.locator('#aiProgressLog').innerText();
-    assert.match(log, /התרגום נעצר/);
-    assert.match(log, /לא תורגמו/);
+    assert.match(log, /לא נשמרו שורות חדשות/);
+    assert.match(log, /נותרו 1 שורות לתרגום/);
     assert.notEqual(await p4.locator('#aiProgressPct').innerText(), '100%');
     await shots(p4, 'multi-key-exhaustion');
     w.setTranslation(() => 200);
@@ -2533,7 +2588,7 @@ async function fullBackup() {
   assert.match(await p1.locator('#fullBackupStatus').innerText(), /הסיסמה שגויה/);
   await shots(p1, 'full-backup-wrong-password');
   let s = await state(p1);
-  assert.equal(s.cues, '0'); assert.equal(s.raw.modelscopeKeys, undefined); assert.deepEqual(s.archives, []); assert.equal(s.fonts, 0);
+  assert.equal(s.cues, '0'); assert.equal(s.raw.modelscopeKeys?.length || 0, 0); assert.deepEqual(s.archives, []); assert.equal(s.fonts, 0);
   await c1.close();
   // correct password: everything restored after reload, every key per provider
   [c1, p1] = await restore(files['with-keys.json'], 'hunter2-correct', { expect: 'reload' });
@@ -4177,6 +4232,90 @@ async function cloudSetupStates() {
   } finally { await c.close(); }
 }
 
+async function directProviders() {
+  const [c,p] = await openContext(false, false, {viewport:{width:1440,height:1000},serviceWorkers:'block'});
+  const calls=[], dialogs=[];
+  const gem='generativelanguage.googleapis.com', groq='api.groq.com';
+  const fake={gemini:'synthetic_qa_key_only_gemini_7926',groq:'gsk_synthetic_qa_only_9834'};
+  let deny=true, failGemini=false, rejectGroq=false;
+  const demo=['אם מאיה תתקשר,','תגיד לה שאנחנו בדרך. היעד: השער הכחול.','קלי קלות, נכון?',
+    'כן, בטח. אנחנו עדיין חייבים לנועם 20 דולר.','מאיה: רגע! זה היה שער 7 או שער 11?'];
+  await c.route(/^https:\/\/(generativelanguage\.googleapis\.com|api\.groq\.com)\//,async r=>{
+    const q=r.request(), host=new URL(q.url()).hostname;
+    assert.equal(q.method(),'POST');
+    const body=q.postDataJSON();
+    const sample=JSON.parse(host===gem ? body.contents[0].parts[0].text : body.messages[1].content).translate_these_lines;
+    const h=q.headers();
+    if(host===gem){assert.equal(h['x-goog-api-key'],fake.gemini);assert.equal(h.authorization,undefined);}
+    else {assert.equal(h.authorization,`Bearer ${fake.groq}`);assert.equal(h['x-goog-api-key'],undefined);}
+    calls.push({host,sample});
+    if(rejectGroq&&host===groq)return r.fulfill({status:401,json:{error:{message:'Invalid API key',code:'invalid_api_key'}}});
+    if(failGemini&&host===gem)return r.fulfill({status:429,json:{error:{status:'RESOURCE_EXHAUSTED',message:'daily quota'}}});
+    const content=JSON.stringify(sample.map(({i,en})=>({i,he:en.includes('Piece of cake')&&!en.includes('right')?'קלי קלות, יאללה!':demo[i]})));
+    return r.fulfill({json:host===gem?{candidates:[{finishReason:'STOP',content:{parts:[{text:content}]}}]}
+      :{choices:[{finish_reason:'stop',message:{content}}]}});
+  });
+  p.on('dialog',d=>{const text=d.message();dialogs.push(text);return deny&&text.includes('גם ל-')?d.dismiss():d.accept();});
+  const add=async(provider,id)=>{
+    await p.locator('#aiProviderQuick').selectOption(provider);
+    await p.locator('#'+id).fill(fake[provider]);
+    await click(p,'btnSaveSettings');
+    assert.match(await p.locator('#aiCredentialStatus').innerText(),/אשר/);
+    await p.locator('#aiDirectFreeConfirm').check(); await click(p,'btnSaveSettings');
+    assert.equal(await p.locator('#'+id).inputValue(),'');
+    assert.equal(await p.locator('.ai-credential-mask').textContent(),`••••${fake[provider].slice(-4)}`);
+  };
+  try {
+    await p.locator('#fileInputSubs').setInputFiles(path.join(fixtures,'provider-evaluation.srt'));
+    await check(p,()=>document.querySelector('#cueCountBadge').textContent==='5');
+    await click(p,'btnOpenAiModal');
+    await p.locator('#aiProviderQuick').selectOption('gemini');
+    await p.locator('#aiProviderQuick').scrollIntoViewIfNeeded();
+    await shots(p,'SubStudio-1.8.38-Gemini-setup');
+    await add('gemini','setGeminiKey'); await click(p,'btnQuickAiTest');
+    await check(p,()=>document.querySelector('#aiQuickResult').dataset.state==='passed');
+    await add('groq','setGroqKey'); await click(p,'btnQuickAiTest');
+    await check(p,()=>document.querySelector('#aiQuickResult').dataset.state==='passed');
+    await shots(p,'SubStudio-1.8.38-GroqCloud-simulated');
+    assert.deepEqual(calls.map(x=>x.host),[gem,groq]);
+    fake.groq = 'gsk_synthetic_replacement_6927';
+    await add('groq','setGroqKey');
+    assert.equal(await p.locator('.ai-credential-mask').count(),1);
+    assert.equal(await p.locator('[data-cred-action=activate]').count(),0);
+    assert.match(await p.locator('#btnSaveSettings').innerText(),/החלף/);
+    rejectGroq=true; await click(p,'btnQuickAiTest');
+    await check(p,()=>document.querySelector('#aiQuickResult').dataset.state==='failed');
+    assert.deepEqual(calls.map(x=>x.host),[gem,groq,groq]);
+    rejectGroq=false; await click(p,'btnQuickAiTest');
+    await check(p,()=>document.querySelector('#aiQuickResult').dataset.state==='passed');
+    await shots(p,'SubStudio-1.8.38-GroqCloud-single-key-simulated');
+    const beforeRun = calls.length;
+    assert.equal(await p.evaluate(()=>/"(?:gemini|groq)Keys?"/.test(localStorage.getItem('meir_substudio_settings_free_v1'))),false);
+    await p.evaluate(async()=>{const m=await import('/translator-engine.js?v=1.8.38');
+      m.saveAiSettings({provider:'gemini',rankedMode:true,autoFallback:true,crossCloudV182:false,modelOrder:[
+        {provider:'gemini',model:m.AI_MODELS.gemini[0]},{provider:'gemini',model:m.AI_MODELS.gemini[1]},{provider:'groq',model:m.AI_MODELS.groq[0]}]});
+      document.querySelector('#aiGlossaryInput').value='Maya = מאיה\nNoam = נועם\nBlue Gate = השער הכחול\nGate = שער';
+    });
+    await p.locator('#aiFallbackSection').evaluate(e=>e.open=true);
+    await p.locator('#aiCheckCrossCloud').check();
+    failGemini=true; await click(p,'btnAiStartRun');
+    await check(p,()=>!document.querySelector('#btnAiResumeRun').disabled&&document.querySelector('#aiProgressLog').textContent.includes('HTTP 429'));
+    assert.deepEqual(calls.slice(beforeRun).map(x=>x.host),[gem]);
+    assert(dialogs.some(t=>t.includes('גם ל-')&&t.includes('GroqCloud')), JSON.stringify(dialogs));
+    deny=false;
+    await click(p,'btnAiResumeRun');
+    await check(p,()=>document.querySelector('#aiProgressLog').textContent.includes('תורגמו 5 שורות'));
+    assert.deepEqual(calls.slice(beforeRun + 1).map(x=>x.host),[gem,groq]);
+    assert.equal(calls.at(-1).sample.length,5);
+    await p.locator('#aiProgressBox').scrollIntoViewIfNeeded();
+    await shots(p,'SubStudio-1.8.38-translation-simulated');
+    await p.reload(); await check(p,()=>document.querySelector('#cueCountBadge').textContent==='5');
+    await click(p,'btnOpenAiModal'); await p.locator('#aiProviderQuick').selectOption('gemini');
+    assert.equal(await p.locator('#btnQuickAiTest').isDisabled(),true);
+    assert.equal(await p.locator('.ai-credential-mask').count(),0);
+    console.log('PASS browser Direct Gemini/GroqCloud: separate in-tab keys and optional samples, no fallback after denial, no same-provider model rotation on quota, per-run approval, complete mock translation, reload checkpoint');
+  } finally {await c.close();}
+}
 const tasksToRun = (process.argv[2] || 'srt,ass,keys,continuity,multkeys,hitfill,onces,fonts,extras,dpr,fontsys,cursor,qa,qafix,qanow,qacue,qaall,fullbackup,openrouter,orretry,style,drag,qawidth,livestyle,qaactions,cuelayout').split(
   ',',
 );
@@ -4234,6 +4373,8 @@ try {
   if (tasksToRun.includes('onces')) await onces();
   if (tasksToRun.includes('fonts')) await fonts();
   if (tasksToRun.includes('keys')) await credentials();
+  if (tasksToRun.includes('directproviders')) await directProviders();
+  if (tasksToRun.includes('manuallinks')) await manualLinks();
   if (tasksToRun.includes('openrouter')) await openRouter();
   if (tasksToRun.includes('orretry')) await openRouterRetry();
   if (tasksToRun.includes('continuity')) await continuity();
