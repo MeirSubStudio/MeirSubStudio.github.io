@@ -531,7 +531,9 @@ export function buildTranslationPlan(settings = loadAiSettings(), { provider = s
   return steps;
 }
 
-export function buildRankedTranslationPlan(settings = loadAiSettings(), { crossCloud = false, localAllowed = false } = {}) {
+// Discovery can list all ranked candidates, but it never authorizes a send.
+// The batch caller must filter those candidates by explicit per-run consent.
+export function buildRankedTranslationPlan(settings = loadAiSettings(), { crossCloud = false, localAllowed = false, discover = false } = {}) {
   const order = sanitizeModelOrder(settings.modelOrder);
   const primary = order[0]?.provider;
   return (settings.autoFallback ? order : order.slice(0, 1)).map(({ provider, model }, index) => {
@@ -541,7 +543,7 @@ export function buildRankedTranslationPlan(settings = loadAiSettings(), { crossC
     // Only the provider named in the first row can receive the first automatic
     // disclosure. Local-first is not consent to send to the first cloud provider.
     if (provider !== "local" && provider !== primary) {
-      if (!(settings.crossCloudV182 && crossCloud)) step.skipped = "נדרש אישור שיתוף בענן";
+      if (!discover && !(settings.crossCloudV182 && crossCloud)) step.skipped = "נדרש אישור שיתוף בענן";
       else step.note = "דורש אישור שיתוף נפרד להרצה";
     }
     try { if (!step.skipped) { validateAiConfig(config); requireFreeTabKey(config); } } catch (err) { step.skipped = err.message; }

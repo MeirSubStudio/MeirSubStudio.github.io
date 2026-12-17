@@ -708,7 +708,33 @@ body.player-expanded > .toast-container .toast { pointer-events: none; }
 .ai-run-choice .btn { min-height: 36px; white-space: normal; text-align: start; }
 .ai-run-choice #btnAiUsePickerOnce { display: grid; align-content: center; justify-items: start; gap: 2px; }
 .ai-run-choice #btnAiUsePickerOnce bdi { overflow-wrap: anywhere; font-size: .75rem; }
-.ai-workspace #btnAiStartRun { margin-inline-start: auto; }
+.ai-workspace :is(#btnAiStartRun, #btnAiResumeRun) { margin-inline-start: auto; }
+.ai-workspace [hidden] { display: none !important; }
+.ai-workspace .ai-run-summary { grid-template-columns: minmax(0, 1fr); }
+.ai-workspace:has(#aiRunConsent:not([hidden])) .ai-workspace-footer,
+.ai-workspace:has(#aiRunConsent:not([hidden])) #aiProgressBox { display: none; }
+#aiConsentBlocked { color: #ffd699; }
+#aiConsentManual > summary { cursor: pointer; color: #dbe4ff; font-size: .81rem; }
+#aiConsentManual > p { margin-block: 4px; }
+#aiConsentManual > button { margin-block-end: 7px; }
+.ai-advanced > .ai-group-body > #btnAiRestartCopy { justify-self: start; }
+#aiConsentProviders { margin: 0 0 8px; padding: 4px 0 0; border: 0; min-inline-size: 0; }
+#aiConsentProviders > legend { padding: 0; font-weight: 700; }
+#aiConsentOptions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 6px; }
+.ai-consent-option { display: flex; align-items: center; min-height: 40px; gap: 8px; padding: 5px 9px; border: 1px solid #667a9b; border-radius: 7px; background: #172641; cursor: pointer; }
+.ai-consent-option:has(:checked) { border-color: #a4b9ff; background: #283963; }
+.ai-consent-option input { accent-color: #a6bcff; inline-size: 18px; block-size: 18px; flex: none; }
+.ai-consent-option bdi { display: block; font-weight: 650; }
+.ai-consent-option small { display: block; color: #c2cfe4; }
+#aiConsentDetails { margin-block: 8px; }
+#aiConsentDetails summary { cursor: pointer; color: #dbe4ff; font-size: .81rem; }
+#aiConsentDetails li { overflow-wrap: anywhere; }
+#aiRunConsent > p { direction: rtl; text-align: start; unicode-bidi: isolate; }
+#aiConsentHint { color: #ffdfaa; }
+@media (max-width: 560px) {
+  .ai-consent-option { min-height: 44px; }
+  #aiConsentOptions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 560px) {
   #aiTranslateModal { padding: max(6px, env(safe-area-inset-top)) 6px max(6px, env(safe-area-inset-bottom)); }
   .ai-workspace { max-height: calc(100dvh - max(12px, calc(env(safe-area-inset-top) + env(safe-area-inset-bottom) + 8px))); }

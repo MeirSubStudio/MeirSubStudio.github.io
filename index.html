@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.42" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.43" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -570,27 +570,30 @@
   <div id="aiTranslateModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="aiModalTitle">
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
-        <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">בדוק את מסלול ההרצה והתחל.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.42</span>
+        <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">תרגם מאנגלית. כתוביות שכבר תורגמו נשארות כמו שהן.</p></div>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.43</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
         <section class="ai-run-summary" aria-label="בחירת מסלול לתרגום מלא">
-          <div><h4>תרגום מלא</h4><p id="aiRunRoute" class="small-note muted" aria-live="polite"></p></div>
-          <label class="toggle-card compact-toggle"><input type="checkbox" id="aiUseRanked" checked /><span>לפי סדר הגיבוי <small>כשכבוי: לפי המודל שנבחר ידנית.</small></span></label>
+          <div><h4 id="aiRunSummaryTitle">תרגום כתוביות</h4><p id="aiRunSummarySaved" class="small-note" hidden></p><p id="aiRunRoute" class="small-note muted" aria-live="polite"></p></div>
         </section>
-        <nav class="ai-workspace-nav" aria-label="מעבר מהיר לנושאים">
-          <button type="button" class="btn btn-xs btn-glass" data-ai-jump="aiFallbackSection">סדר וגיבוי</button>
-          <button type="button" class="btn btn-xs btn-glass" data-ai-jump="aiInstructionsSection">הקשר והעדפות</button>
-          <button type="button" class="btn btn-xs btn-glass" data-ai-jump="aiExtrasSection">השוואה ושחזור</button>
-        </nav>
-        <section id="aiRunChoice" class="ai-run-choice" aria-labelledby="aiRunChoiceTitle" hidden>
-          <h4 id="aiRunChoiceTitle" tabindex="-1">באיזה מסלול לתרגם?</h4>
-          <p id="aiRunChoiceText" class="small-note"></p>
+        <section id="aiRunConsent" class="ai-run-choice" aria-labelledby="aiRunConsentTitle" hidden>
+          <h4 id="aiRunConsentTitle" tabindex="-1">בחר ספקים להרצה הזאת</h4>
+          <p id="aiRunConsentIntro" class="small-note"></p>
+          <fieldset id="aiConsentProviders"><legend class="small-note">ספקי ענן לבחירה</legend><div id="aiConsentOptions"></div></fieldset>
+          <p id="aiConsentLocal" class="small-note" hidden></p>
+          <p id="aiConsentBlocked" class="small-note" hidden></p>
+          <details id="aiConsentDetails"><summary id="aiConsentDetailsTitle">פרטי המסלולים</summary><ul id="aiConsentUnavailable" class="fallback-list"></ul></details>
+          <details id="aiConsentManual" hidden><summary>השתמש הפעם במודל שבחרתי ידנית</summary>
+            <p id="aiRunChoiceText" class="small-note"></p>
+            <button type="button" id="btnAiUsePickerOnce" class="btn btn-sm btn-glass"></button>
+          </details>
+          <p id="aiConsentHint" class="small-note" role="status"></p>
           <div class="btn-row">
-            <button type="button" id="btnAiUsePickerOnce" class="btn btn-sm btn-primary"></button>
-            <button type="button" id="btnAiUseRankedOnce" class="btn btn-sm btn-glass">המשך לפי סדר הגיבוי</button>
-            <button type="button" id="btnAiDismissRunChoice" class="btn btn-sm btn-glass">ביטול</button>
+            <button type="button" id="btnAiConfirmProviders" class="btn btn-sm btn-primary" disabled>אשר והתחל</button>
+            <button type="button" id="btnAiConsentSettings" class="btn btn-sm btn-glass" hidden>פתח הגדרות ספק</button>
+            <button type="button" id="btnAiCancelConsent" class="btn btn-sm btn-glass">ביטול</button>
           </div>
         </section>
         <div id="aiProgressBox" class="progress-panel hidden">
@@ -604,8 +607,12 @@
           <details id="aiFallbackDetails" class="hidden"><summary class="small-note">מה נוסה ומה דולג</summary><ul id="aiFallbackList" class="fallback-list"></ul></details>
         </div>
         <p id="aiBatchNotice" class="small-note" role="status"></p>
-        <div id="aiStopActions" class="hidden" role="group" aria-label="פעולות אחרי עצירת תרגום"></div>
+        <details id="aiStopActions" class="ai-group hidden"><summary>אפשרויות נוספות אחרי עצירה</summary><div id="aiStopActionsBody" class="ai-group-body"></div></details>
         <p id="aiPanelNotice" class="small-note" role="status"></p>
+        <details class="ai-group ai-advanced" id="aiAdvanced"><summary>הגדרות מתקדמות</summary>
+          <div class="ai-group-body">
+          <label class="toggle-card compact-toggle"><input type="checkbox" id="aiUseRanked" checked /><span>לפי סדר הגיבוי <small>כשכבוי: לפי המודל שנבחר ידנית.</small></span></label>
+          <button type="button" id="btnAiRestartCopy" class="btn btn-sm btn-glass" hidden>תרגם מחדש בעותק נפרד</button>
         <section class="ai-engine-panel" aria-labelledby="aiEngineTitle">
           <div class="ai-section-head"><div><h4 id="aiEngineTitle">ספק, מודל ומפתח</h4><p class="small-note muted">לבדיקה, לשורה אחת ולתרגום מלא כשסדר הגיבוי כבוי.</p></div></div>
           <div class="ai-engine-grid">
@@ -710,7 +717,7 @@
           </label>
           <label class="toggle-card">
             <input type="checkbox" id="aiCheckCrossCloud" />
-            <span><strong>אפשר גיבוי אצל ספק ענן נוסף:</strong> רק באישור נפרד לפני כל הרצה. באישור, גם ההקשר, שם היצירה, המילון וההוראות עשויים להישלח לספקים שמופיעים בתוכנית.</span>
+            <span><strong>בבחירה ידנית, הצע גם ספקי גיבוי בענן:</strong> נדרש אישור לפני כל הרצה. במצב ״לפי סדר הגיבוי״ בוחרים ספקים ישירות בלחיצה על התחל או המשך.</span>
           </label>
           <label class="toggle-card">
             <input type="checkbox" id="aiCheckLocalLast" />
@@ -719,7 +726,7 @@
         </div>
         <section class="panel-section order-panel" aria-labelledby="aiOrderTitle">
           <h4 id="aiOrderTitle">סדר מודלים לתרגום מאנגלית לעברית</h4>
-          <p class="small-note muted">המודל הראשון ברשימה קובע את הספק הראשי. מודל בלי מפתח תקף או מכסה זמינה לא יעבוד בהכרח גם אם הוא מופיע בקטלוג. מעבר לספק ענן נוסף דורש אישור שלך בכל הרצה.</p>
+          <p class="small-note muted">התרגום מתחיל במסלול הראשון שזמין ושייך לספק שבחרת להרצה. אם הוא נכשל, עוברים לפי הסדר למסלול הבא שאישרת. זכאות ומכסה נבדקות אצל הספק.</p>
           <p class="small-note muted" id="aiOrderSelectionHelp">למודל אחד, לחץ על ״לראש״ בשורה שלו. לכמה מודלים, סמן אותם ולחץ על ״העבר לראש הרשימה״. הסדר היחסי ביניהם יישמר.</p>
           <div class="order-toolbar" id="aiOrderToolbar" tabindex="-1" role="group" aria-label="העברת מודלים מסומנים" aria-describedby="aiOrderSelectionHelp">
             <button type="button" id="btnAiOrderToTop" class="btn btn-xs btn-primary" disabled><span aria-hidden="true">⇡</span> העבר לראש הרשימה</button>
@@ -789,10 +796,8 @@
             <input type="checkbox" id="aiCheckNikud" />
             <span>אֶ <strong>ניקוד חלקי חכם:</strong> מוסיף ניקוד רק במילים דו-משמעיות (כמו סֵפֶר/סַפָּר, אַתְּ/אֶת)</span>
           </label>
-          <label class="toggle-card">
-            <input type="checkbox" id="aiCheckOnlyUntranslated" checked />
-            <span>⏭️ <strong>דלג על שורות שכבר מתורגמות לעברית</strong> (חוסך זמן וטוקנים)</span>
-          </label>
+          <!-- Keep compatibility with older saved settings; a normal run always protects finished lines. -->
+          <input type="checkbox" id="aiCheckOnlyUntranslated" checked hidden />
           <label class="toggle-card">
             <input type="checkbox" id="aiCheckAutoRtl" checked />
             <span>🔁 <strong>תיקון פיסוק בעברית</strong> (רווחים ותיקון שמרני של סימן סוף משפט שהופיע בהתחלה)</span>
@@ -848,11 +853,13 @@
             </div>
           </div>
         </details>
+          </div>
+        </details>
       </div>
       <div class="modal-footer ai-workspace-footer">
         <p id="aiRunFeedback" class="small-note" role="status" aria-live="polite"></p>
         <button type="button" id="btnAiCancelRun" class="btn btn-sm btn-danger hidden">עצור תרגום</button>
-        <button type="button" id="btnAiResumeRun" class="btn btn-sm btn-glass" title="דלג על שורות שכבר תורגמו, גם אם האפשרות הראשית לא מסומנת">המשך שורות חסרות</button>
+        <button type="button" id="btnAiResumeRun" class="btn btn-sm btn-primary" hidden>המשך שורות חסרות</button>
         <button type="button" id="btnAiStartRun" class="btn btn-sm btn-primary">התחל תרגום</button>
       </div>
     </div>
@@ -1064,7 +1071,7 @@
         <div class="panel-section">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <h4>💾 זיכרון מקומי קבוע ופרויקטים שמורים</h4>
-            <span id="storagePersistBadge" class="badge badge-ok">🔒 שמירה קבועה</span>
+            <span id="storagePersistBadge" class="badge badge-ok">💾 זיכרון מקומי</span>
           </div>
           <p class="muted small-note">כל שינוי נשמר מיידית במסד הנתונים המקומי (IndexedDB) ושורד כיבוי מחשב. דבר לא נמחק עד שתבחר למחוק פריט ספציפי.</p>
 
@@ -1166,6 +1173,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.42"></script>
+  <script type="module" src="./app.js?v=1.8.43"></script>
 </body>
 </html>

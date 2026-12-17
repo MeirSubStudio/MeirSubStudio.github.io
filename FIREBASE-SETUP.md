@@ -1,5 +1,7 @@
 # Meir SubStudio 1.8.34 | Firebase והרשאות ניהול
 
+> עדכון 1.8.43: לחבילה הזו לא מצורף קובץ החוקים הפרטי של הבעלים. אם כבר חיברת את הפרויקט ל־Firebase, שמור את ההגדרות והחוקים הפעילים כפי שהם. ההוראות לפרסום חוקים מיועדות לפרויקט חדש בלבד, ורק עם עותק פרטי של החוקים ובדיקת התאמה.
+
 ## עדכון מ־1.8.33
 
 1. פרוס את תוכן ה־ZIP ישירות לתיקיית הפריסה של GitHub Pages. אם מעדכנים רק את הקבצים שהשתנו: `index.html`, `styles.css`, `app.js`, `sw.js`, `firebase-ui.js`, `firebase-admin-ui.js`, `firebase-config.js`, `README.md`, `FIREBASE-SETUP.md`, `GOOGLE-DRIVE-SETUP.md`.
