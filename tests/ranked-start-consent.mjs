@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {AI_MODELS, DEFAULT_MODEL_ORDER} from '../translator-engine.js';
+import {catalogs, urls} from './fixtures.mjs';
+const {chromium,firefox} = await import(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
+const root = process.env.SUBSTUDIO_TEST_ROOT || fileURLToPath(new URL('../', import.meta.url));
+const proof = process.env.PROOF;
+if (proof) await fs.mkdir(proof,{recursive:true});
+const MIME={'.js':'text/javascript','.html':'text/html','.css':'text/css','.json':'application/json','.svg':'image/svg+xml'};
+const server=http.createServer(async(req,res)=>{
+ try {
+   const file=path.resolve(root,'.'+new URL(req.url,'http://local').pathname.replace(/^\/$/,'/index.html'));
+   if (!file.startsWith(path.resolve(root)+'/')) return res.writeHead(404).end();
+   const content=await fs.readFile(file);
+   res.writeHead(200,{'content-type':MIME[path.extname(file)]||'application/octet-stream'}).end(content);
+ }catch {res.writeHead(404).end();}
+});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+const origin=`http://127.0.0.1:${server.address().port}`;
+const useFirefox=process.env.BROWSER==='firefox';
+const browser=useFirefox?await firefox.launch({headless:true}):await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/google-chrome-stable',headless:true,args:['--no-sandbox','--disable-background-networking']});
+const catalog=catalogs(AI_MODELS), pref='meir_substudio_settings_free_v1';
+const mockGemini='AQ.exampleOnlyFixtureNoRealAccountKey123';
+const classic = 'openai-fast';
+const [mistral,deepseek]=AI_MODELS.ovh;
+const ms=AI_MODELS.modelscope[0];
+const gem=AI_MODELS.gemini[0], groq=AI_MODELS.groq[0];
+const ranked=(...rows)=>rows.map(([provider,model])=>({provider,model}));
+const originalState={provider:'classic', autoFallback:true, rankedMode:true, orderVersion:2,
+  modelOrder:ranked(['classic',classic],['gemini',gem],['pollinations',AI_MODELS.pollinations[0]],['ovh',mistral],['modelscope',ms],['ovh',deepseek],['groq',groq])};
+const mock429={status:429,json:{error:{message:'rate limit'}},headers:{'Retry-After':'3600'}};
+const mock404={status:404,json:{error:{message:'model not found'}}};
+const mock401={status:401,json:{error:{message:'API key expired'}}};
+const H='איפה הרכבת הבאה?';
+const existing='שורה שכבר נשמרה ולא תישלח שוב.';
+const time=(seconds)=>`00:${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')},000`;
+const subtitle=({n=6,partial=true}={})=>Array.from({length:n},(_,i)=>`${i+1}\n${time(i*2)} --> ${time(i*2+1)}\n${i===0&&partial?existing:`Where is the next train? [synthetic-${i}]`}\n`).join('\n');
+async function scenario(name, opts, test) {
+ const context=await browser.newContext({viewport:opts.mobile?{width:390,height:844}:{width:1440,height:930},isMobile:!useFirefox&&!!opts.mobile,hasTouch:!!opts.mobile,serviceWorkers:'block'});
+ const calls=[], dialogs=[], errs=[], external=[];
+ if(opts.settings)await context.addInitScript(({pref,settings})=>{if(!localStorage.getItem(pref))localStorage.setItem(pref,JSON.stringify(settings));},{pref,settings:opts.settings});
+ await context.route('**/*', async route=>{
+  const req=route.request(), u=new URL(req.url());
+  if(u.origin===origin)return route.continue();
+  external.push([req.method(),u.hostname,u.pathname]);
+  const headers={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-expose-headers':'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'};
+  if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
+  const url=u.origin+u.pathname;
+  if (Object.hasOwn(catalog,url)) return route.fulfill({json:catalog[url],headers});
+  const gemini=u.hostname==='generativelanguage.googleapis.com'&&u.pathname.endsWith(':generateContent');
+  if (req.method()!=='POST'||(![urls.ovhChat,urls.modelScopeChat,urls.pollChat,urls.classicChat].includes(url)&&!gemini))return route.abort();
+  const body=req.postDataJSON();
+  const payload=JSON.parse(gemini?body.contents[0].parts[0].text:body.messages[1].content);
+  const model=gemini?u.pathname.split('/').at(-1).split(':')[0]:body.model;
+  const rows=payload.translate_these_lines;
+  calls.push({model,host:u.hostname,rows,payload});
+  const resp=opts.reply?.(calls.at(-1),calls);
+  const result=JSON.stringify(rows.map(({i})=>({i,he:H})));
+  return route.fulfill({status:resp?.status||200,json:resp?.json||(gemini?{candidates:[{content:{parts:[{text:result}]},finishReason:'STOP'}]}:{choices:[{message:{content:result}}]}),headers:{...headers,...resp?.headers}});
+ });
+ const page=await context.newPage();
+ page.setDefaultTimeout(8000);
+ page.on('pageerror',err=>errs.push(String(err)));
+ page.on('dialog',d=>{dialogs.push(d.message());void (opts.acceptDialogs && !(opts.cancelFirst && dialogs.length===1)?d.accept():d.dismiss());});
+ const by=id=>page.locator('#'+id), click=id=>by(id).click(), check=p=>by('aiConsentOptions').locator(`input[value="${p}"]`).check();
+ const open=async()=>{await click('btnOpenAiModal');};
+ const primary=()=>page.locator('#aiTranslateModal :is(#btnAiStartRun,#btnAiResumeRun):visible');
+ const snapshot=()=>page.evaluate(async()=>await (await import('/storage-db.js')).loadActiveSession());
+ const archives=()=>page.evaluate(async()=>await (await import('/storage-db.js')).listProjectArchives());
+ const shot=async(k)=>{if(proof)await page.screenshot({path:path.join(proof,`SubStudio-${k}.png`)});};
+ const outcome=async(text)=>page.waitForFunction(t=>document.querySelector('#aiProgressLog').textContent.includes(t)&&document.querySelector('#btnAiCancelRun').classList.contains('hidden'),text,{timeout:45000});
+ const load=async()=>{
+  await page.goto(origin);
+  await page.waitForFunction(()=>document.querySelector('#btnOpenAiModal').onclick);
+  if(opts.gemini) await page.evaluate(k=>import('/translator-engine.js?v=1.8.43').then(m=>m.setTabAiCredential('gemini',k,{confirmFree:true})),mockGemini);
+  await by('fileInputSubs').setInputFiles({name:'Synthetic.srt',mimeType:'text/plain',buffer:Buffer.from(subtitle(opts))});
+  await page.waitForFunction(n=>+document.querySelector('#cueCountBadge').textContent===n,opts.n??6);
+  for (let i=0;i<40;i++) {
+   if ((await snapshot())?.cues?.length===(opts.n??6)) break;
+   await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  assert.equal((await snapshot())?.cues?.length,opts.n??6);
+  await open();
+ };
+ try {
+  await load();
+  await test({page,context,by,click,open,primary,check,calls,dialogs,shot,outcome,snapshot,archives,external});
+  assert.deepEqual(errs,[]); console.log('PASS',name,calls.map(c=>`${c.model}:${c.rows.length}`).join(', '));
+ }finally{await context.close();}
+}
+try {
+ if(process.env.SUBSTUDIO_BASELINE==='1') {
+  await scenario('public 1.8.42 zero-start, saved Classic rank, no cloud opt-in',{settings:originalState,n:498,partial:false},async({by,click,calls,dialogs,shot})=>{
+   await click('btnAiStartRun');
+   assert.equal(await by('aiProgressLabel').innerText(),'התרגום לא התחיל');
+   assert.match(await by('aiProgressLog').innerText(),/498/);
+   assert.match(await by('aiFallbackList').innerText(),/Pollinations Classic.*HTTP 400/);
+   assert.match(await by('aiFallbackList').innerText(),/OVHcloud.*נדרש אישור שיתוף בענן/);
+   assert.equal(await by('aiRunChoice').isVisible(),false);
+   assert.equal(await by('aiRunConsent').count(),0);
+   assert.deepEqual(calls,[]); assert.deepEqual(dialogs,[]);
+   await shot('1.8.42-reproduced');
+  });
+ } else {
+  await scenario('fresh desktop, default order unchanged; no selection/cancel means no disclosure',{partial:false},async({by,click,primary,check,calls,dialogs,outcome,shot})=>{
+   assert.equal(await primary().getAttribute('id'),'btnAiStartRun');
+   assert.equal(await by('aiAdvanced').evaluate(e=>e.open),false);
+   await shot('fresh-desktop');
+   await primary().click();
+   assert.equal(await by('btnAiConfirmProviders').isDisabled(),true);
+   assert.equal(await by('aiConsentOptions').locator('input:checked').count(),0);
+   await click('btnAiCancelConsent');
+   assert.equal(await by('aiRunConsent').isVisible(),false); assert.deepEqual(calls,[]);
+   await primary().click(); await check('ovh'); await click('btnAiConfirmProviders');
+   await outcome('תורגמו 6 שורות');
+   assert.deepEqual(calls.map(c=>c.model),[DEFAULT_MODEL_ORDER[0].model]); assert.deepEqual(dialogs,[]);
+  });
+  await scenario('screenshot state with blocked Classic and missing keys, recovered in-place',{settings:originalState,n:498,partial:false,mobile:true},async({by,click,primary,check,calls,dialogs,shot})=>{
+   await primary().click();
+   assert.deepEqual(await by('aiConsentOptions').locator('input').evaluateAll(els=>els.map(x=>x.value)),['ovh']);
+   assert.equal(await by('btnAiConfirmProviders').isDisabled(),true);
+   await shot('blocked-classic-mobile');
+   await by('aiConsentDetails').locator('summary').click();
+   assert.match(await by('aiConsentUnavailable').innerText(),/Pollinations Classic.*לא זמין/);
+   assert.match(await by('aiConsentUnavailable').innerText(),/Google Gemini.*חסר מפתח/);
+   assert.match(await by('aiConsentUnavailable').innerText(),/OVHcloud.*נדרש אישור/);
+   await by('aiConsentDetails').locator('summary').click();
+   await check('ovh'); await click('btnAiConfirmProviders');
+   await by('btnAiCancelRun').waitFor();
+   await click('btnAiCancelRun');
+   assert.deepEqual(dialogs,[]); assert(calls.every(c=>c.host===new URL(urls.ovhChat).host));
+  });
+  await scenario('configuration drift requires review, and a paid OpenRouter model is never offered',{
+   settings:{...originalState,modelOrder:ranked(['classic',classic],['ovh',mistral],['openrouter','example/premium-model']),openrouterKey:'sk-or-v1-synthetic_key_0000000000000000'},
+  },async({page,by,click,primary,check,calls})=>{
+   await primary().click();
+   assert.deepEqual(await by('aiConsentOptions').locator('input').evaluateAll(els=>els.map(x=>x.value)),['ovh']);
+   await check('ovh');
+   await page.evaluate(async (model) => (await import('/translator-engine.js?v=1.8.43')).saveAiSettings({modelOrder:[{provider:'ovh',model}]}),deepseek);
+   await click('btnAiConfirmProviders');
+   assert.match(await by('aiBatchNotice').textContent(),/המסלולים השתנו.*לא נשלחו כתוביות/);
+   assert.deepEqual(calls,[]);
+   await primary().click(); await check('ovh'); await page.keyboard.press('Escape');
+   assert.equal(await by('aiRunConsent').isVisible(),false);
+   assert.deepEqual(calls,[]);
+  });
+  await scenario('all routes unavailable, no false progress, no attempts',{settings:{...originalState,modelOrder:ranked(['classic',classic],['gemini',gem],['groq',groq])}},async({by,primary,calls,shot})=>{
+   await primary().click();
+   assert.equal(await by('btnAiConfirmProviders').isVisible(),false);
+   assert.equal(await by('aiProgressLabel').textContent(),'התרגום לא התחיל');
+   assert.match(await by('aiRunConsentIntro').innerText(),/לא נשלחו כתוביות/);
+   assert.equal(await by('aiFallbackDetails').evaluate(e=>e.open),false);
+   assert.deepEqual(calls,[]); await shot('nothing-runnable-desktop');
+  });
+  await scenario('same-provider model failure switches automatically without opt-in to anyone else',{
+   settings:{...originalState,modelOrder:ranked(['classic',classic],['ovh',mistral],['ovh',deepseek],['modelscope',ms]),modelscopeKey:'dummy-fixture-only'},
+   reply:c=>c.model===mistral?mock404:null,
+  },async({by,click,primary,check,calls,dialogs,outcome,snapshot,shot})=>{
+   assert.equal(await primary().getAttribute('id'),'btnAiResumeRun');
+   await primary().click(); await check('ovh'); await shot('partial-desktop-approved'); await click('btnAiConfirmProviders');
+   await outcome('תורגמו 5 שורות');
+   assert.deepEqual(calls.map(c=>c.model),[mistral,deepseek]);
+   assert(calls.every(c=>c.rows.length===5)); assert.deepEqual(dialogs,[]);
+   assert.equal((await snapshot()).cues[0].text,existing);
+  });
+  await scenario('approved cross-provider fallback on provider quota; no completed rows even as context',{
+   n:24, mobile:true, settings:{...originalState,modelOrder:ranked(['classic',classic],['gemini',gem],['ovh',mistral],['ovh',deepseek],['modelscope',ms]),modelscopeKey:'fixture-key-only'}, gemini:true,
+   reply:(c,calls)=>c.model===gem&&calls.filter(x=>x.model===gem).length>1?mock429:c.model===mistral?mock429:null,
+  },async({page,by,click,open,primary,check,calls,dialogs,outcome,snapshot,shot})=>{
+   await shot('partial-mobile-normal');
+   await by('aiAdvanced').locator(':scope > summary').click();
+   await by('aiInstructionsSection').locator(':scope > summary').click();
+   await by('aiBatchSize').selectOption('20');
+   await by('aiAdvanced').locator(':scope > summary').click();
+   await primary().click();
+   for(const provider of ['gemini','ovh','modelscope'])await check(provider);
+   const before=await page.evaluate(pref=>JSON.parse(localStorage.getItem(pref)),pref);
+   await click('btnAiConfirmProviders'); await outcome('תורגמו 23 שורות');
+   assert.deepEqual(calls.map(c=>[c.model,c.rows.length]),[[gem,20],[gem,3],[mistral,3],[ms,3]]);
+   assert.deepEqual(dialogs,[]);
+   const completedIds=new Set(calls[0].rows.map(x=>x.en));
+   assert(calls.slice(1).every(c=>c.rows.every(x=>!completedIds.has(x.en))));
+   // Pending neighbours may be contextual; completed rows may not be.
+   for(const c of calls.slice(1)){
+    const body=JSON.stringify(c.payload);
+    assert(!body.includes(existing)); assert(!body.includes(H));
+    for(const id of completedIds) assert(!body.includes(id));
+   }
+   assert.equal((await snapshot()).cues.filter(c=>c.text===H).length,23);
+   assert.deepEqual(await page.evaluate(pref=>JSON.parse(localStorage.getItem(pref)),pref),before);
+   await page.reload();
+   await page.waitForFunction(()=>document.querySelector('#cueCountBadge').textContent==='24');
+   await open(); await primary().click();
+   assert.match(await by('aiBatchNotice').innerText(),/אין שורות מתאימות/);
+   assert.equal(calls.length,4);
+  });
+  await scenario('runtime expired key and unapproved later provider',{
+   settings:{...originalState,modelOrder:ranked(['gemini',gem],['ovh',mistral],['modelscope',ms]),modelscopeKey:'dummy-fixture-only'},gemini:true,
+   reply:c=>c.model===gem?mock401:null,
+  },async({by,primary,check,click,calls,dialogs,outcome})=>{
+   await primary().click();await check('gemini');await click('btnAiConfirmProviders');
+   await outcome('HTTP 401');
+   assert.deepEqual(calls.map(c=>c.model),[gem]);
+   assert.match(await by('aiProgressLog').innerText(),/לא נשאר מסלול מאושר/);
+   assert.equal(await by('aiFallbackDetails').evaluate(e=>e.open),false);
+   assert.equal(await by('aiStopActions').evaluate(e=>e.open),false);
+   await primary().click();
+   assert.equal(await by('aiConsentOptions').locator('input:checked').count(),0);
+   await check('ovh');await click('btnAiConfirmProviders');
+   await outcome('תורגמו 5 שורות');
+   assert.deepEqual(calls.map(c=>c.model),[gem,mistral]); assert.deepEqual(dialogs,[]);
+  });
+  await scenario('safe restart separate archive with cancel and no duplicate prompts for ranked path',{
+   settings:{provider:'ovh',modelOrder:ranked(['ovh',mistral])},acceptDialogs:true,cancelFirst:true,
+  },async({by,click,snapshot,archives,outcome,calls,dialogs})=>{
+   const before=await snapshot();
+   await by('aiAdvanced').locator('summary').first().click();
+   await click('btnAiRestartCopy');
+   await by('aiBatchNotice').getByText(/לא בוצע שינוי/).waitFor();
+   assert.deepEqual(calls,[]); assert.deepEqual((await snapshot()).cues,before.cues); assert.deepEqual(await archives(),[]);
+   await click('btnAiRestartCopy'); await outcome('תורגמו 5 שורות');
+   const after=await snapshot();
+   assert.notEqual(after.projectId,before.projectId);
+   assert.deepEqual((await archives())[0].snapshot.cues,before.cues);
+   assert.deepEqual(calls.map(c=>c.model),[mistral]);
+   assert(dialogs[0].includes('בעותק נפרד'));
+  });
+ }
+}finally {await browser.close();server.close();}

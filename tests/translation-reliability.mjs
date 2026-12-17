@@ -49,28 +49,36 @@ async function scenario(name, settings, act, result, shot=false){
  await click('btnOpenAiModal');
  if(name==='stop-checkpoint') await p.locator('#aiBatchSize').evaluate(el=>{el.value='20';el.dispatchEvent(new Event('change'));});
  await click('btnAiResumeRun');
+ if(name==='denied') {
+  assert(await p.locator('#btnAiConfirmProviders').isDisabled());
+ } else if(settings.rankedMode!==false) {
+  const provider = name==='auth'?'modelscope':'ovh';
+  await p.locator(`#aiConsentOptions input[value="${provider}"]`).check();
+  await click('btnAiConfirmProviders');
+ }
  if(name==='stop-checkpoint') {
   await p.waitForFunction(()=>document.querySelector('#aiProgressLog').textContent.includes('השהיה בין בקשות'));
   await click('btnAiCancelRun');
  }
  const log=()=>p.locator('#aiProgressLog').innerText();
  const wait=()=>p.waitForFunction(()=>!document.querySelector('#btnAiResumeRun').disabled&&document.querySelector('#aiProgressLog').textContent.length>0,null,{timeout:60000});
- await wait();
- if(shot&&out){await p.locator('#aiProgressBox').scrollIntoViewIfNeeded(); if(name==='classic-fallback')await p.locator('#aiFallbackDetails').evaluate(el=>{el.open=true;}); await p.screenshot({path:path.join(out,`SubStudio-${name}.png`)});}
+ if(name!=='denied') await wait();
+ if(shot&&out){if(name!=='denied')await p.locator('#aiProgressBox').scrollIntoViewIfNeeded(); if(name==='classic-fallback')await p.locator('#aiFallbackDetails').evaluate(el=>{el.open=true;}); await p.screenshot({path:path.join(out,`SubStudio-${name}.png`)});}
  await result({p,c,calls,dialogs,click,wait,log});
  assert.deepEqual(errors,[]); console.log('PASS',name,calls.map(c=>c.model).join(', '));
  }finally{await c.close();}
 }
 try{const tested=[
  ()=>scenario('classic-fallback',{provider:'classic',crossCloudV182:true, modelOrder:order(C,M)},({provider})=>provider===klass?{status:400,json:bad}:null,async({p,calls,dialogs,log})=>{
-  assert.deepEqual(calls.map(x=>x.model),[M]);assert(calls.every(x=>x.rows.length===5));assert.match(await log(),/תורגמו 5 שורות/);assert.equal(await p.locator('#aiStopActions').isVisible(),false);assert(dialogs.some(x=>x.includes('OVHcloud')));
+  assert.deepEqual(calls.map(x=>x.model),[M]);assert(calls.every(x=>x.rows.length===5));assert.match(await log(),/תורגמו 5 שורות/);assert.equal(await p.locator('#aiStopActions').isVisible(),false);assert.deepEqual(dialogs,[]);
   await p.reload();await p.waitForFunction(()=>+document.querySelector('#cueCountBadge').textContent===6);assert.deepEqual(await p.evaluate(async()=>(await (await import('/storage-db.js')).loadActiveSession()).cues.map(c=>c.text)),['מירה הגיעה.',...Array(5).fill('מירה חיכתה לרכבת.')]);
  },true),
- ()=>scenario('denied',{provider:'classic',crossCloudV182:true, modelOrder:order(C,M)},()=>({status:400,json:bad}),async({p,calls,log})=>{
-  assert.deepEqual(calls,[]); assert.match(await p.locator('#aiBatchNotice').innerText(),/HTTP 400.*לא נשלחו כתוביות/);
-  const resume=p.locator('[data-stop-action=resume]'); assert.match(await resume.innerText(),new RegExp(`המשך 5.*${M}`));
-  assert.match(await p.locator('#aiFallbackDetails').innerText(),/לא נוסה.*Pollinations Classic/);
-  await p.getByRole('button',{name:'פתח בחירת ספק ומודל'}).click();
+ ()=>scenario('denied',{provider:'classic',crossCloudV182:true, modelOrder:order(C,M)},()=>({status:400,json:bad}),async({p,calls,click})=>{
+  assert.deepEqual(calls,[]);
+  assert.match(await p.locator('#aiConsentUnavailable').textContent(),/Pollinations Classic.*HTTP 400/);
+  assert.match(await p.locator('#aiConsentUnavailable').textContent(),/OVHcloud.*נדרש אישור/);
+  assert.equal(await p.locator('#aiConsentOptions input:checked').count(),0);
+  await click('btnAiConsentSettings');
   assert.equal(await p.locator('#aiProviderQuick').evaluate(e=>e===document.activeElement),true);
   assert.match(await p.locator('#aiManualModeHint').innerText(),/כבה למעלה/);
   assert.match(await p.locator('#aiOrderList > li').first().textContent(),/Pollinations Classic/);
@@ -78,6 +86,7 @@ try{const tested=[
  ()=>scenario('manual-classic',{provider:'classic',rankedMode:false,modelOrder:order(C,M)},()=>({status:400,json:bad}),async({p,calls,wait,click})=>{
   assert.equal(calls.length,0);
   assert.match(await p.locator('#aiBatchNotice').innerText(),/HTTP 400.*לא נשלחו כתוביות/);
+  await p.locator('#aiAdvanced > summary').click();
   await p.locator('#btnQuickAiTest').click();
   await p.waitForFunction(()=>document.querySelector('#aiQuickResult').dataset.state==='failed');
   assert.deepEqual(calls.map(x=>x.model),[C,'openai']);
@@ -89,18 +98,19 @@ try{const tested=[
   assert.match(await p.locator('#aiQuickResult').innerText(),/הכינוי הרשמי/);
  }),
  ()=>scenario('quota',{provider:'ovh', modelOrder:order(M,D)},()=>({status:429,json:{error:{message:'rate limit'}},headers:{'Retry-After':'3600'}}),async({p,calls,log})=>{
-  assert.deepEqual(calls.map(x=>x.model),[M]);assert.match(await log(),/HTTP 429/);assert.match(await p.locator('#aiQuotaInfo').innerText(),/Retry-After/);
+  assert.deepEqual(calls.map(x=>x.model),[M]);assert.match(await log(),/HTTP 429/);assert.match(await p.locator('#aiQuotaInfo').textContent(),/Retry-After/);
  },true),
  ()=>scenario('annual-quota',{provider:'ovh', modelOrder:order(M,D)},()=>({status:429,json:{error:{message:'rate limit'}},headers:{'Retry-After':'1235755','RateLimit-Limit':'1','RateLimit-Remaining':'0','RateLimit-Reset':'1235755'}}),async({p,calls,log})=>{
   assert.deepEqual(calls.map(x=>x.model),[M]);
   assert.match(await log(),/מכסת המודל האנונימית נוצלה.*HTTP 429.*לכל המוקדם.*לא תחכה ברקע/);
   assert.equal(await p.locator('[data-stop-action=resume]').count(),0);
  },true),
- ()=>scenario('pinned',{provider:'classic',modelOrder:order(C,D,Q)},({provider,model})=>provider===klass?{status:400,json:bad}:model===D?{status:404,json:{error:{message:'model not found'}}}:null,async({p,calls,wait,log})=>{
-  const resume=p.locator('[data-stop-action=resume]');assert.match(await resume.innerText(),new RegExp(D)); await resume.click();await p.waitForFunction(()=>document.querySelector('#aiProgressLog').textContent.includes('רק המודל שבחרת')); await wait();assert.deepEqual(calls.map(x=>x.model),[D]);assert.match(await resume.innerText(),new RegExp(Q));
-  const before=await p.evaluate(async()=>(await (await import('/storage-db.js')).loadActiveSession()).cues);
-  await p.locator('[data-stop-action=restart]').click();await p.waitForFunction(()=>document.querySelector('#aiProgressLog').textContent.includes('תורגמו') && !document.querySelector('#btnAiResumeRun').disabled);await wait();assert.deepEqual(calls.map(x=>x.model),[D,Q]);assert.equal(calls.at(-1).rows.length,5);assert(!JSON.stringify(calls.at(-1).payload.reference_dialogue).includes('מירה הגיעה'));
-  const archived=await p.evaluate(async()=>(await (await import('/storage-db.js')).listProjectArchives()).map(x=>x.snapshot.cues));assert.deepEqual(archived.at(0),before);
+ ()=>scenario('pinned',{provider:'ovh',autoFallback:false,modelOrder:order(D,Q)},({model})=>model===D?{status:404,json:{error:{message:'model not found'}}}:null,async({p,calls,wait,log})=>{
+  const resume=p.locator('[data-stop-action=resume]');assert.match(await resume.textContent(),new RegExp(Q));
+  await p.locator('#aiStopActions > summary').click(); await resume.click();
+  await p.waitForFunction(()=>document.querySelector('#aiProgressLog').textContent.includes('תורגמו') && !document.querySelector('#btnAiResumeRun').disabled);
+  await wait(); assert.deepEqual(calls.map(x=>x.model),[D,Q]);assert.equal(calls.at(-1).rows.length,5);
+  assert(!JSON.stringify(calls.at(-1).payload.reference_dialogue).includes('מירה הגיעה'));
  }),
  ()=>scenario('stock',{provider:'ovh'},()=>null,async({p,calls,dialogs,log})=>{assert.deepEqual(calls.map(x=>x.model),[M]);assert.match(await log(),/תורגמו 5 שורות/);assert.equal(dialogs.length,0);}),
  ()=>scenario('stop-checkpoint',{provider:'ovh',modelOrder:order(M)},()=>null,async({p,calls,log})=>{
@@ -112,7 +122,7 @@ try{const tested=[
  }),
  ()=>scenario('billing-no-timer',{provider:'ovh',modelOrder:order(M)},()=>({status:402,json:{error:{message:'payment required'}}}),async({p,calls,log})=>{
   assert.equal(calls.length,1);assert.match(await log(),/לא הופעל מסלול בתשלום/);
-  assert.match(await p.locator('#aiQuotaInfo').innerText(),/לא ידוע/);assert.doesNotMatch(await p.locator('#aiQuotaInfo').innerText(),/\d:\d/);
+  assert.match(await p.locator('#aiQuotaInfo').textContent(),/לא ידוע/);assert.doesNotMatch(await p.locator('#aiQuotaInfo').textContent(),/\d:\d/);
  }),
  ()=>scenario('network',{provider:'ovh', modelOrder:order(M)},()=> 'abort',async({calls,log})=>{assert.equal(calls.length,1);assert.match(await log(),/הדפדפן לא הצליח להתחבר.*VPN/);}),
  ()=>scenario('auth',{provider:'modelscope',modelscopeKey:'fixture-key', modelOrder:order('Qwen/Qwen3.8-27B')},()=>({status:403,json:{error:{message:'Forbidden'}}}),async({calls,log})=>{assert.equal(calls.length,1);assert.match(await log(),/403.*ModelScope.*Access Token/);}),
