@@ -41,6 +41,8 @@ reply = () => Response.json({error:{code:'context_length_exceeded',message:'priv
 await assert.rejects(batch(ovh(3)),e => e.kind==='batch_size' && !e.message.includes('private input'));
 reply = () => success({choices:[{finish_reason:'content_filter',message:{content:''}}]});
 await assert.rejects(batch(ovh(4)), e => e.kind==='content_blocked');
+reply = () => success({choices:[{finish_reason:'stop',message:{refusal:'Private provider response',content:'[{"i":0,"he":"זה לא תרגום."}]'}}]});
+await assert.rejects(batch(ovh(4)), e => e.kind==='content_blocked' && !e.message.includes('Private provider response'));
 reply = () => success({choices:[{finish_reason:'stop',message:{content:'<think>[not output]</think>\n```json\n[{"i":0,"he":"הקוד הוא ```ABC``` ."}]\n```'}}]});
 const code = await batch(ovh(5),[{i:0,en:'The code is ABC.'}]);
 assert.match(code[0].he,/```ABC```/);

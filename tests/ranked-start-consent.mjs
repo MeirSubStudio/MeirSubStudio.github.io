@@ -75,7 +75,7 @@ async function scenario(name, opts, test) {
  const load=async()=>{
   await page.goto(origin);
   await page.waitForFunction(()=>document.querySelector('#btnOpenAiModal').onclick);
-  if(opts.gemini) await page.evaluate(k=>import('/translator-engine.js?v=1.8.43').then(m=>m.setTabAiCredential('gemini',k,{confirmFree:true})),mockGemini);
+  if(opts.gemini) await page.evaluate(k=>import('/translator-engine.js?v=1.8.44').then(m=>m.setTabAiCredential('gemini',k,{confirmFree:true})),mockGemini);
   await by('fileInputSubs').setInputFiles({name:'Synthetic.srt',mimeType:'text/plain',buffer:Buffer.from(subtitle(opts))});
   await page.waitForFunction(n=>+document.querySelector('#cueCountBadge').textContent===n,opts.n??6);
   for (let i=0;i<40;i++) {
@@ -139,7 +139,7 @@ try {
    await primary().click();
    assert.deepEqual(await by('aiConsentOptions').locator('input').evaluateAll(els=>els.map(x=>x.value)),['ovh']);
    await check('ovh');
-   await page.evaluate(async (model) => (await import('/translator-engine.js?v=1.8.43')).saveAiSettings({modelOrder:[{provider:'ovh',model}]}),deepseek);
+   await page.evaluate(async (model) => (await import('/translator-engine.js?v=1.8.44')).saveAiSettings({modelOrder:[{provider:'ovh',model}]}),deepseek);
    await click('btnAiConfirmProviders');
    assert.match(await by('aiBatchNotice').textContent(),/המסלולים השתנו.*לא נשלחו כתוביות/);
    assert.deepEqual(calls,[]);
@@ -212,6 +212,65 @@ try {
    await check('ovh');await click('btnAiConfirmProviders');
    await outcome('תורגמו 5 שורות');
    assert.deepEqual(calls.map(c=>c.model),[gem,mistral]); assert.deepEqual(dialogs,[]);
+  });
+  const both = { ...originalState, modelOrder:ranked(['classic',classic],['modelscope',ms],['gemini',gem],['ovh',mistral],['ovh',deepseek]), modelscopeKey:'fixture-key-only' };
+  await scenario('454 pending; recommended and saved order are different, visible, never persist, and need approval',{
+   n:455,settings:both,gemini:true,
+  },async({page,by,primary,check,click,calls,shot,outcome})=>{
+   const before=await page.evaluate(key=>localStorage.getItem(key),pref);
+   await primary().click();
+   assert.match(await by('aiConsentCount').innerText(),/454/);
+   assert.match(await by('aiConsentModelList').locator('li').first().innerText(),/gemini-3.5-flash-lite/);
+   assert.match(await by('aiConsentModelList').innerText(),/לא נמדד/);
+   assert.match(await by('aiConsentOrderNote').innerText(),/אין דירוג איכות מאומת/);
+   assert.equal(await by('aiConsentOptions').locator('input:checked').count(),0);
+   assert.equal(calls.length,0);
+   await check('gemini');await check('modelscope');await check('ovh');
+   assert.match(await by('aiConsentNext').innerText(),/gemini-3.5-flash-lite/);
+   await shot('recommended-desktop');
+   await by('aiConsentOrder').locator('input[value=saved]').check();
+   assert.match(await by('aiConsentNext').innerText(),/Qwen3.8-27B/);
+   await shot('saved-desktop');
+   assert.deepEqual(calls,[]);
+   await click('btnAiConfirmProviders');await outcome('תורגמו 454 שורות');
+   assert(calls.length>=1&&calls.every(c=>c.model===ms));
+   assert.equal(await page.evaluate(key=>localStorage.getItem(key),pref),before);
+  });
+  await scenario('mobile order and sticky confirmation match the request at 390 and 320 px',{
+   n:5,mobile:true,settings:both,gemini:true,
+  },async({page,by,primary,check,click,calls,shot,outcome})=>{
+   await primary().click(); await check('gemini');await check('modelscope');
+   assert.match(await by('aiConsentNext').innerText(),/gemini-3.5-flash-lite/);
+   await by('aiWorkspaceBody').evaluate(e=>e.scrollTop=0);
+   await shot('recommended-mobile');
+   for (const width of [390,320]) {
+    await page.setViewportSize({width,height:720});
+    assert(await by('btnAiConfirmProviders').evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth;}));
+    assert(await by('aiWorkspaceBody').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+   }
+   await click('btnAiConfirmProviders');await outcome('תורגמו 4 שורות');
+   assert.deepEqual(calls.map(c=>c.model),[gem]);
+  });
+  await scenario('fallback disabled keeps exactly the primary despite a higher trial suggestion',{
+   n:3,settings:{...both,modelOrder:ranked(['modelscope',ms],['gemini',gem]),autoFallback:false},gemini:true,
+  },async({by,primary,check,click,calls,outcome})=>{
+   await primary().click();
+   assert.equal(await by('aiConsentOrder').isVisible(),false);
+   assert.deepEqual(await by('aiConsentOptions').locator('input').evaluateAll(e=>e.map(x=>x.value)),['modelscope']);
+   await check('modelscope');await click('btnAiConfirmProviders');await outcome('תורגמו 2 שורות');
+   assert.deepEqual(calls.map(c=>c.model),[ms]);
+  });
+  await scenario('malformed split stays on preferred model for nested groups, then fallback sees only unfinished source',{
+   n:5,settings:{...both,modelOrder:ranked(['gemini',gem],['modelscope',ms])},gemini:true,
+   reply:c=>c.model===gem&&c.rows.length>1?{json:{candidates:[{content:{parts:[{text:'[invalid output]'}]},finishReason:'STOP'}]}}:c.model===gem&&c.rows[0].en.includes('synthetic-4')?mock429:null,
+  },async({by,primary,check,click,calls,outcome,snapshot})=>{
+   await primary().click();await check('gemini');await check('modelscope');
+   await click('btnAiConfirmProviders');await outcome('תורגמו 4 שורות');
+   assert.deepEqual(calls.map(c=>[c.model,c.rows.length]),[[gem,4],[gem,2],[gem,1],[gem,1],[gem,2],[gem,1],[gem,1],[ms,1]]);
+   assert.equal(calls.at(-1).rows[0].i,3);
+   const backupBody=JSON.stringify(calls.at(-1).payload);
+   for(const t of [existing,H,'synthetic-1','synthetic-2','synthetic-3']) assert(!backupBody.includes(t),`${t} leaked to backup`);
+   assert.deepEqual((await snapshot()).cues.map(c=>c.text),[existing,H,H,H,H]);
   });
   await scenario('safe restart separate archive with cancel and no duplicate prompts for ranked path',{
    settings:{provider:'ovh',modelOrder:ranked(['ovh',mistral])},acceptDialogs:true,cancelFirst:true,

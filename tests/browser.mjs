@@ -1250,7 +1250,7 @@ async function extras() {
     );
     assert(
       (await pp.evaluate(() => caches.keys())).some((k) =>
-        k.endsWith(':v1.8.43'),
+        k.endsWith(':v1.8.44'),
       ),
     );
     await cc.unrouteAll();
@@ -1262,7 +1262,7 @@ async function extras() {
         typeof document.querySelector('#btnOpenAiModal').onclick === 'function',
     );
     await click(pp, 'btnOpenAiModal');
-    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.43/);
+    assert.match(await pp.locator('.ai-free-pill').innerText(), /1\.8\.44/);
     console.log(
       'PASS ordinary transparent padding miss, Escape close, installed service worker and offline reload',
     );
@@ -4555,7 +4555,7 @@ async function directProviders() {
     await shots(p,'SubStudio-1.8.38-GroqCloud-single-key-simulated');
     const beforeRun = calls.length;
     assert.equal(await p.evaluate(()=>/"(?:gemini|groq)Keys?"/.test(localStorage.getItem('meir_substudio_settings_free_v1'))),false);
-    await p.evaluate(async()=>{const m=await import('/translator-engine.js?v=1.8.43');
+    await p.evaluate(async()=>{const m=await import('/translator-engine.js?v=1.8.44');
       m.saveAiSettings({provider:'gemini',rankedMode:true,autoFallback:true,crossCloudV182:false,modelOrder:[
         {provider:'gemini',model:m.AI_MODELS.gemini[0]},{provider:'gemini',model:m.AI_MODELS.gemini[1]},{provider:'groq',model:m.AI_MODELS.groq[0]}]});
       document.querySelector('#aiGlossaryInput').value='Maya = מאיה\nNoam = נועם\nBlue Gate = השער הכחול\nGate = שער';
@@ -4623,7 +4623,7 @@ async function modelPromotion() {
       const chainFirst = p.locator('#aiChainPreview .chain-name').first();
       const rowName = (i) => rows.nth(i).locator('bdi').textContent();
       await openOrder();
-      assert.match(await p.locator('.ai-free-pill').textContent(), /1\.8\.43/);
+      assert.match(await p.locator('.ai-free-pill').textContent(), /1\.8\.44/);
       const initial = await keys();
       const originalSettings = await settings();
       assert.ok(initial.length >= 10);
@@ -4758,7 +4758,7 @@ async function modelDiagnosis() {
       return route.fulfill({json: groq ? {choices:[{finish_reason:'stop',message:{content}}]} : {candidates:[{finishReason:'STOP',content:{parts:[{text:content}]}}]}});
     });
     await p.evaluate(async ({gemKey, groqKey}) => {
-      const m = await import('/translator-engine.js?v=1.8.43');
+      const m = await import('/translator-engine.js?v=1.8.44');
       m.saveAiSettings({provider:'gemini', rankedMode:true, autoFallback:true, crossCloudV182:true,
         modelOrder:[{provider:'gemini',model:'gemini-3.5-flash-lite'},{provider:'gemini',model:'gemini-3.8-flash'},
           {provider:'classic',model:'openai-fast'},{provider:'groq',model:'openai/gpt-oss-120b'}]});
@@ -4797,7 +4797,7 @@ async function modelDiagnosis() {
     const savedBefore = await p.evaluate(async () => (await (await import('/storage-db.js')).loadActiveSession()).cues);
     assert.equal(savedBefore.filter(c => c.text === 'נבדקה דרך חדשה.').length, expected.newCount);
 
-    await p.evaluate(async()=> (await import('/translator-engine.js?v=1.8.43')).setTabAiCredential('gemini',''));
+    await p.evaluate(async()=> (await import('/translator-engine.js?v=1.8.44')).setTabAiCredential('gemini',''));
     // A fresh untranslated project after reload has no direct keys. Verify
     // planning describes zero API attempts and keeps both unapproved clouds out.
     await p.reload();
