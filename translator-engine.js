@@ -551,6 +551,32 @@ export function buildRankedTranslationPlan(settings = loadAiSettings(), { crossC
   });
 }
 
+// Per-run trial order, not a quality score. Exact IDs we can explain in the UI.
+// Leave unmeasured candidates tied in saved order and never alter storage.
+const HE_TRIAL_FIRST = Object.freeze([
+  ["gemini", "gemini-3.5-flash-lite"],
+  ["groq", "openai/gpt-oss-120b"],
+  ["openrouter", "meta/muse-ember-1.1:free"],
+].map(([provider, model]) => `${provider}:${model}`));
+export function hebrewRouteEvidence({ provider, model }) {
+  if (provider === "local") return { label: "פיילוט קודם · 109 כתוביות", detail: "תרגם את כל דוגמת הפיילוט ללא ענן; באותה דוגמה הניסוח היה מילולי יותר מ-Classic." };
+  if (provider === "classic" && model === "openai-fast") return { label: "פיילוט קודם · 109 כתוביות", detail: "ניסוח טבעי יותר מהמקומי בפיילוט אחד. המסלול חסום כרגע לקובצי הפרויקט." };
+  if (provider === "ovh" && ["DeepSeek-V4.1-Flash-1017", "Qwen3.5-397B-A17B", "gemma-4-26b-a4b"].includes(model)) return { label: "בדיקה חלקית · 12/109", detail: "התקבל קטע בלבד לפני עצירה במכסה; אין בסיס לדירוג איכות." };
+  if (HE_TRIAL_FIRST.includes(`${provider}:${model}`)) return { label: "מועמד לניסיון · לא נמדד", detail: "מסלול חינמי עם מפתח מתאים. איכות הכתוביות במסלול המדויק טרם נמדדה." };
+  return { label: "איכות לא נמדדה", detail: "אין מדידת איכות לכתוביות מאנגלית לעברית במסלול הזה." };
+}
+export function recommendedHebrewPlan(steps) {
+  if (steps.length < 2) return steps;
+  const lead = steps[0]?.provider === "local" ? steps[0] : null;
+  const score = (step) => {
+    if (step === lead && !step.skipped) return -1; // explicit local-first preference
+    if (step.skipped) return 100;
+    const i = HE_TRIAL_FIRST.indexOf(`${step.provider}:${step.model}`);
+    return i < 0 ? 50 : i;
+  };
+  return [...steps].sort((a,b) => score(a) - score(b));
+}
+
 export function fallbackFailureKind(err, { exhausted = false } = {}) {
   if (err?.kind === "ovh_long_quota") return err.kind;
   // A long server-directed cooldown should not trigger new requests to another model at that provider.
@@ -901,7 +927,7 @@ function characterReferences(cues, first, items, skip, clean, speaker, position,
   }).slice(0, 4).map(({ value }) => value);
 }
 
-export function prepareTranslationScene(cues, selectedIndices, { genre, scriptHeight, omitCue = () => false, useContinuity: wantContinuity = true, shareTranslated = true } = {}) {
+export function prepareTranslationScene(cues, selectedIndices, { genre, scriptHeight, omitCue = () => false, useContinuity: wantContinuity = true, shareTranslated = true, onContextCue } = {}) {
   const useContinuity = wantContinuity && shareTranslated !== false;
   if (!selectedIndices.length) return { items: [], context: [] };
   const preserved = findPreservedRomaji(cues, { scriptHeight });
@@ -1445,7 +1471,9 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, { beforeCl
     throw new AiRequestError("OpenRouter החזיר נתון עלות שאינו אפס. התרגום נעצר ולא נשמר. בדוק את הפעילות בחשבונך.", { kind: "billing" });
   }
   const finish = provider === "gemini" ? json?.candidates?.[0]?.finishReason : json?.choices?.[0]?.finish_reason;
-  if ((provider === "gemini" && json?.promptFeedback?.blockReason) || ["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "RECITATION", "content_filter"].includes(finish)) {
+  const refusal = provider !== "gemini" && json?.choices?.[0]?.message?.refusal;
+  if ((typeof refusal === "string" && refusal.trim()) || (provider === "gemini" && json?.promptFeedback?.blockReason)
+      || ["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "RECITATION", "SPII", "IMAGE_SAFETY", "content_filter"].includes(finish)) {
     throw new AiRequestError(`${aiModelLabel(config)}: הספק דיווח שסינון התוכן חסם את הבקשה. האצווה לא נשמרה.`, { kind: "content_blocked" });
   }
   if (finish === "MAX_TOKENS" || finish === "length") {
