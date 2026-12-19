@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.46" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.48" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -571,7 +571,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">תרגם מאנגלית. כתוביות שכבר תורגמו נשארות כמו שהן.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.46</span>
+        <span class="ai-free-pill" role="note">מסלולי חינם · 1.8.48</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -581,18 +581,27 @@
         <section id="aiRunConsent" class="ai-run-choice" aria-labelledby="aiRunConsentTitle" hidden>
           <div class="ai-consent-heading"><h4 id="aiRunConsentTitle" tabindex="-1">אישור תרגום</h4><span id="aiConsentCount" class="ai-consent-count" hidden></span></div>
           <div class="ai-consent-lead">
-            <p id="aiConsentSaved" class="small-note" hidden></p>
-            <p id="aiConsentNext" role="status" aria-live="polite"></p>
-            <ul id="aiConsentBlocked" class="ai-consent-blocked" hidden></ul>
+            <div id="aiConsentRoute" role="status" aria-live="polite">
+              <p id="aiConsentNext"></p>
+              <p id="aiConsentRecipients" class="ai-consent-recipients" hidden></p>
+            </div>
+            <p id="aiRunConsentIntro" class="ai-consent-intro"></p>
           </div>
+          <p id="aiConsentOrderNote" class="small-note"></p>
+          <p id="aiConsentStopNote" class="ai-consent-stop-note small-note" hidden></p>
+          <button type="button" id="btnAiConsentProgress" class="btn btn-sm btn-glass" hidden>פרטי העצירה</button>
+          <details id="aiConsentCustomize" class="ai-consent-customize">
+          <summary>שינוי התוכנית והגבלת ספקים</summary>
+          <div class="ai-consent-editor">
+          <ul id="aiConsentBlocked" class="ai-consent-blocked" hidden></ul>
           <fieldset id="aiConsentOrder" class="ai-consent-order" hidden>
             <legend>סדר להרצה הזו</legend>
             <div class="ai-order-switch">
               <label><input type="radio" name="aiConsentOrder" value="saved" checked />הסדר שלי</label>
-              <label><input type="radio" name="aiConsentOrder" value="hebrew" />סדר ניסיון לעברית</label>
+              <label><input type="radio" name="aiConsentOrder" value="hebrew" />סדר מומלץ לניסיון</label>
             </div>
           </fieldset>
-          <p id="aiConsentOrderNote" class="small-note"></p>
+          <label id="aiConsentFirstOnlyRow" class="ai-consent-option"><input type="checkbox" id="aiConsentFirstOnly" /><span>רק המודל הראשון בתוכנית, בלי גיבוי</span></label>
           <div class="ai-consent-grid">
             <section id="aiConsentModels" aria-labelledby="aiConsentModelsTitle">
               <div class="ai-consent-model-head">
@@ -604,17 +613,20 @@
               </div>
             </section>
             <div class="ai-consent-sharing">
-              <fieldset id="aiConsentProviders"><legend>לאילו ספקים מותר לשלוח?</legend><div id="aiConsentOptions"></div></fieldset>
+              <fieldset id="aiConsentProviders"><legend>ספקים בתוכנית המוצעת</legend><div id="aiConsentOptions"></div></fieldset>
               <p id="aiConsentLocal" class="small-note" hidden></p>
             </div>
           </div>
           <section id="aiConsentManual" aria-labelledby="aiConsentManualTitle" hidden>
             <h5 id="aiConsentManualTitle">או השתמש במודל שבחרת ידנית</h5>
             <p id="aiRunChoiceText" class="small-note"></p>
-            <button type="button" id="btnAiUsePickerOnce" class="btn btn-sm btn-glass"></button>
+            <button type="button" id="btnAiUsePickerOnce" class="btn btn-sm btn-glass" aria-describedby="aiRunChoiceText"></button>
           </section>
+          <button type="button" id="btnAiConsentEditOrder" class="btn btn-sm btn-glass">עריכת הסדר השמור</button>
+          </div>
+          </details>
         </section>
-        <div id="aiProgressBox" class="progress-panel hidden">
+        <div id="aiProgressBox" class="progress-panel hidden" tabindex="-1">
           <div class="progress-top">
             <span id="aiProgressLabel">מתרגם...</span>
             <span id="aiProgressPct" class="mono-tag">0%</span>
@@ -622,6 +634,12 @@
           <div class="progress-track"><div id="aiProgressFill" class="progress-fill"></div></div>
           <div id="aiProgressLog" class="muted small-note" role="status"></div>
           <p id="fbAiStatus" class="small-note muted" hidden></p>
+          <aside id="aiLimitStatus" aria-labelledby="aiLimitTitle" hidden>
+            <strong id="aiLimitTitle"></strong>
+            <p id="aiQuotaInfo" class="small-note" dir="auto"></p>
+            <p id="aiLimitNext" class="small-note"></p>
+            <button type="button" id="btnAiLimitOptions" class="btn btn-sm btn-glass">בחירת ספק חינמי אחר</button>
+          </aside>
           <details id="aiFallbackDetails" class="hidden"><summary class="small-note">מה נוסה ומה דולג</summary><ul id="aiFallbackList" class="fallback-list"></ul></details>
         </div>
         <p id="aiBatchNotice" class="small-note" role="status"></p>
@@ -731,7 +749,7 @@
         <div class="toggle-grid">
           <label class="toggle-card">
             <input type="checkbox" id="aiCheckAutoFallback" checked />
-            <span><strong>נסה את המודל החינמי הבא במקרה של כשל:</strong> אצוות שהושלמו נשמרות; ההמשך נעשה לפי הרשימה ובכפוף לאישורי השיתוף.</span>
+            <span><strong>נסה את המודל החינמי הבא במקרה של כשל:</strong> אצוות שהושלמו נשמרות. אם הספק מבקש להמתין עד 30 שניות, ייתכן ניסיון אחד באותו מודל. גיבוי יופעל רק אם אושר בהרצה.</span>
           </label>
           <label class="toggle-card">
             <input type="checkbox" id="aiCheckCrossCloud" />
@@ -876,18 +894,16 @@
       </div>
       <div class="modal-footer ai-workspace-footer">
         <div id="aiConsentActions" class="ai-consent-actions" hidden>
-          <p id="aiRunConsentIntro" class="ai-consent-intro"></p>
           <div class="btn-row">
-            <button type="button" id="btnAiConfirmProviders" class="btn btn-primary" aria-describedby="aiRunConsentIntro" disabled>אשר והתחל</button>
-            <button type="button" id="btnAiConsentEditOrder" class="btn btn-glass">עריכת סדר</button>
-            <button type="button" id="btnAiConsentSettings" class="btn btn-glass" hidden>הגדרות ספק</button>
-            <button type="button" id="btnAiCancelConsent" class="btn btn-glass">ביטול</button>
+            <button type="button" id="btnAiConfirmProviders" class="btn btn-primary" aria-describedby="aiConsentNext aiConsentRecipients aiRunConsentIntro" disabled>אשר והתחל</button>
+            <button type="button" id="btnAiConsentSettings" class="btn btn-glass">הגדרות</button>
+            <button type="button" id="btnAiRefreshConsent" class="btn btn-glass" hidden>בדוק שוב</button>
           </div>
         </div>
         <p id="aiRunFeedback" class="small-note" role="status" aria-live="polite"></p>
         <button type="button" id="btnAiCancelRun" class="btn btn-sm btn-danger hidden">עצור תרגום</button>
-        <button type="button" id="btnAiResumeRun" class="btn btn-sm btn-primary" hidden>המשך שורות חסרות</button>
-        <button type="button" id="btnAiStartRun" class="btn btn-sm btn-primary">התחל תרגום</button>
+        <button type="button" id="btnAiResumeRun" class="btn btn-sm btn-primary" hidden>בדוק תוכנית להמשך</button>
+        <button type="button" id="btnAiStartRun" class="btn btn-sm btn-primary">הצג תוכנית תרגום</button>
       </div>
     </div>
   </div>
@@ -1191,7 +1207,7 @@
     <span id="aiBgStatusText">✨ מתרגם ברקע...</span>
     <div class="ai-bg-actions">
       <button type="button" id="aiBgStatusOpen" class="btn btn-xs btn-glass">פרטים</button>
-      <button type="button" id="aiBgStatusResume" class="btn btn-xs btn-primary hidden" title="ממשיך את ריצת התרגום שהופסקה, בלי לתרגם מחדש שורות שכבר נשמרו">▶ המשך תרגום</button>
+      <button type="button" id="aiBgStatusResume" class="btn btn-xs btn-primary hidden" title="מציג תוכנית להשלמת הריצה שהופסקה, בלי לתרגם מחדש שורות שכבר נשמרו">▶ המשך תרגום</button>
       <button type="button" id="aiBgStatusStop" class="btn btn-xs btn-danger">⏹ עצור</button>
       <button type="button" id="aiBgStatusDismiss" class="icon-btn" title="סגור">✕</button>
     </div>
@@ -1200,6 +1216,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.46"></script>
+  <script type="module" src="./app.js?v=1.8.48"></script>
 </body>
 </html>

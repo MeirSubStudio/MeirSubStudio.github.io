@@ -202,17 +202,14 @@ function providerError(label, status, payload, retryAfterMs = 0) {
 // remote message, request, provider name, raw payload, or server-supplied hint.
 const orTime = (ms) => new Intl.DateTimeFormat("he-IL", { dateStyle: "short", timeStyle: "short" }).format(ms);
 const orCount = (n) => Number.isSafeInteger(n) && n >= 0;
-function orNextUtcDay() {
-  const now = new Date();
-  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
-}
 export function describeOpenRouterQuota(quota) {
-  return quota ? `מכסת החשבון היומית: ⁦${quota.used}/${quota.limit}⁩ בקשות נוצלו; נותרו ${quota.remaining}. איפוס ב-00:00 UTC (${orTime(orNextUtcDay())} לפי שעון המכשיר).`
+  return quota ? `מכסת החשבון היומית: ⁦${quota.used}/${quota.limit}⁩ בקשות נוצלו; נותרו ${quota.remaining}.`
     : "OpenRouter לא החזיר מונה יומי; המכסה שנותרה אינה ידועה.";
 }
 function orError(stage, status, payload, headers, retryAfterMs) {
   const headerRetryMs = retryAfterMs;
   let resetAtMs = 0;
+  const now = Date.now();
   const m = payload?.error?.metadata;
   const key = stage === "key";
   const where = key ? "אימות מפתח" : stage === "catalog" ? "טעינת קטלוג" : "תרגום לדוגמה או אצווה";
@@ -237,7 +234,7 @@ function orError(stage, status, payload, headers, retryAfterMs) {
     kind = "model_gone";
     reason = "המודל או הנתיב שסומן לא נמצאו. טען מחדש את קטלוג החינם ובחר מודל זמין.";
   } else if (status === 429) {
-    kind = "quota";
+    kind = "rate_unknown";
     const upstream = stage === "chat" && ((typeof m?.provider_code === "string" && m.provider_code.length > 0) || Number.isInteger(m?.provider_code));
     const header = (name) => {
       const v = headers.get(name)?.trim();
@@ -245,10 +242,10 @@ function orError(stage, status, payload, headers, retryAfterMs) {
     };
     const reportedLimit = header("X-RateLimit-Limit"), reportedRemaining = header("X-RateLimit-Remaining"), resetAt = header("X-RateLimit-Reset");
     const platform = reportedLimit !== null && reportedLimit > 0 && reportedRemaining !== null && reportedRemaining <= reportedLimit;
-    const now = Date.now();
     if (platform && !upstream) {
-      reason = `OpenRouter הגביל את הבקשות: נותרו ${reportedRemaining} מתוך ${reportedLimit} בחלון שהוגבל.`;
-      if (resetAt > now && resetAt <= now + 86400000) {
+      if (reportedRemaining === 0) kind = "quota";
+      reason = `OpenRouter הגביל את הבקשות: נותרו ${reportedRemaining} מתוך ${reportedLimit} בחלון שהוגבל. סוג החלון (למשל דקה או יום) לא אומת.`;
+      if (resetAt > now && resetAt <= 8.64e15) {
         reason += ` איפוס ב-${orTime(resetAt)} לפי שעון המכשיר.`;
         retryAfterMs = Math.max(retryAfterMs, resetAt - now);
         resetAtMs = resetAt;
@@ -261,12 +258,11 @@ function orError(stage, status, payload, headers, retryAfterMs) {
     }
     if (retryAfterMs > 0 && retryAfterMs <= 86400000) reason += ` נסה שוב בעוד לפחות ${Math.ceil(retryAfterMs / 1000)} שניות.`;
     else reason += " המתן לפני ניסיון חוזר.";
-    // A short server-directed wait (a real Retry-After header or a near
-    // rate-limit reset) marks a transient throttle, not an exhausted quota:
-    // the translation runner honors the wait with one bounded retry on the
-    // same route before the provider cools down for the run. A daily cap sets
-    // a far reset and stays "quota"; a 429 with no directed wait is unchanged.
+    // A short, documented wait permits one bounded retry. An exhausted
+    // window is not necessarily the account's daily cap. Without either
+    // signal the stop reason remains unknown, and no blind retry is allowed.
     if (retryAfterMs > 0 && retryAfterMs <= 30000) kind = "ratelimit";
+    else if (retryAfterMs > 0 && kind !== "quota") kind = "provider_cooldown";
   } else if (status === 503) {
     reason = stage !== "chat" ? "שירות OpenRouter לא זמין לבדיקה הזאת כרגע. נסה שוב מאוחר יותר."
       : m?.error_type === "provider_overloaded" ? "ספק המודל עמוס זמנית. המתן או בחר מודל חינמי אחר."
@@ -284,6 +280,11 @@ function orError(stage, status, payload, headers, retryAfterMs) {
   // Provider-stated times only: a documented reset instant, or a Retry-After header.
   err.resetAtMs = resetAtMs;
   err.retryAfterFromHeader = headerRetryMs > 0;
+  if (retryAfterMs > 0) {
+    err.retryAtMs = now + retryAfterMs;
+    err.retryTimeKind = resetAtMs >= err.retryAtMs ? "reset" : "retry";
+    if (status === 429) recordOpenRouterHold(err);
+  }
   return err;
 }
 
@@ -301,8 +302,12 @@ async function requestJson(url, init, label, onHeaders) {
     const res = await fetch(url, { ...init, signal: controller.signal, redirect: "error", credentials: "omit", referrerPolicy: "no-referrer" });
     onHeaders?.(res.headers, res.status);
     const retryHeader = res.headers.get("retry-after")?.trim();
-    const seconds = Number(retryHeader);
-    const retryAfterMs = !retryHeader ? 0 : Math.max(0, Number.isFinite(seconds) ? seconds * 1000 : (Date.parse(retryHeader) - Date.now()) || 0);
+    const headerNow = Date.now();
+    // Accept HTTP delta-seconds or an actual HTTP-date, not Date.parse's
+    // permissive interpretation of arbitrary numbers/date fragments.
+    const delay = /^\d+(?:\.\d+)?$/.test(retryHeader || "") ? Number(retryHeader) * 1000
+      : /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(retryHeader || "") ? Date.parse(retryHeader) - headerNow : 0;
+    const retryAfterMs = Number.isFinite(delay) && delay <= 8.64e15 - headerNow ? Math.max(0, delay) : 0;
     let json;
     try { json = await res.json(); }
     catch { if (res.ok) { controller.signal.throwIfAborted(); throw new AiRequestError(`${label}: התגובה מהשרת אינה JSON תקין.`, { kind: "bad_response" }); } }
@@ -338,11 +343,18 @@ export const LEGACY_DEFAULT_MODEL_ORDER = Object.freeze([
   ["modelscope", "Qwen/Qwen3.8-27B"], ["pollinations", "deepseek/deepseek-v4.1-flash-1017"],
   ["local", ""]
 ].map(([provider, model]) => Object.freeze({ provider, model })));
-// Start with OVHcloud keyless models. Classic remains an opt-in route because
-// its catalog and endpoint can disagree. This is not a model-quality ranking.
+// Candidates for a subtitle trial, not a model-quality ranking. The three
+// direct/free candidates are unmeasured. Prefer partially tested anonymous
+// models over the unmeasured anonymous ones. Classic is blocked for projects.
+const HE_TRIAL_MODELS = Object.freeze([
+  ["gemini", "gemini-3.5-flash-lite"],
+  ["groq", "openai/gpt-oss-120b"],
+  ["openrouter", "meta/muse-ember-1.1:free"],
+]);
 export const DEFAULT_MODEL_ORDER = Object.freeze([
-  ["ovh", "Mistral-Small-3.2-24B-Instruct-2506"], ["ovh", "DeepSeek-V4.1-Flash-1017"],
-  ["ovh", "Qwen3.5-397B-A17B"], ["ovh", "gemma-4-26b-a4b"], ["ovh", "gpt-oss-120b"],
+  ...HE_TRIAL_MODELS,
+  ["ovh", "DeepSeek-V4.1-Flash-1017"], ["ovh", "Qwen3.5-397B-A17B"], ["ovh", "gemma-4-26b-a4b"],
+  ["ovh", "Mistral-Small-3.2-24B-Instruct-2506"], ["ovh", "gpt-oss-120b"],
   ["ovh", "Qwen3.8-27B"],
   ["modelscope", "deepseek-ai/DeepSeek-V4.1-Flash-1017"], ["modelscope", "Qwen/Qwen3.5-397B-A17B"],
   ["modelscope", "Qwen/Qwen3.8-27B"], ["pollinations", "deepseek/deepseek-v4.1-flash-1017"],
@@ -436,7 +448,8 @@ const cleanSettings = (raw, includeTabKeys = true) => {
   ...Object.fromEntries(AI_CLOUD_PROVIDERS.map((p) => [`${p}Model`, legalModel(p, normalizeModel(raw[`${p}Model`])) ? normalizeModel(raw[`${p}Model`]) : AI_MODELS[p][0]])),
   autoFallback: raw.autoFallback !== false,
   rankedMode: raw.rankedMode !== false,
-  modelOrder: sanitizeModelOrder(raw.modelOrder, { keepUnavailable: true }),
+  modelOrderSaved: raw.modelOrderSaved !== false && Array.isArray(raw.modelOrder),
+  modelOrder: sanitizeModelOrder(raw.modelOrderSaved === false ? undefined : raw.modelOrder, { keepUnavailable: true }),
   // New setting; no older version or preexisting consent is imported.
   crossCloudV182: raw.crossCloudV182 === true,
   localLast: raw.localLast === true,
@@ -462,14 +475,15 @@ export function legacyAiSettingsPresent() {
   try { return Boolean(localStorage.getItem(LEGACY_SETTINGS_KEY)); } catch { return false; }
 }
 export function saveAiSettings(patch = {}) {
-  const merged = cleanSettings({ ...loadAiSettings(), ...patch });
+  const merged = cleanSettings({ ...loadAiSettings(), ...patch,
+    ...(Object.hasOwn(patch, "modelOrder") && { modelOrderSaved: Array.isArray(patch.modelOrder) }) });
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(cleanSettings(merged, false))); memorySettings = undefined; }
   catch { memorySettings = merged; }
   globalThis.dispatchEvent?.(new Event("substudio:ai-prefs"));
   return loadAiSettings();
 }
 export function resetRecommendedAiSettings() {
-  return saveAiSettings({ provider: "ovh", ...Object.fromEntries(AI_CLOUD_PROVIDERS.map((p) => [`${p}Model`, AI_MODELS[p][0]])), autoFallback: true, rankedMode: true, modelOrder: DEFAULT_MODEL_ORDER, crossCloudV182: false, localLast: false, orderVersion: ORDER_VERSION });
+  return saveAiSettings({ provider: "ovh", ...Object.fromEntries(AI_CLOUD_PROVIDERS.map((p) => [`${p}Model`, AI_MODELS[p][0]])), autoFallback: true, rankedMode: true, modelOrder: null, crossCloudV182: false, localLast: false, orderVersion: ORDER_VERSION });
 }
 export function resolveAiConfig(settings = loadAiSettings(), provider = settings.provider) {
   if (!PROVIDERS.has(provider)) throw new AiRequestError("מסלול זה אינו פעיל בגרסת חינם בלבד.", { kind: "config" });
@@ -547,11 +561,7 @@ export function buildRankedTranslationPlan(settings = loadAiSettings(), { crossC
 
 // Per-run trial order, not a quality score. Exact IDs we can explain in the UI.
 // Leave unmeasured candidates tied in saved order and never alter storage.
-const HE_TRIAL_FIRST = Object.freeze([
-  ["gemini", "gemini-3.5-flash-lite"],
-  ["groq", "openai/gpt-oss-120b"],
-  ["openrouter", "meta/muse-ember-1.1:free"],
-].map(([provider, model]) => `${provider}:${model}`));
+const HE_TRIAL_FIRST = Object.freeze(HE_TRIAL_MODELS.map(([provider, model]) => `${provider}:${model}`));
 export function hebrewRouteEvidence({ provider, model }) {
   if (provider === "local") return { label: "פיילוט קודם · 109 כתוביות", detail: "תרגם את כל דוגמת הפיילוט ללא ענן; באותה דוגמה הניסוח היה מילולי יותר מ-Classic." };
   if (provider === "classic" && model === "openai-fast") return { label: "פיילוט קודם · 109 כתוביות", detail: "ניסוח טבעי יותר מהמקומי בפיילוט אחד. המסלול חסום כרגע לקובצי הפרויקט." };
@@ -572,11 +582,18 @@ export function recommendedHebrewPlan(steps) {
 }
 
 // The exact same plan drives the consent preview and the batch runner.
-export function compileRankedRunPlan(steps, { mode = "saved", providers = [] } = {}) {
-  const approved = new Set(providers);
+export function compileRankedRunPlan(steps, { mode = "saved", providers = [], firstOnly = false } = {}) {
+  const allowed = new Set(providers);
   const ordered = mode === "hebrew" ? recommendedHebrewPlan(steps) : steps;
-  return ordered.map((step) => step.provider !== "local" && !step.skipped && !approved.has(step.provider)
-    ? { ...step, skipped: "הספק לא סומן להרצה הזו", unapproved: true } : step);
+  let first = true;
+  return ordered.map((step) => {
+    if (step.skipped) return step;
+    if ((step.provider !== "local" && !allowed.has(step.provider)) || (firstOnly && !first)) {
+      return { ...step, skipped: "לא כלול בתוכנית ההרצה", unapproved: true };
+    }
+    first = false;
+    return step;
+  });
 }
 
 export function fallbackFailureKind(err, { exhausted = false } = {}) {
@@ -739,6 +756,7 @@ export async function checkFreeCloudConfig(config, signal) {
 
 export async function checkOpenRouterQuota(key, signal) {
   if (typeof key !== "string" || !OPENROUTER_KEY.test(key)) throw new AiRequestError("הזן מפתח OpenRouter אישי שמתחיל ב-sk-or-v1-.", { kind: "config" });
+  guardProviderCooldown("openrouter");
   const data = (await requestJson(`${OPENROUTER_BASE}/key`, { headers: { Authorization: `Bearer ${key}` }, signal, cache: "no-store" }, "אימות מפתח OpenRouter"))?.data;
   if (data?.is_free_tier !== true || data.byok_usage !== 0 || data.is_management_key !== false || data.is_provisioning_key !== false) {
     throw new AiRequestError("OpenRouter: לא אומת מפתח בחשבון חינמי ללא חיובי BYOK. השתמש בחשבון אישי ללא רכישת קרדיטים, ללא BYOK ועם תוספים כבויים. לא נשלח טקסט לתרגום.", { kind: "free_key" });
@@ -1334,6 +1352,22 @@ function classicDown({ mark = true, aliasTried = false } = {}) {
 const modelBackoffUntil = new Map();
 export const modelTemporarilyUnavailable = (p, m) => (modelBackoffUntil.get(`${p}:${m}`) || 0) > Date.now();
 const providerRetryUntil = new Map();
+// One deadline per origin, not per credential or model. It survives refresh
+// and is honored by other tabs. No key, account ID, cue or consent is stored.
+const OPENROUTER_HOLD_KEY = "meir_substudio_openrouter_hold_v1";
+let openRouterHold = null;
+export function openRouterCooldown() {
+  let saved;
+  try { saved = JSON.parse(globalThis.localStorage?.getItem(OPENROUTER_HOLD_KEY) || "null"); } catch {}
+  if (Number.isFinite(saved?.at) && saved.at <= 8.64e15 && ["reset", "retry"].includes(saved.kind)
+      && saved.at > (openRouterHold?.at || 0)) openRouterHold = { at: saved.at, kind: saved.kind };
+  return openRouterHold?.at > Date.now() ? { ...openRouterHold } : null;
+}
+function recordOpenRouterHold(err) {
+  if (err.retryAtMs <= (openRouterCooldown()?.at || 0)) return;
+  openRouterHold = { at: err.retryAtMs, kind: err.retryTimeKind };
+  try { globalThis.localStorage?.setItem(OPENROUTER_HOLD_KEY, JSON.stringify(openRouterHold)); } catch {}
+}
 const ovhModelQuota = new Map();
 const printRetryAt = (ms) => new Date(ms).toLocaleString("he-IL", { dateStyle: "medium", timeStyle: "short" });
 function recordOvhQuota(model, headers, status) {
@@ -1359,8 +1393,14 @@ function ovhQuotaError(model) {
 export function aiRouteLimit(config) {
   return config.provider === "ovh" ? ovhQuotaError(config.model)?.message || "" : "";
 }
-export const providerCoolingDown = (provider) => (providerRetryUntil.get(provider) || 0) > Date.now();
+export const providerCoolingDown = (provider) => provider === "openrouter" ? Boolean(openRouterCooldown()) : (providerRetryUntil.get(provider) || 0) > Date.now();
 function guardProviderCooldown(provider) {
+  if (provider === "openrouter") {
+    const hold = openRouterCooldown();
+    if (hold) throw Object.assign(new AiRequestError("OpenRouter ביקש להמתין. לא נשלחה בקשה נוספת.", { status: 429, kind: "provider_cooldown", retryAfterMs: hold.at - Date.now() }),
+      { openRouterDiagnostic: true, retryAtMs: hold.at, retryTimeKind: hold.kind, retryAfterFromHeader: hold.kind === "retry", stage: "preflight" });
+    return;
+  }
   const remaining = (providerRetryUntil.get(provider) || 0) - Date.now();
   if (remaining > 0) throw Object.assign(new AiRequestError("זמן ההמתנה שהספק ביקש עדיין לא הסתיים.", { status: 429, kind: "provider_cooldown", retryAfterMs: remaining }), { retryAfterFromHeader: true });
 }
@@ -1414,7 +1454,7 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, { beforeCl
     guardOvhQuota();
     guardProviderCooldown(provider);
     requireFreeTabKey(config); // Check again at the send, including corrective retries.
-    beforeCloudSend?.(provider);
+    beforeCloudSend?.(provider, modelId);
     if (provider === "ovh" && ovhPacedModels.has(model)) ovhLastSend.set(model, performance.now());
     const gemini = provider === "gemini";
     const url = gemini ? `${GEMINI_BASE}/models/${modelId}:generateContent` : CHAT_ENDPOINTS[provider];
@@ -1436,7 +1476,7 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, { beforeCl
       const modelQuota = provider === "ovh" && err?.status === 429 && ovhQuotaError(model);
       if (modelQuota) throw modelQuota;
       if (err?.status === 429 && isTabKeyProvider(provider)) err.directQuota = true;
-      if (err?.status === 429 && err.retryAfterFromHeader && err.retryAfterMs > 0) {
+      if (provider !== "openrouter" && err?.status === 429 && err.retryAfterFromHeader && err.retryAfterMs > 0) {
         providerRetryUntil.set(provider, Math.max(providerRetryUntil.get(provider) || 0, Date.now() + err.retryAfterMs));
       }
       throw err;

@@ -720,7 +720,17 @@ body.player-expanded > .toast-container .toast { pointer-events: none; }
 .ai-consent-actions { display: flex; flex: 1; flex-direction: column; gap: 6px; min-width: 0; }
 .ai-consent-actions .btn-row { display: flex; flex-wrap: wrap; justify-content: flex-start; width: 100%; margin: 0; gap: 6px; }
 .ai-consent-actions .btn { min-height: 44px; justify-content: center; padding: 7px 11px; }
-#btnAiCancelConsent { margin-inline-start: auto; }
+#btnAiConsentSettings { margin-inline-start: auto; }
+.ai-consent-recipients { margin-block-start: 7px; display: flex; gap: 4px 7px; flex-wrap: wrap; align-items: baseline; font-size: .86rem; }
+.ai-consent-recipient { max-inline-size: 100%; overflow-wrap: anywhere; padding: 2px 8px; border-radius: 6px; background: #254464; color: #eef6ff; font-weight: 650; }
+.ai-consent-lead .ai-consent-intro { margin-block-start: 9px; }
+.ai-consent-stop-note { color: #ffdfa8 !important; }
+.ai-consent-customize { border-block-start: 1px solid #3e506e; margin-block-start: 7px; }
+.ai-consent-customize > summary { cursor: pointer; color: #dbe7ff; padding-block: 10px 3px; min-block-size: 44px; font-size: .9rem; font-weight: 720; }
+.ai-consent-editor { display: grid; gap: 10px; }
+.ai-consent-editor > :is(button, label) { justify-self: start; }
+.ai-consent-start-model { font-size: 1.12em; }
+.ai-workspace-body:has(#aiRunConsent:not([hidden])) { min-block-size: min(280px, 59dvh); }
 .ai-consent-lead { background: #102947; border: 1px solid #456994; border-radius: 10px; padding: 9px 11px; margin-block: 9px 12px; }
 .ai-consent-lead #aiConsentNext { font-size: 1rem; color: #f2f7ff; font-weight: 750; overflow-wrap: anywhere; }
 .ai-consent-start-model { overflow-wrap: anywhere; }
@@ -764,9 +774,11 @@ body.player-expanded > .toast-container .toast { pointer-events: none; }
 @media (max-width: 610px) {
   .ai-run-choice { padding: 10px; }
   .ai-consent-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .ai-consent-recipients { gap: 3px 5px; }
+  .ai-consent-recipient { padding-inline: 5px; }
   #aiConsentModelScroll { max-block-size: 165px; }
   .ai-consent-actions { gap: 5px; }
-  #btnAiConfirmProviders { flex: 1 0 100%; }
+  #btnAiConfirmProviders { flex: 1 1 auto; }
 }
 @media (max-width: 560px) {
   #aiTranslateModal { padding: max(6px, env(safe-area-inset-top)) 6px max(6px, env(safe-area-inset-bottom)); }
@@ -1048,6 +1060,19 @@ button.qa-stat:hover { background: rgba(99,102,241,.30); }
   white-space: pre-line;
   line-height: 1.55;
 }
+#aiLimitStatus {
+  margin-block: .65rem .35rem;
+  padding: .65rem .75rem;
+  border: 1px solid #fbbf2452;
+  border-radius: .65rem;
+  background: #fbbf2410;
+  color: #fef3c7;
+  overflow-wrap: anywhere;
+}
+#aiLimitStatus p { margin: .26rem 0 0; line-height: 1.55; color: #fdeab9; }
+#aiLimitStatus p[dir] { text-align: right; }
+#btnAiLimitOptions { margin-block-start: .55rem; }
+#aiProgressLog.ai-stop-diagnosis { overflow-wrap: anywhere; }
 #aiFallbackDetails { margin-block-start: 0.5rem; }
 #aiFallbackDetails summary { cursor: pointer; }
 
