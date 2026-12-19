@@ -6,7 +6,7 @@ import {
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit, countSubtitleChars,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, QA_LINE_LIMIT, QA_MIN_DURATION, QA_MAX_DURATION, QA_MAX_AUTO_OVERLAP, qaLineWrap
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateProjectCues as translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, isTabKeyProvider, setTabAiCredential, GEMINI_LOCAL_KEY, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions, CLASSIC_PROJECT_PAUSED, deriveEstablishedNames, modelTemporarilyUnavailable, providerCoolingDown, aiRouteLimit, compileRankedRunPlan, hebrewRouteEvidence } from "./translator-engine.js?v=1.8.45";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateProjectCues as translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, DEFAULT_MODEL_ORDER, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, isTabKeyProvider, setTabAiCredential, GEMINI_LOCAL_KEY, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions, CLASSIC_PROJECT_PAUSED, deriveEstablishedNames, modelTemporarilyUnavailable, providerCoolingDown, aiRouteLimit, compileRankedRunPlan, hebrewRouteEvidence } from "./translator-engine.js?v=1.8.46";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -2356,28 +2356,40 @@ function showBatchSelection({ plan, picked, resume, selection, targetCount, opts
   const order = $("aiConsentOrder"), radios = [...order.querySelectorAll("input")];
   const pickedProviders = new Set();
   let mode = "saved";
-  const details = $("aiConsentDetails"), manual = $("aiConsentManual");
+  const models = $("aiConsentModels"), modelScroll = $("aiConsentModelScroll"), manual = $("aiConsentManual");
   for (const radio of radios) radio.checked = radio.value === mode;
   pendingBatchSelection = selection;
-  $("aiRunConsentTitle").textContent = !canRun.length ? "אין כרגע מסלול זמין" : resume ? "אישור להמשך התרגום" : "אישור תרגום";
+  $("aiRunConsentTitle").textContent = !canRun.length ? "אין כרגע מסלול זמין" : resume ? "בחירת מודלים להמשך" : "מודלים לתרגום לעברית";
   $("aiConsentCount").hidden = false;
   $("aiConsentCount").textContent = `${targetCount} שורות חסרות`;
   $("aiRunConsentIntro").textContent = cloud
-    ? "רק הספקים שסימנת יקבלו שורות חסרות, הקשר שלא תורגם ואת פרטי התרגום שהזנת. האישור חד-פעמי."
+    ? "רק ספקים שסימנת יקבלו את השורות החסרות, הקשר לא מתורגם ופרטי תרגום שהזנת. האישור להרצה זו בלבד."
     : canRun.length ? "הכתוביות יישארו בדפדפן. שום שורה לא תישלח לספק ענן." : "לא נשלחו כתוביות. אפשר לערוך את הסדר או לפתוח הגדרות ספק.";
   order.hidden = !opts.autoFallback || canRun.length < 2;
   $("aiConsentProviders").hidden = !cloud;
   $("aiConsentLocal").hidden = !(cloud && local);
   $("aiConsentLocal").textContent = "התרגום המקומי לא שולח כתוביות. במסלול גיבוי נדרשת חבילה שהוכנה מראש.";
-  details.hidden = !plan.length;
-  details.open = false;
-  $("aiConsentDetailsTitle").textContent = `סדר מלא ואפשרויות (${plan.length})`;
-  manual.open = false;
+  models.hidden = !plan.length;
+  $("aiConsentModelCount").hidden = plan.length < 4;
+  $("aiConsentModelCount").textContent = `${plan.length} מודלים · גלול ברשימה`;
+  $("aiConsentModelsTitle").textContent = opts.autoFallback ? "מודלים לפי הסדר" : "מודל להרצה";
   const modelName = (step) => {
     const name = document.createElement("bdi");
     name.textContent = step.label;
     name.dir = step.provider === "local" ? "rtl" : "ltr";
     return name;
+  };
+  const skipReason = (step) => {
+    const reason = briefRouteSkip(step);
+    const http = reason?.match(/^(.*?)(\(HTTP \d{3}\))(.*)$/);
+    if (!http) return reason || "";
+    const isolated = document.createElement("bdi");
+    isolated.dir = "ltr";
+    isolated.className = "ai-consent-http";
+    isolated.textContent = http[2];
+    const line = document.createDocumentFragment();
+    line.append(http[1], isolated, http[3]);
+    return line;
   };
   const saved = $("aiConsentSaved");
   saved.hidden = !savedHead;
@@ -2388,12 +2400,13 @@ function showBatchSelection({ plan, picked, resume, selection, targetCount, opts
     box.hidden = !steps.length;
     for (const step of steps.slice(0, 2)) {
       const li = document.createElement("li");
-      li.append(`${rankLabel(step)} · `, modelName(step), `: ${briefRouteSkip(step)}`);
+      if (step === savedHead) li.append(`${rankLabel(step)}: `, skipReason(step));
+      else li.append(`${rankLabel(step)} · `, modelName(step), ": ", skipReason(step));
       box.append(li);
     }
     if (steps.length > 2) {
       const li = document.createElement("li");
-      li.textContent = `עוד ${steps.length - 2} מסלולים שידולגו. פירוט בסדר המלא.`;
+      li.textContent = `עוד ${steps.length - 2} מסלולים שידולגו. הסיבות ברשימת המודלים.`;
       box.append(li);
     }
   };
@@ -2420,7 +2433,7 @@ function showBatchSelection({ plan, picked, resume, selection, targetCount, opts
     if (mode === "hebrew" && savedHead?.skipped && !shown.includes(savedHead)) shown.unshift(savedHead);
     addReasons(shown);
     $("aiConsentOrderNote").textContent = mode === "hebrew" ? "סדר חלופי לניסיון בלבד. אין דירוג איכות מאומת והוא לא מחליף את הסדר השמור."
-      : opts.autoFallback ? "אם מודל נכשל, עוברים רק למודל הבא שאושר, לפי הסדר השמור." : "הגיבוי האוטומטי כבוי.";
+      : opts.autoFallback ? "זה סדר הרצה, לא דירוג איכות. אם מודל נכשל, עוברים רק למסלול הבא שאושר." : "הגיבוי האוטומטי כבוי.";
     $("aiConsentUnavailable").replaceChildren(...planned.map((step) => {
       const li = document.createElement("li"), rank = document.createElement("span"), body = document.createElement("span");
       const status = document.createElement("small"), evidence = document.createElement("small");
@@ -2433,7 +2446,9 @@ function showBatchSelection({ plan, picked, resume, selection, targetCount, opts
       rank.title = rankLabel(step);
       status.className = "ai-consent-position";
       const i = ready.indexOf(step);
-      status.textContent = step.unapproved ? "הספק לא סומן · נדרש אישור להרצה" : step.skipped ? `לא זמין: ${step.skipped}` : i === 0 ? "יתחיל ראשון" : `גיבוי ${i}`;
+      if (step.unapproved) status.textContent = "הספק לא סומן · נדרש אישור להרצה";
+      else if (step.skipped) status.append("לא זמין: ", skipReason(step));
+      else status.textContent = i === 0 ? "יתחיל ראשון" : `גיבוי ${i}`;
       evidence.textContent = hebrewRouteEvidence(step).label;
       evidence.title = hebrewRouteEvidence(step).detail;
       body.append(modelName(step), status, evidence);
@@ -2450,7 +2465,11 @@ function showBatchSelection({ plan, picked, resume, selection, targetCount, opts
     check.value = provider;
     check.onchange = () => { if (check.checked) pickedProviders.add(provider); else pickedProviders.delete(provider); update(); };
     name.textContent = AI_LABELS[provider];
-    label.append(check, name);
+    const count = canRun.filter((s) => s.provider === provider).length;
+    const caption = document.createElement("span"), countLabel = document.createElement("small");
+    countLabel.textContent = count === 1 ? "מודל אחד" : `${count} מודלים`;
+    caption.append(name, countLabel);
+    label.append(check, caption);
     options.append(label);
   }
   manual.hidden = !picked || !!picked.skipped || orderModelKey(picked) === orderModelKey(canRun[0] || {});
@@ -2459,7 +2478,7 @@ function showBatchSelection({ plan, picked, resume, selection, targetCount, opts
     $("btnAiUsePickerOnce").replaceChildren(resume ? "אשר והמשך עם" : "אשר והתחל עם", modelName(picked));
     $("btnAiUsePickerOnce").onclick = () => runBatchAiTranslation({ resume, decision: { selection, picker: true } });
   }
-  for (const radio of radios) radio.onchange = () => { if (radio.checked) { mode = radio.value; update(); } };
+  for (const radio of radios) radio.onchange = () => { if (radio.checked) { mode = radio.value; update(); modelScroll.scrollTop = 0; } };
   update();
   confirmButton.hidden = !canRun.length;
   confirmButton.onclick = () => {
@@ -2484,6 +2503,7 @@ function showBatchSelection({ plan, picked, resume, selection, targetCount, opts
   }
   panel.hidden = false;
   $("aiConsentActions").hidden = false;
+  modelScroll.scrollTop = 0;
   $("aiWorkspaceBody").scrollTop = 0;
   batchFeedback("", "", "aiRunConsent");
   $("aiRunConsentTitle").focus({ preventScroll: true });
@@ -5778,7 +5798,7 @@ function bindEvents() {
         const {ai,ass} = prefs;
         const safeAi = Object.fromEntries(['provider','autoFallback','rankedMode','modelOrder','localLast',...AI_CLOUD_PROVIDERS.map(p => `${p}Model`)].map(k => [k,ai[k]]));
         const recovery = JSON.stringify(buildFullBackup({project:projectBackupObject(buildSessionSnapshot()),
-          archives, settings:{ai:safeAi,ass,player:mediaControls.soundPreferences(),export:exportOptions(),playbackRate:prefs.playbackRate}, previewFontsBase64:encodeBackupFonts(localAssFonts).data, sealedKeys:null, appVersion:'1.8.45'}));
+          archives, settings:{ai:safeAi,ass,player:mediaControls.soundPreferences(),export:exportOptions(),playbackRate:prefs.playbackRate}, previewFontsBase64:encodeBackupFonts(localAssFonts).data, sealedKeys:null, appVersion:'1.8.46'}));
         assertNoPlainSecrets(recovery, knownSecrets());
         if (archives.length > 60 || new Blob([recovery]).size > SITE_BACKUP_LIMIT) throw new Error('עותק הבטיחות המקומי גדול מדי. לא בוצע שחזור.');
         clearTimeout(saveTimer);
@@ -5836,7 +5856,7 @@ function bindEvents() {
         .map((row) => ({ id: row.id, kind: row.kind, name: row.name || "", cueCount: row.cueCount || 0, updatedAt: row.updatedAt || "", snapshot: projectBackupObject(row.snapshot) }));
       if (archives.length > 60) throw new BackupError("יש יותר מ-60 פריטים בארכיון ובגרסאות בשם. אפשר לייצא את הפרויקט הפתוח בנפרד; דבר לא נמחק.");
       const backup = buildFullBackup({ project: projectBackupObject(buildSessionSnapshot()), settings: { ai, ass: { typography, legacyRtl }, player, export:exportOptions(), playbackRate:Number($("playbackRateSel").value) || 1 },
-        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.45" });
+        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.46" });
       const textOut = JSON.stringify(backup);
       assertNoPlainSecrets(textOut, allSecrets);
       if (textOut.length > SITE_BACKUP_LIMIT) throw new BackupError("הגיבוי גדול מהמגבלה (192 MB). ייצא את הפרויקט והארכיון בנפרד.");
