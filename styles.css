@@ -1080,3 +1080,8 @@ button.qa-stat:hover { background: rgba(99,102,241,.30); }
 #aiStopActions .btn-row { flex-wrap: wrap; }
 #aiStopActions .btn { max-width: 100%; white-space: normal; text-align: start; overflow-wrap: anywhere; }
 #aiFallbackList { overflow-wrap: anywhere; }
+
+.ai-run-choice > .ai-consent-order { margin-block: 6px 10px; }
+.ai-run-choice .ai-order-switch label { min-height: 44px; align-items: center; }
+.ai-resume-quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.ai-resume-quick > button:not([hidden]) { margin-block-end: 5px; }

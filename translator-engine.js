@@ -283,7 +283,7 @@ function orError(stage, status, payload, headers, retryAfterMs) {
   if (retryAfterMs > 0) {
     err.retryAtMs = now + retryAfterMs;
     err.retryTimeKind = resetAtMs >= err.retryAtMs ? "reset" : "retry";
-    if (status === 429) recordOpenRouterHold(err);
+    if (status === 429 || status === 503) recordOpenRouterHold(err);
   }
   return err;
 }
@@ -349,7 +349,7 @@ export const LEGACY_DEFAULT_MODEL_ORDER = Object.freeze([
 const HE_TRIAL_MODELS = Object.freeze([
   ["gemini", "gemini-3.5-flash-lite"],
   ["groq", "openai/gpt-oss-120b"],
-  ["openrouter", "meta/muse-ember-1.1:free"],
+  ["openrouter", "google/gemma-4-26b-a4b-it:free"],
 ]);
 export const DEFAULT_MODEL_ORDER = Object.freeze([
   ...HE_TRIAL_MODELS,
@@ -557,6 +557,24 @@ export function buildRankedTranslationPlan(settings = loadAiSettings(), { crossC
     try { if (!step.skipped) { validateAiConfig(config); requireFreeTabKey(config); } } catch (err) { step.skipped = err.message; }
     return step;
   });
+}
+
+// Discover the recommended candidates separately; never rewrite the saved list.
+export function buildHebrewTrialCandidates(settings = loadAiSettings()) {
+  const orders = [
+    ...HE_TRIAL_MODELS.map(([provider, model]) => ({ provider, model })),
+    ...AI_CLOUD_PROVIDERS.filter(provider => provider !== "classic")
+      .map(provider => ({ provider, model: settings[`${provider}Model`] })),
+    ...DEFAULT_MODEL_ORDER,
+    ...sanitizeModelOrder(settings.modelOrder, { keepUnavailable: true }),
+  ];
+  const seen = new Set();
+  return orders.filter(step => {
+    const key = modelId(step);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return step.provider === "local" || legalModel(step.provider, step.model);
+  }).slice(0, MAX_MODEL_ORDER);
 }
 
 // Per-run trial order, not a quality score. Exact IDs we can explain in the UI.
@@ -1405,6 +1423,7 @@ function guardProviderCooldown(provider) {
   if (remaining > 0) throw Object.assign(new AiRequestError("זמן ההמתנה שהספק ביקש עדיין לא הסתיים.", { status: 429, kind: "provider_cooldown", retryAfterMs: remaining }), { retryAfterFromHeader: true });
 }
 const ovhLastSend = new Map();
+let openRouterLastSend = -Infinity;
 const ovhPacedModels = new Set(OVH_MODELS); // Conservative short pacing only; runtime limits can be far stricter.
 async function callFreeChat(systemPrompt, userPrompt, config, signal, { beforeCloudSend, onProviderPacing, pinnedModel } = {}) {
   const { model, key, provider } = config;
@@ -1450,12 +1469,22 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, { beforeCl
         signal?.throwIfAborted();
       }
     }
+    if (provider === "openrouter") {
+      // The published free tier allows 20 requests/minute. Pace serial model
+      // requests conservatively; this is not a substitute for Retry-After.
+      for (let waitMs; (waitMs = 3200 + openRouterLastSend - performance.now()) > 0;) {
+        onProviderPacing?.(waitMs, provider);
+        await bgWait(Math.ceil(waitMs), signal);
+        signal?.throwIfAborted();
+      }
+    }
     signal?.throwIfAborted();
     guardOvhQuota();
     guardProviderCooldown(provider);
     requireFreeTabKey(config); // Check again at the send, including corrective retries.
     beforeCloudSend?.(provider, modelId);
     if (provider === "ovh" && ovhPacedModels.has(model)) ovhLastSend.set(model, performance.now());
+    if (provider === "openrouter") openRouterLastSend = performance.now();
     const gemini = provider === "gemini";
     const url = gemini ? `${GEMINI_BASE}/models/${modelId}:generateContent` : CHAT_ENDPOINTS[provider];
     return requestJson(url, {
