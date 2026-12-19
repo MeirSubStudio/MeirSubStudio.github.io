@@ -329,8 +329,8 @@ async function requestJson(url, init, label, onHeaders) {
   }
 }
 
-// The 1.8.36 recommended order. Kept verbatim so a saved order
-// that was never customized can be recognized and upgraded once.
+// The stock 1.8.36 list is retained for historical/test fixtures. An exact
+// match is no longer proof that a previously saved order may be replaced.
 export const LEGACY_DEFAULT_MODEL_ORDER = Object.freeze([
   ["classic", "openai-fast"], ["ovh", "DeepSeek-V4.1-Flash-1017"], ["ovh", "Qwen3.5-397B-A17B"],
   ["ovh", "gemma-4-26b-a4b"], ["ovh", "Mistral-Small-3.2-24B-Instruct-2506"], ["ovh", "gpt-oss-120b"],
@@ -348,17 +348,20 @@ export const DEFAULT_MODEL_ORDER = Object.freeze([
   ["modelscope", "Qwen/Qwen3.8-27B"], ["pollinations", "deepseek/deepseek-v4.1-flash-1017"],
   ["local", ""]
 ].map(([provider, model]) => Object.freeze({ provider, model })));
-// Bump when the recommended default order changes, so untouched saved orders upgrade once.
-const ORDER_VERSION = 2;
+// Explicit lists, even old stock-looking lists and empty lists, are user data.
+const ORDER_VERSION = 3;
 export const MAX_MODEL_ORDER = 40;
 const modelId = ({ provider, model }) => `${provider}:${model}`;
-export function sanitizeModelOrder(value) {
+const savedModelId = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}(?:\/[A-Za-z0-9][A-Za-z0-9_.-]{0,95})?(?::[A-Za-z0-9_-]{1,30})?$/;
+export function sanitizeModelOrder(value, { keepUnavailable = false } = {}) {
   if (!Array.isArray(value)) return DEFAULT_MODEL_ORDER.map((row) => ({ ...row }));
   const seen = new Set();
   return value.slice(0, MAX_MODEL_ORDER).flatMap((row) => {
     const provider = row?.provider;
     const model = normalizeModel(row?.model);
-    if (provider === "local" ? model !== "" : !legalModel(provider, model)) return [];
+    const retain = keepUnavailable && AI_CLOUD_PROVIDERS.includes(provider) && savedModelId.test(model)
+      && model.length <= 200 && !/^(?:sk[_-]|gsk_|AIza)/.test(model);
+    if (provider === "local" ? model !== "" : (!legalModel(provider, model) && !retain)) return [];
     const entry = { provider, model }, id = modelId(entry);
     if (seen.has(id)) return [];
     seen.add(id);
@@ -433,31 +436,21 @@ const cleanSettings = (raw, includeTabKeys = true) => {
   ...Object.fromEntries(AI_CLOUD_PROVIDERS.map((p) => [`${p}Model`, legalModel(p, normalizeModel(raw[`${p}Model`])) ? normalizeModel(raw[`${p}Model`]) : AI_MODELS[p][0]])),
   autoFallback: raw.autoFallback !== false,
   rankedMode: raw.rankedMode !== false,
-  modelOrder: sanitizeModelOrder(raw.modelOrder),
+  modelOrder: sanitizeModelOrder(raw.modelOrder, { keepUnavailable: true }),
   // New setting; no older version or preexisting consent is imported.
   crossCloudV182: raw.crossCloudV182 === true,
   localLast: raw.localLast === true,
   orderVersion: Number.isInteger(raw.orderVersion) ? raw.orderVersion : 0
   };
 };
-const sameOrder = (a, b) => a.length === b.length && a.every((row, i) => row.provider === b[i].provider && row.model === b[i].model);
-// Upgrade only the exact stock order. Custom order and cloud permissions stay as saved.
+// Migrate only the free settings namespace. Older paid-era keys, consent,
+// and provider defaults were deliberately not carried into free-only mode.
 function migrateAiSettings(raw) {
-  if (!raw || typeof raw !== "object") return {};
-  let changed = false;
-  if ((Number.isInteger(raw.orderVersion) ? raw.orderVersion : 0) < ORDER_VERSION) {
-    if (!Array.isArray(raw.modelOrder)) { raw.modelOrder = DEFAULT_MODEL_ORDER.map((row) => ({ ...row })); changed = true; }
-    else {
-      const saved = sanitizeModelOrder(raw.modelOrder);
-      if (sameOrder(saved, LEGACY_DEFAULT_MODEL_ORDER)) { raw.modelOrder = DEFAULT_MODEL_ORDER.map((row) => ({ ...row })); changed = true; }
-    }
-    raw.orderVersion = ORDER_VERSION;
-    changed = true;
-  }
-  if (changed) {
-    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(cleanSettings(raw, false))); } catch {}
-  }
-  return raw;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) raw = {};
+  if ((Number.isInteger(raw.orderVersion) ? raw.orderVersion : 0) >= ORDER_VERSION) return raw;
+  const migrated = { ...raw, orderVersion: ORDER_VERSION };
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(cleanSettings(migrated, false))); } catch {}
+  return migrated;
 }
 export function loadAiSettings() {
   if (memorySettings) return cleanSettings(memorySettings);
@@ -534,16 +527,17 @@ export function buildTranslationPlan(settings = loadAiSettings(), { provider = s
 // Discovery can list all ranked candidates, but it never authorizes a send.
 // The batch caller must filter those candidates by explicit per-run consent.
 export function buildRankedTranslationPlan(settings = loadAiSettings(), { crossCloud = false, localAllowed = false, discover = false } = {}) {
-  const order = sanitizeModelOrder(settings.modelOrder);
+  const order = sanitizeModelOrder(settings.modelOrder, { keepUnavailable: true });
   const primary = order[0]?.provider;
   return (settings.autoFallback ? order : order.slice(0, 1)).map(({ provider, model }, index) => {
     const config = resolveAiConfig({ ...settings, [`${provider}Model`]: model }, provider);
-    const step = { provider, model, label: aiModelLabel(config), note: index === 0 ? "ראשון ברשימה" : "גיבוי לפי הסדר ששמרת" };
+    const step = { provider, model, label: aiModelLabel(config), savedRank: index + 1, note: index === 0 ? "ראשון ברשימה" : "גיבוי לפי הסדר ששמרת" };
+    if (provider !== "local" && !legalModel(provider, model)) step.skipped = "המזהה השמור אינו נתמך במסלול החינמי.";
     if (provider === "local" && index > 0 && !(settings.localLast && localAllowed)) step.skipped = "גיבוי מקומי לא הופעל";
     // Only the provider named in the first row can receive the first automatic
     // disclosure. Local-first is not consent to send to the first cloud provider.
     if (provider !== "local" && provider !== primary) {
-      if (!discover && !(settings.crossCloudV182 && crossCloud)) step.skipped = "נדרש אישור שיתוף בענן";
+      if (!discover && !(settings.crossCloudV182 && crossCloud) && !step.skipped) step.skipped = "נדרש אישור שיתוף בענן";
       else step.note = "דורש אישור שיתוף נפרד להרצה";
     }
     try { if (!step.skipped) { validateAiConfig(config); requireFreeTabKey(config); } } catch (err) { step.skipped = err.message; }
@@ -575,6 +569,14 @@ export function recommendedHebrewPlan(steps) {
     return i < 0 ? 50 : i;
   };
   return [...steps].sort((a,b) => score(a) - score(b));
+}
+
+// The exact same plan drives the consent preview and the batch runner.
+export function compileRankedRunPlan(steps, { mode = "saved", providers = [] } = {}) {
+  const approved = new Set(providers);
+  const ordered = mode === "hebrew" ? recommendedHebrewPlan(steps) : steps;
+  return ordered.map((step) => step.provider !== "local" && !step.skipped && !approved.has(step.provider)
+    ? { ...step, skipped: "הספק לא סומן להרצה הזו", unapproved: true } : step);
 }
 
 export function fallbackFailureKind(err, { exhausted = false } = {}) {

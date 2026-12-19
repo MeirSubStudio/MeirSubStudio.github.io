@@ -717,46 +717,44 @@ body.player-expanded > .toast-container .toast { pointer-events: none; }
 .ai-workspace [hidden] { display: none !important; }
 .ai-workspace .ai-run-summary { grid-template-columns: minmax(0, 1fr); }
 .ai-workspace:has(#aiRunConsent:not([hidden])) :is(.ai-run-summary, #aiProgressBox, #aiStopActions, #aiAdvanced, #btnAiStartRun, #btnAiResumeRun, #aiRunFeedback) { display: none; }
-.ai-consent-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; flex: 1; min-width: 0; }
-.ai-consent-actions p { font-size: .85rem; color: #d2e6ff; overflow-wrap: anywhere; min-width: 0; }
-.ai-consent-actions bdi { font-weight: 700; }
-.ai-consent-actions .btn-row { margin: 0; gap: 6px; }
-.ai-consent-actions .btn { min-height: 44px; justify-content: center; padding: 7px 12px; }
+.ai-consent-actions { display: flex; flex: 1; min-width: 0; }
+.ai-consent-actions .btn-row { display: flex; flex-wrap: wrap; justify-content: flex-start; width: 100%; margin: 0; gap: 6px; }
+.ai-consent-actions .btn { min-height: 44px; justify-content: center; padding: 7px 11px; }
+#btnAiCancelConsent { margin-inline-start: auto; }
+.ai-consent-lead { background: #102947; border: 1px solid #456994; border-radius: 10px; padding: 9px 11px; margin-block: 9px 12px; }
+.ai-consent-lead #aiConsentNext { font-size: 1rem; color: #f2f7ff; font-weight: 750; overflow-wrap: anywhere; }
+.ai-consent-start-model { overflow-wrap: anywhere; }
+.ai-consent-start-meta { display: block; font-size: .81rem; font-weight: 550; color: #c9ddfb; margin-block-start: 2px; }
+.ai-consent-lead #aiConsentSaved { color: #c9ddfb; margin-block-end: 3px; overflow-wrap: anywhere; }
+.ai-consent-blocked { padding-inline-start: 16px; margin: 5px 0 0; font-size: .82rem; color: #ffe0ae; overflow-wrap: anywhere; }
 .ai-consent-order, #aiConsentProviders { margin: 0; padding: 0; border: 0; min-inline-size: 0; }
-.ai-consent-order > legend, #aiConsentProviders > legend, .ai-consent-grid h5 { font-size: .91rem; color: #edf4ff; font-weight: 750; padding: 0; margin-block-end: 6px; }
+.ai-consent-order > legend, #aiConsentProviders > legend { font-size: .93rem; color: #edf4ff; font-weight: 750; padding: 0; margin-block-end: 6px; }
 .ai-order-switch { display: flex; flex-wrap: wrap; gap: 5px; }
 .ai-order-switch label { display: flex; align-items: center; gap: 6px; padding: 5px 10px; min-height: 44px; border: 1px solid #586a88; border-radius: 8px; cursor: pointer; font-size: .87rem; font-weight: 700; }
 .ai-order-switch label:has(:checked) { background: #2d3f70; border-color: #9ab6fb; color: #fff; }
 .ai-order-switch input, .ai-consent-option input { accent-color: #a6bcff; inline-size: 18px; block-size: 18px; flex: none; }
-#aiConsentOrderNote { margin-block: 5px 11px; }
-.ai-consent-grid { display: grid; gap: 10px 16px; }
-.ai-consent-grid:has(#aiConsentProviders:not([hidden])) { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
-.ai-consent-model-list { padding: 0; margin: 0; display: grid; gap: 5px; list-style: none; }
-.ai-consent-model { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; padding: 6px 9px; border: 1px solid #435472; background: #131f35; border-radius: 8px; line-height: 1.26; }
-.ai-consent-model[data-approved="true"] { border-color: #8faedf; background: #22385b; }
-.ai-consent-index { min-width: 23px; height: 23px; display: grid; place-items: center; background: #304465; color: #f2f6ff; border-radius: 6px; font-size: .79rem; font-weight: 750; }
-.ai-consent-model bdi { display: block; font-size: .88rem; font-weight: 750; color: #f2f6ff; overflow-wrap: anywhere; }
-.ai-consent-model small { display: block; font-size: .76rem; }
-.ai-consent-position { display: inline-block; color: #b8d6ff; font-size: .75rem; font-weight: 700; }
-.ai-consent-position:empty { display: none; }
-#aiConsentOptions { display: grid; gap: 5px; }
+#aiConsentOrderNote { margin-block: 5px 8px; }
+.ai-consent-model-list { padding: 0; margin: 5px 0 0; display: grid; gap: 4px; list-style: none; }
+.ai-consent-model { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; padding: 6px 8px; border: 1px solid #3e506e; border-radius: 7px; line-height: 1.3; }
+.ai-consent-model[data-approved="true"] { border-color: #7592c7; background: #20365a; }
+.ai-consent-index { min-width: 24px; display: grid; place-items: center; background: #304465; color: #f2f6ff; border-radius: 5px; font-size: .83rem; font-weight: 750; }
+.ai-consent-model bdi { font-size: .88rem; font-weight: 720; color: #f2f6ff; overflow-wrap: anywhere; }
+.ai-consent-model small { display: block; font-size: .79rem; overflow-wrap: anywhere; }
+.ai-consent-model[data-skipped="true"] .ai-consent-position { color: #ffdfaa; }
+#aiConsentOptions { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; }
 .ai-consent-option { display: flex; align-items: center; min-height: 44px; gap: 7px; padding: 4px 7px; border: 1px solid #526786; border-radius: 8px; background: #182845; cursor: pointer; }
 .ai-consent-option:has(:checked) { border-color: #a4b9ff; background: #293c68; }
-.ai-consent-option bdi { display: block; font-size: .88rem; font-weight: 700; color: #f1f7ff; overflow-wrap: anywhere; }
-.ai-consent-option small { display: block; color: #cedbf0; font-size: .73rem; }
-#aiConsentBlocked, #aiConsentHint { color: #ffdfaa; }
-#aiConsentHint:empty { display: none; }
-#aiConsentDetails, #aiConsentManual, #aiConsentMore { margin-block: 6px 0; }
-.ai-run-choice details > summary { color: #dbe5ff; cursor: pointer; padding-block: 5px; font-size: .85rem; }
+.ai-consent-option bdi { font-size: .88rem; font-weight: 700; color: #f1f7ff; overflow-wrap: anywhere; min-width: 0; }
+#aiRunConsentIntro { margin-block: 7px 0; }
+#aiConsentDetails, #aiConsentManual { margin-block: 5px 0; }
+.ai-run-choice details > summary { color: #dbe5ff; cursor: pointer; padding-block: 9px; font-size: .88rem; }
 .ai-run-choice details > p, #aiConsentManual > button { margin-block: 4px; }
-#aiConsentDetails li { overflow-wrap: anywhere; }
 .ai-advanced > .ai-group-body > #btnAiRestartCopy { justify-self: start; }
 @media (max-width: 610px) {
   .ai-run-choice { padding: 10px; }
-  .ai-consent-grid:has(#aiConsentProviders:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
   #aiConsentOptions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ai-consent-actions .btn-row { flex: 1 0 100%; }
-  #btnAiConfirmProviders { flex: 1; }
+  #btnAiConfirmProviders { flex: 1 0 100%; }
 }
 @media (max-width: 560px) {
   #aiTranslateModal { padding: max(6px, env(safe-area-inset-top)) 6px max(6px, env(safe-area-inset-bottom)); }

@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700;800&family=Heebo:wght@400;600;700;800;900&family=Rubik:ital,wght@0,400;0,600;0,800;1,400;1,700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=1.8.44" />
+  <link rel="stylesheet" href="./styles.css?v=1.8.45" />
 </head>
 <body>
   <!-- פס טעינה עליון -->
@@ -571,7 +571,7 @@
     <div class="modal-box glass modal-lg ai-workspace">
       <div class="modal-header ai-workspace-head">
         <div><h3 id="aiModalTitle">תרגום AI לעברית</h3><p class="small-note muted">תרגם מאנגלית. כתוביות שכבר תורגמו נשארות כמו שהן.</p></div>
-        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.44</span>
+        <span class="ai-free-pill" role="note">חינם בלבד · 1.8.45</span>
         <button type="button" class="icon-btn" aria-label="סגור חלון תרגום AI" data-close-modal="aiTranslateModal">✕</button>
       </div>
       <div id="aiWorkspaceBody" class="modal-body ai-workspace-body">
@@ -579,35 +579,30 @@
           <div><h4 id="aiRunSummaryTitle">תרגום כתוביות</h4><p id="aiRunSummarySaved" class="small-note" hidden></p><p id="aiRunRoute" class="small-note muted" aria-live="polite"></p></div>
         </section>
         <section id="aiRunConsent" class="ai-run-choice" aria-labelledby="aiRunConsentTitle" hidden>
-          <div class="ai-consent-heading"><h4 id="aiRunConsentTitle" tabindex="-1">מנועי תרגום מאנגלית לעברית</h4><span id="aiConsentCount" class="ai-consent-count" hidden></span></div>
-          <p id="aiRunConsentIntro" class="ai-consent-intro"></p>
-          <fieldset id="aiConsentOrder" class="ai-consent-order" hidden>
-            <legend>סדר להרצה הזאת</legend>
-            <div class="ai-order-switch">
-              <label><input type="radio" name="aiConsentOrder" value="hebrew" checked />מומלץ לעברית</label>
-              <label><input type="radio" name="aiConsentOrder" value="saved" />הסדר שלי</label>
-            </div>
-            <p id="aiConsentOrderNote" class="small-note"></p>
-          </fieldset>
-          <div class="ai-consent-grid">
-            <section id="aiConsentModels" aria-labelledby="aiConsentModelsTitle" hidden>
-              <h5 id="aiConsentModelsTitle">סדר הניסיון</h5>
-              <ol id="aiConsentModelList" class="ai-consent-model-list"></ol>
-              <details id="aiConsentMore" hidden><summary id="aiConsentMoreTitle"></summary><ol id="aiConsentModelMore" class="ai-consent-model-list" start="4"></ol></details>
-            </section>
-            <fieldset id="aiConsentProviders"><legend>למי מותר לשלוח?</legend><div id="aiConsentOptions"></div></fieldset>
+          <div class="ai-consent-heading"><h4 id="aiRunConsentTitle" tabindex="-1">אישור תרגום</h4><span id="aiConsentCount" class="ai-consent-count" hidden></span></div>
+          <div class="ai-consent-lead">
+            <p id="aiConsentSaved" class="small-note" hidden></p>
+            <p id="aiConsentNext" role="status" aria-live="polite"></p>
+            <ul id="aiConsentBlocked" class="ai-consent-blocked" hidden></ul>
           </div>
+          <fieldset id="aiConsentProviders"><legend>לאילו ספקים מותר לשלוח?</legend><div id="aiConsentOptions"></div></fieldset>
+          <p id="aiRunConsentIntro" class="ai-consent-intro"></p>
           <p id="aiConsentLocal" class="small-note" hidden></p>
-          <p id="aiConsentBlocked" class="small-note" hidden></p>
-          <details id="aiConsentDetails"><summary id="aiConsentDetailsTitle">פרטי המסלולים והבדיקות</summary>
-            <p class="small-note">המדידה הקודמת השוותה שני מסלולים על פרק אחד בלבד. רוב המודלים לא נמדדו. מכסה, מפתח וזמינות נבדקים בנפרד.</p>
-            <ul id="aiConsentUnavailable" class="fallback-list"></ul>
+          <details id="aiConsentDetails"><summary id="aiConsentDetailsTitle">סדר מלא ואפשרויות</summary>
+            <fieldset id="aiConsentOrder" class="ai-consent-order" hidden>
+              <legend>סדר להרצה הזאת בלבד</legend>
+              <div class="ai-order-switch">
+                <label><input type="radio" name="aiConsentOrder" value="saved" checked />הסדר שלי</label>
+                <label><input type="radio" name="aiConsentOrder" value="hebrew" />סדר ניסיון לעברית</label>
+              </div>
+              <p id="aiConsentOrderNote" class="small-note"></p>
+            </fieldset>
+            <ol id="aiConsentUnavailable" class="ai-consent-model-list"></ol>
           </details>
           <details id="aiConsentManual" hidden><summary>השתמש הפעם במודל שבחרתי ידנית</summary>
             <p id="aiRunChoiceText" class="small-note"></p>
             <button type="button" id="btnAiUsePickerOnce" class="btn btn-sm btn-glass"></button>
           </details>
-          <p id="aiConsentHint" class="small-note" role="status"></p>
         </section>
         <div id="aiProgressBox" class="progress-panel hidden">
           <div class="progress-top">
@@ -738,7 +733,7 @@
           </label>
         </div>
         <section class="panel-section order-panel" aria-labelledby="aiOrderTitle">
-          <h4 id="aiOrderTitle">סדר מודלים לתרגום מאנגלית לעברית</h4>
+          <h4 id="aiOrderTitle" tabindex="-1">סדר מודלים לתרגום מאנגלית לעברית</h4>
           <p class="small-note muted">התרגום מתחיל במסלול הראשון שזמין ושייך לספק שבחרת להרצה. אם הוא נכשל, עוברים לפי הסדר למסלול הבא שאישרת. זכאות ומכסה נבדקות אצל הספק.</p>
           <p class="small-note muted" id="aiOrderSelectionHelp">למודל אחד, לחץ על ״לראש״ בשורה שלו. לכמה מודלים, סמן אותם ולחץ על ״העבר לראש הרשימה״. הסדר היחסי ביניהם יישמר.</p>
           <div class="order-toolbar" id="aiOrderToolbar" tabindex="-1" role="group" aria-label="העברת מודלים מסומנים" aria-describedby="aiOrderSelectionHelp">
@@ -871,9 +866,9 @@
       </div>
       <div class="modal-footer ai-workspace-footer">
         <div id="aiConsentActions" class="ai-consent-actions" hidden>
-          <p id="aiConsentNext" role="status" aria-live="polite"></p>
           <div class="btn-row">
             <button type="button" id="btnAiConfirmProviders" class="btn btn-primary" disabled>אשר והתחל</button>
+            <button type="button" id="btnAiConsentEditOrder" class="btn btn-glass">עריכת סדר</button>
             <button type="button" id="btnAiConsentSettings" class="btn btn-glass" hidden>הגדרות ספק</button>
             <button type="button" id="btnAiCancelConsent" class="btn btn-glass">ביטול</button>
           </div>
@@ -1194,6 +1189,6 @@
   <!-- התראות צפות -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=1.8.44"></script>
+  <script type="module" src="./app.js?v=1.8.45"></script>
 </body>
 </html>
