@@ -25,10 +25,10 @@ try {
   await p.goto(origin);
   await p.waitForFunction(() => !!navigator.serviceWorker.controller);
   const ready = await p.evaluate(async () => {
-    const key = (await caches.keys()).find(k => k.endsWith(':v1.8.45'));
+    const key = (await caches.keys()).find(k => k.endsWith(':v1.8.46'));
     if (!key) return false;
     const bucket = await caches.open(key);
-    const routes = ['./index.html','./app.js?v=1.8.45','./styles.css?v=1.8.45','./translator-engine.js?v=1.8.45'];
+    const routes = ['./index.html','./app.js?v=1.8.46','./styles.css?v=1.8.46','./translator-engine.js?v=1.8.46'];
     return (await Promise.all(routes.map(url => bucket.match(new URL(url, location.href))))).every(Boolean) && (await fetch('/index.html')).ok;
   });
   assert.equal(ready,true);
@@ -36,12 +36,12 @@ try {
   const navigation = await p.goto(origin, {waitUntil:'load'});
   assert.equal(navigation.fromServiceWorker(),true);
   await p.locator('#btnOpenAiModal').click();
-  assert.match(await p.locator('.ai-free-pill').textContent(), /1\.8\.45/);
+  assert.match(await p.locator('.ai-free-pill').textContent(), /1\.8\.46/);
   await p.locator('#aiAdvanced > summary').click();
   await p.locator('#aiFallbackSection > summary').click();
   const rows = p.locator('#aiOrderList > li');
   const lastKey = await rows.last().getAttribute('data-order-key');
   await rows.last().locator('[data-order-action="top"]').click();
   assert.equal(await rows.first().getAttribute('data-order-key'),lastKey);
-  console.log('PASS cached 1.8.45 navigation and promotion while local origin is unavailable');
+  console.log('PASS cached 1.8.46 navigation and promotion while local origin is unavailable');
 } finally { await browser.close(); server.close(); }

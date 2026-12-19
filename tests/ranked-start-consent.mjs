@@ -75,7 +75,7 @@ async function scenario(name, opts, test) {
  const load=async()=>{
   await page.goto(origin);
   await page.waitForFunction(()=>document.querySelector('#btnOpenAiModal').onclick);
-  if(opts.gemini) await page.evaluate(k=>import('/translator-engine.js?v=1.8.45').then(m=>m.setTabAiCredential('gemini',k,{confirmFree:true})),mockGemini);
+  if(opts.gemini) await page.evaluate(k=>import('/translator-engine.js?v=1.8.46').then(m=>m.setTabAiCredential('gemini',k,{confirmFree:true})),mockGemini);
   await by('fileInputSubs').setInputFiles({name:'Synthetic.srt',mimeType:'text/plain',buffer:Buffer.from(subtitle(opts))});
   await page.waitForFunction(n=>+document.querySelector('#cueCountBadge').textContent===n,opts.n??6);
   for (let i=0;i<40;i++) {
@@ -123,11 +123,9 @@ try {
    assert.deepEqual(await by('aiConsentOptions').locator('input').evaluateAll(els=>els.map(x=>x.value)),['ovh']);
    assert.equal(await by('btnAiConfirmProviders').isDisabled(),true);
    await shot('blocked-classic-mobile');
-   await by('aiConsentDetails').locator('summary').click();
    assert.match(await by('aiConsentUnavailable').innerText(),/Pollinations Classic[\s\S]*לא זמין/);
    assert.match(await by('aiConsentUnavailable').innerText(),/ModelScope[\s\S]*חסר מפתח/);
    assert.match(await by('aiConsentUnavailable').innerText(),/OVHcloud[\s\S]*נדרש אישור/);
-   await by('aiConsentDetails').locator('summary').click();
    await check('ovh'); await click('btnAiConfirmProviders');
    await by('btnAiCancelRun').waitFor();
    await click('btnAiCancelRun');
@@ -139,7 +137,7 @@ try {
    await primary().click();
    assert.deepEqual(await by('aiConsentOptions').locator('input').evaluateAll(els=>els.map(x=>x.value)),['ovh']);
    await check('ovh');
-   await page.evaluate(async (model) => (await import('/translator-engine.js?v=1.8.45')).saveAiSettings({modelOrder:[{provider:'ovh',model}]}),deepseek);
+   await page.evaluate(async (model) => (await import('/translator-engine.js?v=1.8.46')).saveAiSettings({modelOrder:[{provider:'ovh',model}]}),deepseek);
    await click('btnAiConfirmProviders');
    assert.match(await by('aiBatchNotice').textContent(),/המסלולים השתנו.*לא נשלחו כתוביות/);
    assert.deepEqual(calls,[]);
@@ -213,6 +211,19 @@ try {
    await outcome('תורגמו 5 שורות');
    assert.deepEqual(calls.map(c=>c.model),[gem,mistral]); assert.deepEqual(dialogs,[]);
   });
+  for(const mobile of [false,true]) await scenario('498 missing, screenshot-shaped chooser opens directly on named models',{mobile,n:498,partial:false,gemini:true,settings:{...originalState,modelscopeKey:'fixture-key-only',pollinationsKey:'sk_fixture_quest_only',openrouterKey:'sk-or-v1-fixture_not_a_real_key',modelOrder:ranked(['classic',classic],['gemini',gem],['pollinations',AI_MODELS.pollinations[0]],['ovh',mistral],['modelscope',ms],['openrouter',AI_MODELS.openrouter[0]],['ovh',deepseek])}},async({by,primary,check,calls,shot})=>{
+   await primary().click();
+   assert.match(await by('aiConsentCount').innerText(),/498/);
+   assert.match(await by('aiConsentUnavailable').locator('li').first().innerText(),/openai-fast[\s\S]*HTTP 400/);
+   assert.equal(await by('aiConsentOptions').locator('input:checked').count(),0);
+   assert.equal(await by('btnAiConfirmProviders').isDisabled(),true);
+   await shot(mobile?'1.8.46-mobile-open':'1.8.46-desktop-open');
+   await check('ovh'); await check('gemini');
+   assert.match(await by('aiConsentNext').innerText(),/gemini-3.5-flash-lite[\s\S]*#2/);
+   await by('aiWorkspaceBody').evaluate(e=>e.scrollTop=0);
+   await shot(mobile?'1.8.46-mobile-ready':'1.8.46-desktop-ready');
+   assert.deepEqual(calls,[]);
+  });
   const both = { ...originalState, orderVersion: 1, modelOrder:ranked(['classic',classic],['modelscope',ms],['gemini',gem],['ovh',mistral],['ovh',deepseek]), modelscopeKey:'fixture-key-only' };
   await scenario('454 pending; saved order defaults, keeps the skipped rank and matches every caption POST',{
    n:455,settings:both,gemini:true,
@@ -224,15 +235,16 @@ try {
    assert.match(await by('aiConsentCount').innerText(),/454/);
    assert.match(await by('aiConsentSaved').innerText(),/Pollinations Classic/);
    assert.match(await by('aiConsentBlocked').innerText(),/#1.*HTTP 400/);
-   assert.equal(await by('aiConsentDetails').evaluate(e=>e.open),false);
+   assert.equal(await by('aiConsentOrder').isVisible(),true);
+   assert.equal(await by('aiConsentModels').isVisible(),true);
+   assert.match(await by('aiConsentUnavailable').locator('li').nth(1).innerText(), /ModelScope/);
    assert.equal(await by('aiConsentOptions').locator('input:checked').count(),0);
    await check('gemini');
    assert.match(await by('aiConsentNext').innerText(),/gemini-3.5-flash-lite[\s\S]*#3/);
    assert.match(await by('aiConsentBlocked').innerText(),/#2.*ModelScope.*לא סומן/);
    await check('modelscope');await check('ovh');
    assert.match(await by('aiConsentNext').innerText(),/ModelScope[\s\S]*#2/);
-   await shot('1.8.45-desktop-saved');
-   await by('aiConsentDetails').locator('summary').click();
+   await shot('1.8.46-desktop-saved');
    assert.equal(await by('aiConsentOrder').locator('input[value=saved]').isChecked(),true);
    const rows=by('aiConsentUnavailable').locator('li');
    assert.match(await rows.nth(0).innerText(),/Pollinations Classic/);
@@ -255,19 +267,18 @@ try {
    await primary().click(); await check('gemini');await check('modelscope');await check('ovh');
    assert.match(await by('aiConsentNext').innerText(),/ModelScope[\s\S]*#2/);
    await by('aiWorkspaceBody').evaluate(e=>e.scrollTop=0);
-   await shot('1.8.45-mobile-saved');
+   await shot('1.8.46-mobile-saved');
    for (const width of [390,320]) {
     await page.setViewportSize({width,height:720});
     assert(await by('btnAiConfirmProviders').evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth;}));
+    assert(await by('aiRunConsentIntro').evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;}));
     assert(await by('aiWorkspaceBody').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
    }
    await page.setViewportSize({width:390,height:844});
-   await by('aiConsentDetails').locator('summary').click();
    await by('aiConsentOrder').locator('input[value=hebrew]').check();
    assert.match(await by('aiConsentNext').innerText(),/gemini-3.5-flash-lite[\s\S]*#3/);
    await click('btnAiCancelConsent'); await primary().click();
    assert.equal(await by('aiConsentOptions').locator('input:checked').count(),0);
-   await by('aiConsentDetails').locator('summary').click();
    assert.equal(await by('aiConsentOrder').locator('input[value=saved]').isChecked(),true);
    await by('aiConsentOrder').locator('input[value=hebrew]').check();
    await check('gemini'); await check('modelscope');
@@ -279,7 +290,8 @@ try {
   },async({page,by,primary,check,click,calls,outcome})=>{
    await primary().click(); await check('ovh'); await check('gemini');
    assert.match(await by('aiConsentNext').innerText(),/OVHcloud[\s\S]*#3/);
-   assert.match(await by('aiConsentBlocked').innerText(),/#1.*gemini-older-unsupported/);
+   assert.match(await by('aiConsentSaved').innerText(),/gemini-older-unsupported/);
+   assert.match(await by('aiConsentBlocked').innerText(),/#1.*המזהה השמור אינו נתמך/);
    assert.match(await by('aiConsentBlocked').innerText(),/#2.*example\/paid-model/);
    assert.equal(await by('aiConsentOptions').locator('input[value=openrouter]').count(),0);
    await click('btnAiConsentEditOrder');

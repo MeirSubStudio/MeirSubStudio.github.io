@@ -107,3 +107,8 @@ Run `node tests/browser.mjs modeltop` with Chrome. The desktop keyboard and mobi
 ## SubStudio 1.8.45 saved order
 
 Run `PROOF=/path node tests/ranked-start-consent.mjs` with Chrome and Playwright Core. The test verifies an old persisted order, skipped ranks and reasons, data sent only to checked providers, request order for 454 pending lines, temporary trial order, editing and persistence across reload, a catalog rejection before any caption POST to that route, no automatic fallback when disabled, narrower layouts and sticky confirmation. External provider requests are intercepted. No real keys or subtitle files are used.
+
+
+## SubStudio 1.8.46 visible model chooser
+
+The ranked-start test now also checks that the named list and order switch appear without opening a disclosure, consent text remains in view with the confirmation, and phone widths of 390 and 320 px have no horizontal overflow.
