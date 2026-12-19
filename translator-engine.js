@@ -310,7 +310,7 @@ async function requestJson(url, init, label, onHeaders) {
     const retryAfterMs = Number.isFinite(delay) && delay <= 8.64e15 - headerNow ? Math.max(0, delay) : 0;
     let json;
     try { json = await res.json(); }
-    catch { if (res.ok) { controller.signal.throwIfAborted(); throw new AiRequestError(`${label}: התגובה מהשרת אינה JSON תקין.`, { kind: "bad_response" }); } }
+    catch { if (res.ok) { controller.signal.throwIfAborted(); throw new AiRequestError(`${label}: מעטפת התשובה מהשרת אינה JSON תקין. לא נשמרו שורות מהתשובה הזו.`, { kind: "bad_envelope" }); } }
     if (!res.ok) {
       if (url === `${CLASSIC_BASE}/openai` && res.status === 402 && retryAfterMs > 0 && retryAfterMs <= 50000) {
         throw Object.assign(new AiRequestError("Pollinations Classic: ממתין לחלון החינמי הבא.", { status: 402, kind: "classic_wait", retryAfterMs }), { retryAfterFromHeader: true });
@@ -1187,7 +1187,7 @@ const sourceMentions = (enLower, alt) => {
 // established spelling; several forms are reported as unresolved and every
 // observed form stays allowed (never guessed). Terms that are not names cannot
 // be aligned reliably and are only enforced when they are in the glossary.
-export function deriveEstablishedNames(pairs, glossaryText = "", customInstructionsText = "") {
+export function deriveEstablishedNames(pairs, glossaryText = "", customInstructionsText = "", { strict = false } = {}) {
   const gl = glossaryNameMap(glossaryText, customInstructionsText);
   const seen = new Map();
   for (const { en, he } of pairs || []) {
@@ -1198,14 +1198,15 @@ export function deriveEstablishedNames(pairs, glossaryText = "", customInstructi
       const rec = seen.get(key) || { display: cand.name, variants: new Map(), occurrences: 0, unmatched: 0 };
       rec.occurrences++;
       const target = latinSkeleton(cand.name);
-      let best = null, bestScore = 0;
+      let best = null, bestScore = 0, tied = false;
       for (const t of tokens) for (const strip of [0, 1]) {
         const surf = strip ? (/^[ובכלמשה]/.test(t) ? t.slice(1) : null) : t;
         if (!surf || surf.length < 2) continue;
         const score = skeletonSimilarity(target, hebrewTokenSkeleton(surf));
-        if (score > bestScore) { bestScore = score; best = surf; }
+        if (score > bestScore) { bestScore = score; best = surf; tied = false; }
+        else if (score === bestScore && surf !== best) tied = true;
       }
-      if (best && bestScore >= 0.6) rec.variants.set(best, (rec.variants.get(best) || 0) + 1);
+      if (best && bestScore >= (strict ? 0.85 : 0.6) && (!strict || !tied)) rec.variants.set(best, (rec.variants.get(best) || 0) + 1);
       else rec.unmatched++;
       seen.set(key, rec);
     }
@@ -1214,7 +1215,7 @@ export function deriveEstablishedNames(pairs, glossaryText = "", customInstructi
   for (const [key, rec] of seen) {
     if (!rec.variants.size) { unmatched.push({ name: rec.display, count: rec.unmatched }); continue; }
     const forms = [...rec.variants.entries()].sort((a, b) => b[1] - a[1]);
-    established.set(key, { display: rec.display, spellings: forms.map(([f]) => f) });
+    if (!strict || (forms.length === 1 && !rec.unmatched)) established.set(key, { display: rec.display, spellings: forms.map(([f]) => f) });
     if (forms.length > 1) unresolved.push({ name: rec.display, forms });
   }
   return { established, unresolved, unmatched };
@@ -1263,7 +1264,8 @@ export function validateNameFidelity(items, rows, { glossary = "", customInstruc
       // to transliterate; only the glossary makes its Hebrew spelling binding.
       if (!entry && cand.name.includes(" ")) continue;
       let preserved;
-      if (entry) preserved = entry.spellings.some((sp) => heText.includes(sp));
+      if (fromGlossary) preserved = fromGlossary.spellings.some((sp) => heText.includes(sp));
+      else if (entry) preserved = entry.spellings.some((sp) => tokens.some(t => t === sp || (/^[ובכלמשה]/.test(t) && t.slice(1) === sp)));
       else {
         const target = latinSkeleton(cand.name);
         preserved = target.length < 2 || units.some((unit) => skeletonSimilarity(target, unit) >= 0.6);
@@ -1312,21 +1314,34 @@ function buildSystemPrompt(opts = {}) {
     opts.criticPass ? "Before returning in this same request, check for mistranslated idioms, gender carried across the wrong role, unsupported gender or number, inconsistent names, split-sentence repetition, leftover Latin-script fragments, and misplaced punctuation." : "",
     custom ? `The user added custom translation instructions for this project. Follow them where they fit this request, and use your own judgment where they are unclear or conflict with the rules above. The JSON output contract, the cue indices and the no-extra-content rules always win over custom instructions:\n${custom}` : "",
     opts.establishedNames?.size && opts.shareTranslated !== false ? "established_names maps source names to the Hebrew spellings already used in this project's existing translation. Use exactly these spellings for those names; they override your own transliteration." : "",
-    'Return only valid JSON, exactly one object per requested i: [{"i":0,"he":"תרגום"}]. No explanations or Markdown.'
+    'Return only valid JSON, exactly one object per requested i: [{"i":0,"he":"HEBREW_TEXT"}]. The index and HEBREW_TEXT are examples only: copy each requested i exactly and put its translation in he. No explanations or Markdown.'
   ].filter(Boolean).join("\n");
 }
 
 function extractJsonArray(rawText) {
-  const clean = String(rawText || "").trim().replace(/^<think>[\s\S]*?<\/think>\s*/i, "").replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1").trim();
-  try {
-    const direct = JSON.parse(clean);
-    if (Array.isArray(direct)) return direct;
-    if (Array.isArray(direct?.translations)) return direct.translations;
-  } catch {}
-  const s = clean.indexOf("[");
-  const e = clean.lastIndexOf("]");
-  if (s === -1 || e === -1 || e <= s) throw new Error("תגובת ה-AI לא הכילה מערך JSON תקין");
-  return JSON.parse(clean.slice(s, e + 1));
+  const cleaned = String(rawText || "").trim().replace(/^<think>[\s\S]*?<\/think>\s*/i, "").trim();
+  const wrapped = cleaned.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const json = wrapped ? wrapped[1] : cleaned;
+  const data = JSON.parse(json);
+  // JSON.parse silently takes the last value of a duplicate key. Reject the
+  // whole reply instead: a second i or he can change which cue gets written.
+  // The tokenizer is used only after strict parsing and skips quoted strings
+  // as units, so brackets, escaped quotes and colons in caption text are inert.
+  const containers = [];
+  for (const token of json.matchAll(/"(?:[^"\\]|\\[\s\S])*"\s*(:)?|[{}\[\]]/g)) {
+    const type = token[0][0];
+    if (type === "{" || type === "[") containers.push(type === "{" ? new Set() : null);
+    else if (type === "}" || type === "]") containers.pop();
+    else if (token[1]) {
+      const key = JSON.parse(token[0].slice(0, -1));
+      const keys = containers.at(-1);
+      if (keys.has(key)) throw new Error("Ambiguous translation field");
+      keys.add(key);
+    }
+  }
+  if (Array.isArray(data)) return data;
+  if (data && Object.hasOwn(data, "translations") && Array.isArray(data.translations)) return data.translations;
+  throw new Error("Missing translation array");
 }
 
 const CHAT_ENDPOINTS = Object.freeze({ modelscope: `${MODELSCOPE_BASE}/chat/completions`, ovh: `${OVH_BASE}/chat/completions`,
@@ -1553,7 +1568,7 @@ async function callFreeChat(systemPrompt, userPrompt, config, signal, { beforeCl
   const parts = json?.candidates?.[0]?.content?.parts;
   const text = provider === "gemini" ? (Array.isArray(parts) ? parts.filter(part => part?.thought !== true && typeof part?.text === "string").map(part => part.text).join("") : "")
     : json?.choices?.[0]?.message?.content;
-  if (typeof text !== "string" || !text.trim()) throw new AiRequestError(`${aiModelLabel(config)}: התקבלה תגובה ללא תרגום.`, { kind: "bad_response", retryable: true });
+  if (typeof text !== "string" || !text.trim()) throw Object.assign(new AiRequestError(`${aiModelLabel(config)}: התקבלה תגובה ללא תרגום.`, { kind: "bad_response" }), { translationShape: true });
   return text.trim();
 }
 
@@ -1576,6 +1591,7 @@ export async function translateCueBatch({ items, context = [], continuity = [], 
   const label = aiModelLabel(config);
   signal?.throwIfAborted();
   if (!items.length) return [];
+  const fidelityError = (list) => Object.assign(new AiRequestError(`${label}: ${list[0].detail}. לא נשמרו שורות מהתשובה הזו.`, { kind: "bad_response" }), { fidelity: true });
   if (config.provider === "local") {
     const translator = await prepareLocalTranslator(signal, { allowDownload: opts.allowLocalDownload === true, onProgress: opts.onLocalProgress });
     const out = [];
@@ -1588,11 +1604,15 @@ export async function translateCueBatch({ items, context = [], continuity = [], 
       out.push({ i: item.i, he: opts.autoRtl !== false ? fixHebrewTypography(he) : he });
     }
     signal?.throwIfAborted();
+    if (opts.validateSource !== false && (opts.establishedNames?.size || opts.enforceGlossaryTerms)) {
+      const problems = validateNameFidelity(items, out, opts);
+      if (problems.length) throw fidelityError(problems);
+    }
     return out;
   }
 
   const sysPrompt = buildSystemPrompt(opts) + (items.length === 1
-    ? `\nFor this one cue, return a JSON array with one object, exactly [{"i":${Number(items[0].i)},"he":"תרגום"}], with the translated caption replacing the sample Hebrew text. Never return a bare caption or a JSON string.` : "");
+    ? `\nFor this one cue, return a JSON array with one object, exactly [{"i":${Number(items[0].i)},"he":"HEBREW_TEXT"}], with the translated caption replacing HEBREW_TEXT. Never return a bare caption or a JSON string.` : "");
   const payload = {
     ...(opts.title ? { title: String(opts.title).slice(0, 500) } : {}),
     ...(opts.glossary ? { glossary: String(opts.glossary).slice(0, 12000) } : {}),
@@ -1615,22 +1635,26 @@ export async function translateCueBatch({ items, context = [], continuity = [], 
 
   const requestAndParse = async (extraRule = "") => {
     const raw = await callFreeChat(extraRule ? `${sysPrompt}\n${extraRule}` : sysPrompt, userPrompt, config, signal, opts);
+    const invalid = (detail) => Object.assign(new AiRequestError(`${label}: ${detail}. לא נשמרו שורות מהתשובה הזו.`, { kind: "bad_response" }), { translationShape: true });
     let parsed;
     try { parsed = extractJsonArray(raw); }
-    catch { throw new AiRequestError(`${label}: המודל לא החזיר JSON תקין. האצווה לא נשמרה. נסה אצווה קטנה יותר או מודל אחר.`, { kind: "bad_response", retryable: true }); }
-    const expected = new Set(items.map((item) => Number(item.i)));
+    catch { throw invalid("המודל לא החזיר מערך JSON תקין"); }
+    const expected = new Set(items.map(({ i }) => i));
+    if (parsed.length !== expected.size) throw invalid("מספר השורות בתשובה אינו תואם למספר השורות שנשלחו");
     const seen = new Set();
     const rows = parsed.map((row) => {
-      const i = (typeof row?.i === "number" || /^\d+$/.test(String(row?.i))) ? Number(row.i) : NaN;
-      const he = typeof row?.he === "string" ? row.he.replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "").trim() : "";
-      if (!expected.has(i) || seen.has(i) || !he) throw new AiRequestError(`${label}: המודל החזיר שורה חסרה או אינדקס שגוי. האצווה לא נשמרה. נסה אצווה קטנה יותר או מודל אחר.`, { kind: "bad_response" });
+      const id = row?.i;
+      const i = typeof id === "string" && /^(?:0|[1-9][0-9]*)$/.test(id) ? Number(id) : id;
+      if (!Number.isSafeInteger(i) || !expected.has(i) || seen.has(i)) throw invalid("בתשובה יש אינדקס חסר, כפול או לא צפוי");
       seen.add(i);
+      const he = typeof row.he === "string" ? row.he.replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "").trim() : "";
       // Models sometimes echo style markup. Store its visible text, not instructions for a subtitle renderer.
       const visible = he.replace(/\{\\[^}]*\}|<\/?(?:i|b|u|font|c)[^>]*>/gi, "").trim();
-      if (!visible || !/[\u05D0-\u05EA]/.test(visible)) throw new AiRequestError(`${label}: התקבלה כתובית ללא טקסט בעברית. האצווה לא נשמרה.`, { kind: "bad_response" });
-      return { i, he: opts.autoRtl !== false ? fixHebrewTypography(visible) : visible };
+      if (!visible || !/[\u05D0-\u05EA]/.test(visible)) throw invalid("אחת השורות לא מכילה תרגום לעברית");
+      const rendered = opts.autoRtl !== false ? fixHebrewTypography(visible) : visible;
+      if (typeof rendered !== "string" || !/[\u05D0-\u05EA]/.test(rendered)) throw invalid("אחת השורות לא מכילה תרגום לעברית");
+      return { i, he: rendered };
     });
-    if (seen.size !== expected.size) throw new AiRequestError(`${label}: המודל לא החזיר תרגום לכל השורות. האצווה לא נשמרה. נסה אצווה קטנה יותר או מודל אחר.`, { kind: "bad_response" });
     return rows;
   };
 
@@ -1638,7 +1662,6 @@ export async function translateCueBatch({ items, context = [], continuity = [], 
   if (opts.validateSource !== false) {
     const problems = validateNameFidelity(items, output, opts);
     if (problems.length) {
-      const fidelityError = (list) => Object.assign(new AiRequestError(`${label}: ${list[0].detail}. האצווה לא נשמרה. נסה אצווה קטנה יותר, מודל אחר, או עדכן את המילון.`, { kind: "bad_response" }), { fidelity: true });
       // One corrective retry on the same model and credential, with the exact
       // violations spelled out, before the caller's split/retry/fallback path.
       // Classic's anonymous window allows one request per slot, so without a

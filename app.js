@@ -6,7 +6,7 @@ import {
   analyzeSubtitlesQa, isAssSource, parseAssDocument, exportAssDocument, isHebrewDialogue, cueDisplayDirection, cueReadingMetrics, subtitleReadingLimit, countSubtitleChars,
   looksUntranslatedEnglish, isPreservedRomaji, findPreservedRomaji, findMissingAssDialogue, QA_LINE_LIMIT, QA_MIN_DURATION, QA_MAX_DURATION, QA_MAX_AUTO_OVERLAP, qaLineWrap
 } from "./subtitle-engine.js";
-import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateProjectCues as translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, isTabKeyProvider, setTabAiCredential, GEMINI_LOCAL_KEY, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions, CLASSIC_PROJECT_PAUSED, deriveEstablishedNames, modelTemporarilyUnavailable, providerCoolingDown, openRouterCooldown, aiRouteLimit, compileRankedRunPlan, hebrewRouteEvidence, buildHebrewTrialCandidates, recommendedHebrewPlan } from "./translator-engine.js?v=1.8.49";
+import { loadAiSettings, saveAiSettings, resetRecommendedAiSettings, translateProjectCues as translateCueBatch, prepareTranslationScene, testAiConnection, checkOpenRouterQuota, describeOpenRouterQuota, validateAiConfig, AI_MODELS, AI_KEY_LINKS, AI_LABELS, checkFreeCloudConfig, legacyAiSettingsPresent, MODEL_NOTES, aiModelLabel, aiSelectionNotice, resolveAiConfig, buildTranslationPlan, buildRankedTranslationPlan, nextPlanStepIndex, fallbackFailureKind, sanitizeModelOrder, MAX_MODEL_ORDER, fetchProviderModels, listAiCredentials, maskAiCredential, credentialRotationAllowed, isTabKeyProvider, setTabAiCredential, GEMINI_LOCAL_KEY, AI_CLOUD_PROVIDERS, DEFAULT_AI_CUSTOM_INSTRUCTIONS, migrateAiInstructions, CLASSIC_PROJECT_PAUSED, deriveEstablishedNames, modelTemporarilyUnavailable, providerCoolingDown, openRouterCooldown, aiRouteLimit, compileRankedRunPlan, hebrewRouteEvidence, buildHebrewTrialCandidates, recommendedHebrewPlan } from "./translator-engine.js?v=1.8.50";
 import {
   BROWSER_MUX_SAFE_LIMIT_BYTES, triggerBlobDownload,
   muxMkvInBrowser, exportUnlimitedMkvMuxBundle
@@ -2023,6 +2023,7 @@ function shortFailReasonBase(err) {
     case "server": return err.status ? `הספק לא זמין כרגע (HTTP ${err.status})` : "הספק לא זמין כרגע";
     case "timeout": return "זמן ההמתנה לספק הסתיים";
     case "network": return "אין חיבור לספק";
+    case "bad_envelope":
     case "bad_response": {
       const detail = err?.message || "התקבלה תגובה לא תקינה מהמודל";
       const separator = detail.indexOf(": ");
@@ -2042,7 +2043,7 @@ function preciseFailure(err, failure, provider) {
   switch (failure) {
     case "classic_model": case "classic_unavailable": return `${err.message} בחר ספק אחר או בדוק את התרגום המקומי.`;
     case "ovh_long_quota": return err.message;
-    case "batch_size": return `${err.message} הקטן את האצווה או בחר מודל אחר.`;
+    case "batch_size": return `${err.message} אם הכשל חוזר, בחר מודל אחר או תרגם את השורות שנותרו ידנית.`;
     case "content_blocked": return `${err.message} אפשר לבדוק את השורות שלא נשמרו ידנית או להשתמש בתרגום מקומי בדפדפן תומך.`;
     case "request_format": return err.message;
     case "model_gone": return `${err.message.includes("לא נשלחו") ? "המודל לא מופיע בקטלוג החינמי; לא נשלחו אליו כתוביות" : "הספק דחה את מזהה המודל"}${err.status ? ` (HTTP ${err.status})` : ""}. ${model}${resume}`;
@@ -2064,7 +2065,8 @@ function preciseFailure(err, failure, provider) {
     case "server": return err?.stage === "preflight"
       ? `בדיקת הגישה לספק נכשלה לפני שליחת כתוביות${err.status ? ` (HTTP ${err.status})` : ""}. נסה שוב מאוחר יותר או בחר ספק אחר.`
       : `הספק דיווח על תקלה זמנית${err?.status ? ` (HTTP ${err.status})` : ""}. זה לא מעיד על מפתח שגוי. נסה שוב מאוחר יותר או בחר ספק אחר.${resume}`;
-    case "bad_response": return err?.fidelity ? `${shortFailReason(err)}. בחר מודל אחר, או תקן את הכתיב הצפוי במילון אם הוא שגוי.` : `${shortFailReason(err)}. הקטן את האצווה או בחר מודל אחר.${resume}`;
+    case "bad_envelope": return `${shortFailReason(err)}. אפשר לנסות שוב בהמשך או לבחור ספק אחר.${resume}`;
+    case "bad_response": return err?.fidelity ? `${shortFailReason(err)}. בחר מודל אחר, או תקן את הכתיב הצפוי במילון אם הוא שגוי.` : `${shortFailReason(err)}. אפשר לבחור מודל אחר או לתרגם את השורות שנותרו ידנית.${resume}`;
     default: return err?.message || "התרגום לא הושלם. נסה מודל אחר.";
   }
 }
@@ -2503,7 +2505,7 @@ function showBatchSelection({ offers, picked, localOnly, resume, selection, targ
     const providers = new Set(steps.map((s) => s.provider));
     if (providers.size === 1 && providers.has("local")) return "הכתוביות נשארות בדפדפן. אם צריך, הדפדפן יוריד חבילת שפה בלי לשלוח כתוביות.";
     const brokers = ["openrouter", "pollinations"].filter((p) => providers.has(p));
-    return "הספקים המוצגים בלבד עשויים לקבל שורות חסרות והקשר לא מתורגם (כולל תזמון, מיקום ושם דובר), שם יצירה, מילון והנחיות. מפתח נשלח רק לספק שלו. האישור להרצה זו בלבד."
+    return "הספקים המוצגים בלבד עשויים לקבל שורות חסרות והקשר לא מתורגם (כולל תזמון, מיקום ושם דובר), שם יצירה, מילון והנחיות. תרגומים שמורים לא נשלחים; המילון וכתיבי שמות חד-משמעיים ייבדקו גם בדפדפן. מפתח נשלח רק לספק שלו. האישור להרצה זו בלבד."
       + (brokers.length ? " שירות תיווך מנתב למפעיל המודל שנבחר." : "")
       + ([...providers].some(isTabKeyProvider) ? " האתר לא יכול לאמת חיוב במפתח שסימנת כחינמי." : "");
   };
@@ -2779,6 +2781,16 @@ async function runBatchAiTranslation({ resume = false, alt = null, decision = nu
   // Normal runs can use only the source context that was in the project at
   // approval. Never send a confirmed translation or a later edit as context.
   const protectContext = !alt || alt.protectSaved;
+  // Learn only unambiguous established names in the browser, including ones
+  // committed earlier in this run. Saved Hebrew is never sent on normal runs.
+  // Glossary and explicit instructions keep precedence when styles conflict.
+  const refreshLocalContinuity = () => {
+    if (alt) return;
+    opts.establishedNames = deriveEstablishedNames(state.cues.flatMap(c =>
+      c.original && isHebrewDialogue(c.text) && c.id !== state.editingCueId && !state.editorDrafts.has(c.id)
+        ? [{ en: c.original, he: c.text }] : []), opts.glossary, opts.customInstructions, { strict: true }).established;
+    opts.enforceGlossaryTerms = true;
+  };
   const contextBaseline = protectContext ? pending?.context || new Map(state.cues.map((c) => [c, cueRevision(c)])) : null;
   const assertCloudOnline = () => {
     if (navigator.onLine === false) throw Object.assign(new Error("אין חיבור לאינטרנט. לא יישלחו בקשות נוספות עד שתחדש את התרגום."), { kind: "offline", stage: "preflight" });
@@ -2841,6 +2853,7 @@ async function runBatchAiTranslation({ resume = false, alt = null, decision = nu
 
   try {
     await checkpointRun();
+    refreshLocalContinuity();
     const fallbackStillApproved = (step) => {
       if (!step || !approvedRoutes.has(orderModelKey(step))) return false;
       const currentSettings = loadAiSettings();
@@ -2859,15 +2872,11 @@ async function runBatchAiTranslation({ resume = false, alt = null, decision = nu
       if (!slice.length) { updateProgress(); continue; }
       $("aiProgressLabel").textContent = `מתרגם ${start + 1}–${Math.min(targets.length, start + batchSize)} מתוך ${targets.length} · ${aiModelLabel(config)}`;
 
-      // Split only the failed partition; keep a bound per batch, not per
-      // model for the entire file. Reload the source and surrounding context
-      // on each attempt so committed and edited cues cannot slip into a later
-      // partition or across to an approved backup after a wait.
-      const groups = [];
-      const cueIndices = new Map(slice.map((entry, i) => [entry, i]));
-      const maxGroup = smallerGroups.get(orderModelKey(config)) || slice.length;
-      for (let i = 0; i < slice.length; i += maxGroup) groups.push({ entries: slice.slice(i, i + maxGroup), depth: 0, loneTried: false, driftRetries: 0 });
-      let extraGroupRequests = 0;
+      // Shrink uncommitted groups only. Keep the adaptive size cap separate for
+      // each route and a bounded error-recovery budget per window and route.
+      const makeGroup = (entries) => ({ entries, retried: new Set(), driftRetries: 0 });
+      const groups = [makeGroup(slice)];
+      const recoveryByRoute = new Map();
       while (groups.length) {
         if (state.aiAbortCtrl.signal.aborted) break;
         const group = groups.shift();
@@ -2877,6 +2886,12 @@ async function runBatchAiTranslation({ resume = false, alt = null, decision = nu
         if (state.projectId !== runRecord.projectId || !group.entries.every(({ c, idx }) => state.cues[idx] === c)) {
           throw new Error("סדר הכתוביות השתנה. הפעל שוב כדי לשלוח את ההקשר הנכון.");
         }
+        const routeKey = orderModelKey(config);
+        const cap = smallerGroups.get(routeKey) || group.entries.length;
+        if (group.entries.length > cap) {
+          groups.unshift(makeGroup(group.entries.slice(cap)));
+          group.entries = group.entries.slice(0, cap);
+        }
         const pending = group.entries.filter(unchanged);
         skippedCount += group.entries.length - pending.length;
         const linkedContext = [];
@@ -2885,8 +2900,11 @@ async function runBatchAiTranslation({ resume = false, alt = null, decision = nu
           ...(protectContext && { shareTranslated: false, omitCue: omitNormal }),
           onContextCue: (idx) => { const c = state.cues[idx]; linkedContext.push({ c, idx, revision: cueRevision(c) }); }
         });
-        const requests = scene.items.map((row) => ({ ...row, i: cueIndices.get(pending[row.i]) }));
-        activeEntries = new Map(requests.map(({ i }) => [i, slice[i]]));
+        // Use the project's absolute cue positions, not counters that repeat
+        // on every window. A stale answer from a previous window cannot match.
+        const requests = scene.items.map((row) => ({ ...row, i: pending[row.i].idx }));
+        const requestedIds = new Set(requests.map(({ i }) => i));
+        activeEntries = new Map(pending.filter(({ idx }) => requestedIds.has(idx)).map(entry => [entry.idx, entry]));
         group.entries = [...activeEntries.values()];
         skippedCount += pending.length - group.entries.length;
         // Rows changed since a previous request are never written or re-sent.
@@ -2960,27 +2978,35 @@ async function runBatchAiTranslation({ resume = false, alt = null, decision = nu
             await waitForAiRetry(waitMs, state.aiAbortCtrl.signal);
             continue;
           }
-          if ((err?.kind === "bad_response" || err?.kind === "batch_size") && fallbackStillApproved(runnable[stepIdx])) {
-            if (group.entries.length > 1 && group.depth < 3 && extraGroupRequests < 8) {
-              extraGroupRequests++;
-              const mid = Math.ceil(group.entries.length / 2);
-              if (err.kind === "batch_size") {
-                const key = orderModelKey(config);
-                smallerGroups.set(key, Math.min(smallerGroups.get(key) || mid, mid));
+          const outputFailure = (err?.kind === "bad_response" || err?.kind === "batch_size") && !(err?.fidelity && config.provider === "local");
+          const brokenEnvelope = err?.kind === "bad_envelope" && err.stage !== "preflight";
+          if ((outputFailure || brokenEnvelope) && fallbackStillApproved(runnable[stepIdx])) {
+            const recovery = recoveryByRoute.get(routeKey) || { errors: 0, envelopeRetried: false };
+            recoveryByRoute.set(routeKey, recovery);
+            if (recovery.errors < 8) {
+              const size = group.entries.length;
+              if (outputFailure && size > 1) {
+                recovery.errors++;
+                const mid = Math.ceil(size / 2);
+                if (err.translationShape || err.kind === "batch_size") smallerGroups.set(routeKey, mid);
+                groups.unshift(makeGroup(group.entries.slice(0, mid)), makeGroup(group.entries.slice(mid)));
+                const message = `התשובה לא נשמרה. מנסה קבוצות קטנות יותר באותו מודל · עד ${mid} שורות בקבוצה.`;
+                $("aiProgressLog").textContent = message;
+                switchEvents.push(`${aiModelLabel(config)} · ${shortFailReason(err)} · פיצול ${size} ← ${mid}`);
+                renderFallbackEvents(switchEvents);
+                if (config.provider !== "local") await waitForAiRetry(1200, state.aiAbortCtrl.signal);
+                break;
               }
-              groups.unshift(
-                { entries: group.entries.slice(0, mid), depth: group.depth + 1, loneTried: false, driftRetries: 0 },
-                { entries: group.entries.slice(mid), depth: group.depth + 1, loneTried: false, driftRetries: 0 }
-              );
-              $("aiProgressLog").textContent = `⏳ ${shortFailReason(err)}. מפצל לקבוצות קטנות יותר באותו מודל ובאותו מפתח (${aiModelLabel(config)})...`;
-              break;
-            }
-            if (!group.loneTried && err.kind !== "batch_size" && extraGroupRequests < 8) {
-              extraGroupRequests++;
-              group.loneTried = true;
-              $("aiProgressLog").textContent = `⏳ ${shortFailReason(err)}. מנסה שוב את הקבוצה הקטנה באותו מודל ובאותו מפתח...`;
-              await waitForAiRetry(1200, state.aiAbortCtrl.signal);
-              continue;
+              // An invalid HTTP body isn't evidence the caption batch is too
+              // large. Give the same route one delayed retry instead of splitting.
+              if ((brokenEnvelope && !recovery.envelopeRetried) || (err.kind === "bad_response" && !group.retried.has(routeKey))) {
+                recovery.errors++;
+                if (brokenEnvelope) recovery.envelopeRetried = true;
+                else group.retried.add(routeKey);
+                $("aiProgressLog").textContent = "התשובה לא נשמרה. מנסה שוב באותו מודל ובאותו מפתח.";
+                if (config.provider !== "local") await waitForAiRetry(1200, state.aiAbortCtrl.signal);
+                continue;
+              }
             }
           }
           const failure = fallbackFailureKind(err, { exhausted: true });
@@ -3013,6 +3039,7 @@ async function runBatchAiTranslation({ resume = false, alt = null, decision = nu
             throw new Error(`${message}${retryExplanation(err)}${pin} ${scopeNote}`);
           }
           config = resolveAiConfig({ ...settings, [`${runnable[stepIdx].provider}Model`]: runnable[stepIdx].model }, runnable[stepIdx].provider);
+          refreshLocalContinuity();
           noteSwitch(failedLabel, aiModelLabel(config));
           $("aiProgressLabel").textContent = `מתרגם ${start + 1}–${Math.min(targets.length, start + batchSize)} מתוך ${targets.length} · ${aiModelLabel(config)}`;
         }
@@ -5975,7 +6002,7 @@ function bindEvents() {
         const {ai,ass} = prefs;
         const safeAi = Object.fromEntries(['provider','autoFallback','rankedMode','modelOrder','localLast',...AI_CLOUD_PROVIDERS.map(p => `${p}Model`)].map(k => [k,ai[k]]));
         const recovery = JSON.stringify(buildFullBackup({project:projectBackupObject(buildSessionSnapshot()),
-          archives, settings:{ai:safeAi,ass,player:mediaControls.soundPreferences(),export:exportOptions(),playbackRate:prefs.playbackRate}, previewFontsBase64:encodeBackupFonts(localAssFonts).data, sealedKeys:null, appVersion:'1.8.49'}));
+          archives, settings:{ai:safeAi,ass,player:mediaControls.soundPreferences(),export:exportOptions(),playbackRate:prefs.playbackRate}, previewFontsBase64:encodeBackupFonts(localAssFonts).data, sealedKeys:null, appVersion:'1.8.50'}));
         assertNoPlainSecrets(recovery, knownSecrets());
         if (archives.length > 60 || new Blob([recovery]).size > SITE_BACKUP_LIMIT) throw new Error('עותק הבטיחות המקומי גדול מדי. לא בוצע שחזור.');
         clearTimeout(saveTimer);
@@ -6033,7 +6060,7 @@ function bindEvents() {
         .map((row) => ({ id: row.id, kind: row.kind, name: row.name || "", cueCount: row.cueCount || 0, updatedAt: row.updatedAt || "", snapshot: projectBackupObject(row.snapshot) }));
       if (archives.length > 60) throw new BackupError("יש יותר מ-60 פריטים בארכיון ובגרסאות בשם. אפשר לייצא את הפרויקט הפתוח בנפרד; דבר לא נמחק.");
       const backup = buildFullBackup({ project: projectBackupObject(buildSessionSnapshot()), settings: { ai, ass: { typography, legacyRtl }, player, export:exportOptions(), playbackRate:Number($("playbackRateSel").value) || 1 },
-        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.49" });
+        archives, previewFontsBase64: encodeBackupFonts(localAssFonts).data, sealedKeys, appVersion: "1.8.50" });
       const textOut = JSON.stringify(backup);
       assertNoPlainSecrets(textOut, allSecrets);
       if (textOut.length > SITE_BACKUP_LIMIT) throw new BackupError("הגיבוי גדול מהמגבלה (192 MB). ייצא את הפרויקט והארכיון בנפרד.");
