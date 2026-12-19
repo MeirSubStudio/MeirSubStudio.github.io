@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {AI_MODELS, DEFAULT_MODEL_ORDER} from '../translator-engine.js';
+import {AI_MODELS, DEFAULT_MODEL_ORDER, LEGACY_DEFAULT_MODEL_ORDER} from '../translator-engine.js';
 import {catalogs, urls} from './fixtures.mjs';
 const {chromium,firefox} = await import(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 const root = process.env.SUBSTUDIO_TEST_ROOT || fileURLToPath(new URL('../', import.meta.url));
@@ -75,7 +75,7 @@ async function scenario(name, opts, test) {
  const load=async()=>{
   await page.goto(origin);
   await page.waitForFunction(()=>document.querySelector('#btnOpenAiModal').onclick);
-  if(opts.gemini) await page.evaluate(k=>import('/translator-engine.js?v=1.8.44').then(m=>m.setTabAiCredential('gemini',k,{confirmFree:true})),mockGemini);
+  if(opts.gemini) await page.evaluate(k=>import('/translator-engine.js?v=1.8.45').then(m=>m.setTabAiCredential('gemini',k,{confirmFree:true})),mockGemini);
   await by('fileInputSubs').setInputFiles({name:'Synthetic.srt',mimeType:'text/plain',buffer:Buffer.from(subtitle(opts))});
   await page.waitForFunction(n=>+document.querySelector('#cueCountBadge').textContent===n,opts.n??6);
   for (let i=0;i<40;i++) {
@@ -118,15 +118,15 @@ try {
    await outcome('תורגמו 6 שורות');
    assert.deepEqual(calls.map(c=>c.model),[DEFAULT_MODEL_ORDER[0].model]); assert.deepEqual(dialogs,[]);
   });
-  await scenario('screenshot state with blocked Classic and missing keys, recovered in-place',{settings:originalState,n:498,partial:false,mobile:true},async({by,click,primary,check,calls,dialogs,shot})=>{
+  await scenario('screenshot state with blocked Classic and missing keys, recovered in-place',{settings:{...originalState,orderVersion:0,modelOrder:LEGACY_DEFAULT_MODEL_ORDER},n:498,partial:false,mobile:true},async({by,click,primary,check,calls,dialogs,shot})=>{
    await primary().click();
    assert.deepEqual(await by('aiConsentOptions').locator('input').evaluateAll(els=>els.map(x=>x.value)),['ovh']);
    assert.equal(await by('btnAiConfirmProviders').isDisabled(),true);
    await shot('blocked-classic-mobile');
    await by('aiConsentDetails').locator('summary').click();
-   assert.match(await by('aiConsentUnavailable').innerText(),/Pollinations Classic.*לא זמין/);
-   assert.match(await by('aiConsentUnavailable').innerText(),/Google Gemini.*חסר מפתח/);
-   assert.match(await by('aiConsentUnavailable').innerText(),/OVHcloud.*נדרש אישור/);
+   assert.match(await by('aiConsentUnavailable').innerText(),/Pollinations Classic[\s\S]*לא זמין/);
+   assert.match(await by('aiConsentUnavailable').innerText(),/ModelScope[\s\S]*חסר מפתח/);
+   assert.match(await by('aiConsentUnavailable').innerText(),/OVHcloud[\s\S]*נדרש אישור/);
    await by('aiConsentDetails').locator('summary').click();
    await check('ovh'); await click('btnAiConfirmProviders');
    await by('btnAiCancelRun').waitFor();
@@ -139,7 +139,7 @@ try {
    await primary().click();
    assert.deepEqual(await by('aiConsentOptions').locator('input').evaluateAll(els=>els.map(x=>x.value)),['ovh']);
    await check('ovh');
-   await page.evaluate(async (model) => (await import('/translator-engine.js?v=1.8.44')).saveAiSettings({modelOrder:[{provider:'ovh',model}]}),deepseek);
+   await page.evaluate(async (model) => (await import('/translator-engine.js?v=1.8.45')).saveAiSettings({modelOrder:[{provider:'ovh',model}]}),deepseek);
    await click('btnAiConfirmProviders');
    assert.match(await by('aiBatchNotice').textContent(),/המסלולים השתנו.*לא נשלחו כתוביות/);
    assert.deepEqual(calls,[]);
@@ -213,43 +213,96 @@ try {
    await outcome('תורגמו 5 שורות');
    assert.deepEqual(calls.map(c=>c.model),[gem,mistral]); assert.deepEqual(dialogs,[]);
   });
-  const both = { ...originalState, modelOrder:ranked(['classic',classic],['modelscope',ms],['gemini',gem],['ovh',mistral],['ovh',deepseek]), modelscopeKey:'fixture-key-only' };
-  await scenario('454 pending; recommended and saved order are different, visible, never persist, and need approval',{
+  const both = { ...originalState, orderVersion: 1, modelOrder:ranked(['classic',classic],['modelscope',ms],['gemini',gem],['ovh',mistral],['ovh',deepseek]), modelscopeKey:'fixture-key-only' };
+  await scenario('454 pending; saved order defaults, keeps the skipped rank and matches every caption POST',{
    n:455,settings:both,gemini:true,
   },async({page,by,primary,check,click,calls,shot,outcome})=>{
-   const before=await page.evaluate(key=>localStorage.getItem(key),pref);
+   const read=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)),pref);
+   const before=await read();
+   assert.deepEqual(before.modelOrder,both.modelOrder);
    await primary().click();
    assert.match(await by('aiConsentCount').innerText(),/454/);
-   assert.match(await by('aiConsentModelList').locator('li').first().innerText(),/gemini-3.5-flash-lite/);
-   assert.match(await by('aiConsentModelList').innerText(),/לא נמדד/);
-   assert.match(await by('aiConsentOrderNote').innerText(),/אין דירוג איכות מאומת/);
+   assert.match(await by('aiConsentSaved').innerText(),/Pollinations Classic/);
+   assert.match(await by('aiConsentBlocked').innerText(),/#1.*HTTP 400/);
+   assert.equal(await by('aiConsentDetails').evaluate(e=>e.open),false);
    assert.equal(await by('aiConsentOptions').locator('input:checked').count(),0);
-   assert.equal(calls.length,0);
-   await check('gemini');await check('modelscope');await check('ovh');
-   assert.match(await by('aiConsentNext').innerText(),/gemini-3.5-flash-lite/);
-   await shot('recommended-desktop');
+   await check('gemini');
+   assert.match(await by('aiConsentNext').innerText(),/gemini-3.5-flash-lite[\s\S]*#3/);
+   assert.match(await by('aiConsentBlocked').innerText(),/#2.*ModelScope.*לא סומן/);
+   await check('modelscope');await check('ovh');
+   assert.match(await by('aiConsentNext').innerText(),/ModelScope[\s\S]*#2/);
+   await shot('1.8.45-desktop-saved');
+   await by('aiConsentDetails').locator('summary').click();
+   assert.equal(await by('aiConsentOrder').locator('input[value=saved]').isChecked(),true);
+   const rows=by('aiConsentUnavailable').locator('li');
+   assert.match(await rows.nth(0).innerText(),/Pollinations Classic/);
+   assert.match(await rows.nth(1).innerText(),/ModelScope/);
+   await by('aiConsentOrder').locator('input[value=hebrew]').check();
+   assert.match(await by('aiConsentNext').innerText(),/gemini-3.5-flash-lite[\s\S]*#3/);
+   assert.match(await by('aiConsentOrderNote').innerText(),/אין דירוג איכות מאומת/);
    await by('aiConsentOrder').locator('input[value=saved]').check();
-   assert.match(await by('aiConsentNext').innerText(),/Qwen3.8-27B/);
-   await shot('saved-desktop');
+   assert.match(await by('aiConsentNext').innerText(),/ModelScope[\s\S]*#2/);
    assert.deepEqual(calls,[]);
    await click('btnAiConfirmProviders');await outcome('תורגמו 454 שורות');
    assert(calls.length>=1&&calls.every(c=>c.model===ms));
-   assert.equal(await page.evaluate(key=>localStorage.getItem(key),pref),before);
+   assert.match(await by('aiFallbackList').textContent(),/ModelScope.*בקשת תרגום.*#2/);
+   assert.match(await by('aiFallbackList').textContent(),/לא נוסה.*Classic.*#1.*HTTP 400/);
+   assert.deepEqual(await read(),before);
   });
-  await scenario('mobile order and sticky confirmation match the request at 390 and 320 px',{
+  await scenario('mobile at 390 and 320 px, explicit trial order works this run only',{
    n:5,mobile:true,settings:both,gemini:true,
   },async({page,by,primary,check,click,calls,shot,outcome})=>{
-   await primary().click(); await check('gemini');await check('modelscope');
-   assert.match(await by('aiConsentNext').innerText(),/gemini-3.5-flash-lite/);
+   await primary().click(); await check('gemini');await check('modelscope');await check('ovh');
+   assert.match(await by('aiConsentNext').innerText(),/ModelScope[\s\S]*#2/);
    await by('aiWorkspaceBody').evaluate(e=>e.scrollTop=0);
-   await shot('recommended-mobile');
+   await shot('1.8.45-mobile-saved');
    for (const width of [390,320]) {
     await page.setViewportSize({width,height:720});
     assert(await by('btnAiConfirmProviders').evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth;}));
     assert(await by('aiWorkspaceBody').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
    }
+   await page.setViewportSize({width:390,height:844});
+   await by('aiConsentDetails').locator('summary').click();
+   await by('aiConsentOrder').locator('input[value=hebrew]').check();
+   assert.match(await by('aiConsentNext').innerText(),/gemini-3.5-flash-lite[\s\S]*#3/);
+   await click('btnAiCancelConsent'); await primary().click();
+   assert.equal(await by('aiConsentOptions').locator('input:checked').count(),0);
+   await by('aiConsentDetails').locator('summary').click();
+   assert.equal(await by('aiConsentOrder').locator('input[value=saved]').isChecked(),true);
+   await by('aiConsentOrder').locator('input[value=hebrew]').check();
+   await check('gemini'); await check('modelscope');
    await click('btnAiConfirmProviders');await outcome('תורגמו 4 שורות');
    assert.deepEqual(calls.map(c=>c.model),[gem]);
+  });
+  await scenario('stale and paid model IDs preserve visible rank but cannot run, editor changes real order',{
+   settings:{...both,modelOrder:ranked(['gemini','gemini-older-unsupported'],['openrouter','example/paid-model'],['ovh',mistral],['gemini',gem])},gemini:true,
+  },async({page,by,primary,check,click,calls,outcome})=>{
+   await primary().click(); await check('ovh'); await check('gemini');
+   assert.match(await by('aiConsentNext').innerText(),/OVHcloud[\s\S]*#3/);
+   assert.match(await by('aiConsentBlocked').innerText(),/#1.*gemini-older-unsupported/);
+   assert.match(await by('aiConsentBlocked').innerText(),/#2.*example\/paid-model/);
+   assert.equal(await by('aiConsentOptions').locator('input[value=openrouter]').count(),0);
+   await click('btnAiConsentEditOrder');
+   assert.equal(await by('aiOrderTitle').evaluate(e=>document.activeElement===e),true);
+   await by('aiOrderList').locator('li').last().locator('[data-order-action=top]').click();
+   assert.deepEqual(calls,[]);
+   await page.reload(); await page.waitForFunction(()=>document.querySelector('#cueCountBadge').textContent==='6');
+   await click('btnOpenAiModal'); await primary().click();
+   await check('ovh'); await check('gemini');
+   assert.match(await by('aiConsentSaved').innerText(),/gemini-3.5-flash-lite/);
+   assert.match(await by('aiConsentNext').innerText(),/gemini-3.5-flash-lite[\s\S]*#1/);
+   await click('btnAiConfirmProviders'); await outcome('תורגמו 5 שורות');
+   assert.deepEqual(calls.map(c=>c.model),[gem]);
+  });
+  await scenario('top approved catalog route fails at preflight, real first POST is next approved route',{
+   settings:{...both,modelOrder:ranked(['ovh','retired-catalog-model'],['gemini',gem],['modelscope',ms])},gemini:true,
+  },async({by,primary,check,click,calls,outcome})=>{
+   await primary().click(); await check('ovh'); await check('gemini');
+   assert.match(await by('aiConsentNext').innerText(),/retired-catalog-model[\s\S]*#1/);
+   await click('btnAiConfirmProviders'); await outcome('תורגמו 5 שורות');
+   assert.deepEqual(calls.map(c=>c.model),[gem]);
+   assert.match(await by('aiFallbackList').textContent(),/retired-catalog-model.*בדיקת גישה.*לא נשלחו/);
+   assert.match(await by('aiFallbackList').textContent(),/Google Gemini.*בקשת תרגום.*#2/);
   });
   await scenario('fallback disabled keeps exactly the primary despite a higher trial suggestion',{
    n:3,settings:{...both,modelOrder:ranked(['modelscope',ms],['gemini',gem]),autoFallback:false},gemini:true,

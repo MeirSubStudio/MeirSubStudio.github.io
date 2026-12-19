@@ -103,3 +103,7 @@ Run `node tests/browser.mjs modeltop` with Chrome. The desktop keyboard and mobi
 ## SubStudio 1.8.44 translation chooser and recovery
 
 `PROOF=/path CHROME=/path/to/chrome node tests/ranked-start-consent.mjs` uses synthetic captions and intercepted APIs. It tests 454 pending cues, the recommended and saved orders' actual execution and storage boundary, narrow screens and sticky actions, no silent approval, and behavior with auto fallback off. In a nested malformed-batch case, the preferred route processes all salvageable groups before a provider quota triggers an approved backup, which receives only the last unfinished cue. `tests/provider-diagnostics.mjs` also checks explicit provider refusal on HTTP 200. Neither suite measures provider translation quality.
+
+## SubStudio 1.8.45 saved order
+
+Run `PROOF=/path node tests/ranked-start-consent.mjs` with Chrome and Playwright Core. The test verifies an old persisted order, skipped ranks and reasons, data sent only to checked providers, request order for 454 pending lines, temporary trial order, editing and persistence across reload, a catalog rejection before any caption POST to that route, no automatic fallback when disabled, narrower layouts and sticky confirmation. External provider requests are intercepted. No real keys or subtitle files are used.

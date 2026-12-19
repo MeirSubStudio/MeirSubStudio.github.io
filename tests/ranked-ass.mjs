@@ -9,7 +9,7 @@ assert.deepEqual(DEFAULT_MODEL_ORDER.slice(0,3).map(x=>[x.provider,x.model]), [[
 assert.equal(DEFAULT_MODEL_ORDER.some(x=>x.provider==='classic'),false);
 const settingsKey = 'meir_substudio_settings_free_v1';
 disk.set(settingsKey, JSON.stringify({modelOrder:LEGACY_DEFAULT_MODEL_ORDER, crossCloudV182:false, modelscopeKey:'fixture'}));
-assert.deepEqual(loadAiSettings().modelOrder,DEFAULT_MODEL_ORDER);
+assert.deepEqual(loadAiSettings().modelOrder,LEGACY_DEFAULT_MODEL_ORDER);
 assert.equal(loadAiSettings().crossCloudV182,false);
 assert.equal(loadAiSettings().modelscopeKey,'fixture');
 const entries = [1,2,6,7,0].map((i) => LEGACY_DEFAULT_MODEL_ORDER[i]);
